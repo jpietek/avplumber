@@ -5,6 +5,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 stack="$repo/docker-compose/mixer/deploy/l4/stack.sh"
 export MIXER_INSTANCE_TYPE=geforce
+export DMA_BROWSER_WINDOWS_PER_PROCESS="${DMA_BROWSER_WINDOWS_PER_PROCESS:-8}"
 export WITH_MXL="${WITH_MXL:-0}"
 export MIXER_STACK_ENV_FILE=/dev/null
 export MIXER_MEDIA_DIR="${MIXER_MEDIA_DIR:-$repo/media/desktop}"

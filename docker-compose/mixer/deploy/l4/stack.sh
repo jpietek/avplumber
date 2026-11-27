@@ -58,6 +58,8 @@ if [[ $1 == up && $MIXER_INSTANCE_TYPE == nvidia_l4_cuarray ]] && command -v nvi
 fi
 desktop_compose=()
 if [[ ${MIXER_DESKTOP_GUI_COMPOSE:-0} == 1 ]]; then
+    # The browser captures on private Sway. desktop.sh already saved the operator display for the GUI.
+    export WAYLAND_DISPLAY=wayland-1
     desktop_compose=(-f "$repo/demos/mixer/desktop/compose.yaml")
 fi
 ndi_compose=()
@@ -79,7 +81,7 @@ fi
 export MIXER_GPU="${MIXER_GPU:-}"
 if [[ $1 == smoke ]]; then
     [[ $# == 1 ]] || { echo "Usage: $0 smoke" >&2; exit 2; }
-    set -- run --build --rm --no-deps -T -v "$repo/tests/cuda:/smoke:ro,z" \
-        --entrypoint sh mixer /smoke/smoke_portable_mixer.sh
+    set -- run --build --rm --no-deps -T -v "$repo/tests/cuda:/build/tests/cuda:ro,z" \
+        --entrypoint sh mixer /build/tests/cuda/smoke_portable_mixer.sh
 fi
 exec "${compose[@]}" "$@"
