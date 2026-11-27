@@ -574,6 +574,12 @@ def test_source_thumbnails_follow_the_setup_option(runtime):
     assert ids() == ["mv"] and len(runtime.status()["aux_buses"]) == 1
     with pytest.raises(ValueError, match="source_thumbnails"):
         recipe_for(T4, {**settings, "source_thumbnails": 1})
+    # A recipe that asks for banks above 1440p is refused where Setup reserves them.
+    recipe = recipe_for(T4, {**settings, "source_thumbnails": True})
+    show, _, _ = prepare_demo.plan(recipe, runtime.media_dir)
+    recipe["source_thumbnails"]["size"] = [3840, 2160]
+    with pytest.raises(ValueError, match="2560x1440"):
+        runtime._preserve_aux(recipe, show)
 
 
 def test_setup_reconciles_aux_geometry_rate_and_removed_scenes(runtime):

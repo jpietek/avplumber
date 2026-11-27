@@ -9,6 +9,8 @@ PRESET = "source_thumbnails"
 PER_BANK = 64
 BANKS = -(-MAX_INPUTS // PER_BANK)   # enough banks for every source pad
 WIDTH, HEIGHT, FPS = 1024, 576, 15
+# The largest bank: banks reach their clients as NVENC over WebRTC, where 4K is not a good option.
+MAX_WIDTH, MAX_HEIGHT = 2560, 1440
 
 
 def is_thumbnail(bus):
@@ -21,11 +23,14 @@ def size_of(spec):
 
 
 def check_size(size):
-    """A bank's frame fills an 8x8 grid of 16:9 cells exactly: 16:9, both sides a multiple of 8, up to 4K."""
+    """A bank's frame fills an 8x8 grid of 16:9 cells exactly: 16:9, both sides a multiple of 8, up to
+    MAX_WIDTH x MAX_HEIGHT (2560x1440)."""
     ok = (isinstance(size, (list, tuple)) and len(size) == 2 and all(type(v) is int for v in size)
-          and size[0] % 8 == 0 and size[1] % 8 == 0 and size[0] * 9 == size[1] * 16 and 512 <= size[0] <= 3840)
+          and size[0] % 8 == 0 and size[1] % 8 == 0 and size[0] * 9 == size[1] * 16
+          and 512 <= size[0] <= MAX_WIDTH and size[1] <= MAX_HEIGHT)
     if not ok:
-        raise ValueError("source_thumbnails size must be [w, h], 16:9, multiples of 8, 512 to 3840 wide")
+        raise ValueError(f"source_thumbnails size must be [w, h], 16:9, multiples of 8, 512 to {MAX_WIDTH} wide "
+                         f"(at most {MAX_WIDTH}x{MAX_HEIGHT})")
     return list(size)
 
 

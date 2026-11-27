@@ -63,13 +63,22 @@ def test_a_bank_can_be_bigger_and_its_cells_grow_with_it():
     (bus,) = parse_aux_buses([big], cfg)
     cells = layout_cells(cfg, bus.layout, 0)
     assert {(c["w"], c["h"]) for c in cells} == {(240, 135)} and (cells[63 - 1]["x"], cells[63 - 1]["y"]) == (1440, 945)
-    for size in ([1920, 1000], [1001, 563], [8000, 4500]):                   # not 16:9, not /8, too big
+    for size in ([1920, 1000], [1001, 563], [8000, 4500], [2816, 1584], [3840, 2160]):   # not 16:9, not /8, too big
         wrong = bank(width=size[0], height=size[1])
         wrong["layout"]["size"] = size
         with pytest.raises(ConfigError):
             parse_aux_buses([wrong], cfg)
     with pytest.raises(ConfigError):                                         # the rendition must match its layout
         parse_aux_buses([bank(width=1920, height=1080)], cfg)
+
+
+def test_banks_are_capped_at_1440p():
+    # The largest bank a recipe or a layout may ask for is 2560x1440; the Setup's banks are 1920x1080.
+    assert thumbnail.check_size([2560, 1440]) == [2560, 1440]
+    assert thumbnail.encode_options({"size": [2560, 1440]})["size"] == (2560, 1440)
+    for size in ([2816, 1584], [3840, 2160]):
+        with pytest.raises(ValueError, match="2560x1440"):
+            thumbnail.check_size(size)
 
 
 def test_reserved_banks_take_the_recipe_size_bitrate_and_preset():
@@ -110,7 +119,7 @@ def test_linear_light_is_off_unless_the_recipe_asks_and_reaches_every_cell_layer
 
 
 @pytest.mark.parametrize("bad", [{"size": [1920, 1000]}, {"bitrate_kbps": 3.5}, {"preset": "p9"}, {"fps": 30},
-                                 {"linear_light": "yes"}])
+                                 {"linear_light": "yes"}, {"size": [2816, 1584]}, {"size": [3840, 2160]}])
 def test_thumbnail_options_are_checked(bad):
     with pytest.raises(ValueError):
         thumbnail.encode_options(bad)
