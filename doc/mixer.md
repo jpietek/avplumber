@@ -175,9 +175,12 @@ sequence  input{image2, framerate: fps} -> as video
 still     input (read once) -> dec_video -> realtime -> host_to_cuda -> assume_video_format{ignore_eof} -> repeat_last_frame
 ndi       input{libndi_newtek, color_format: bgra} -> ... -> realtime -> host_to_cuda{storage: bgra}
 fallback  input -> [demux] -> dec_video (CPU, N threads) -> realtime -> filter_video{format=rgba,hwupload_cuda}
+key+fill  input (fill) -> [demux] -> dec_video (NVDEC) -> realtime ----------------┐
+          input (key)  -> [demux] -> dec_video (NVDEC) -> realtime{master: false} ┴ cuda_alpha_layer{pairing, key_range}
 ```
 
-NVDEC decodes no alpha, so libavcodec decodes the file, on `alpha.decode_threads` frame and slice
+NVDEC decodes no alpha, so libavcodec decodes a file with alpha of its own (`alpha.layout`
+`native`: the video, sequence, still and fallback chains), on `alpha.decode_threads` frame and slice
 threads (4 unless the show's alpha clips would want more than the host's CPUs). The decoder's
 frames are not converted on the CPU: `host_to_cuda` copies their planes once, as they are, into
 page-locked memory, the device takes the block in one transfer, and one kernel
@@ -239,6 +242,33 @@ A still (`alpha.still`, by default any `.png`, `.tga`, `.tif`, `.webp`... file) 
 and uploaded once; `repeat_last_frame` then sends the same GPU buffer at the canvas rate, so a
 consumer sees an unchanged frame. Every browser page keeps its alpha as well, whether or not a scene
 blends it when the show is built; drawn without `blend` it is opaque as before.
+
+### Key and fill pairs
+
+`"alpha": {"layout": "key_fill", "key": "<path>"}` makes one alpha source of two video files: the
+source's `path` is the fill, and the luma of the `key` file is its alpha. Neither file has alpha, so
+a GPU decodes both, like any opaque clip (two decoder sessions, counted in `settings.decode` and not in
+its `cpu_decode`): there is no CPU decode and no upload. [`cuda_alpha_layer`](NODES.md#cuda_alpha_layer)
+reads the two decoded frames where they are and one pass of the same kernel writes the alpha layer
+a file with alpha of its own becomes (`canvas.alpha_layer`, `bgra` or `yuva`), so everything
+downstream treats the pair as any other alpha source.
+
+The key must not slide against its fill, by even one frame. Both chains are therefore paced in one
+`realtime` team of their own, so the two frames of one instant leave with one timestamp, and only
+the fill's pacing re-derives the team's clock after a jump (the key's is `master: false`). The node
+pairs a fill frame with the key frame whose timestamp is within 4 ms of its own (`alpha.pairing`
+`pts`, the default) and with no other: a frame whose partner never comes is dropped and counted,
+never shown with a neighbour's key. `alpha.pairing` `latest` takes the newest key frame not later
+than the fill's instead; it is meant for feeds whose timestamps do not match, and files should
+keep `pts`. The key's luma is read as limited range (16 clear, 235 opaque at 8 bits) unless
+`alpha.key_range` is `full`, and `alpha.mode` `premultiplied` declares a shaped fill, which is not
+multiplied by its key again.
+
+Limits: two `video` files of one picture size, decoded with `decode_storage` `cuda`. A pair of NDI
+or MXL feeds and an image sequence are refused when the show file is read; a key of another size
+than its fill stops the source when its first frames arrive, with an error naming both sizes.
+`mixer.alpha_status` reports a pair with `layout: "key_fill"`, and its row also carries `key_format`
+and `pairing`, the node's counters (`paired`, `dropped_fill`, `dropped_key`...).
 
 ## MXL sources and outputs
 
