@@ -441,6 +441,10 @@
   /* A cell's label at its bottom left corner; a name longer than the cell wraps, a word longer than the cell is cut at its edge. */
   .ovl .tag { position: absolute; box-sizing: border-box; overflow: hidden; font: 600 clamp(6px, .7vw, 9.5px) var(--mono); background: rgb(0 0 0 / .65); color: #fff; padding: 1px 4px; border-radius: 2px; }
   .ovl .tag i { font-style: normal; color: var(--muted); margin-left: 5px; }
+  /* A source with alpha: what kind of alpha input it is, and the α that says a key or a layer can take it. */
+  .alpha-badge { font: 600 .85em var(--mono); font-style: normal; letter-spacing: .03em; white-space: nowrap; padding: 0 3px; border-radius: 2px;
+                 color: #fff; background: repeating-conic-gradient(rgb(255 255 255 / .22) 0 25%, rgb(255 255 255 / .08) 0 50%) 0 0 / 6px 6px; }
+  .ovl .tag i.alpha-badge { color: #fff; }
   .ovl p { position: absolute; inset: 45% 10px auto; margin: 0; text-align: center; color: var(--muted); font-size: 12.5px; }
 
   /* A narrower window: the meters tighten before anything leaves the strip. */
@@ -1700,8 +1704,12 @@ function renderCounts() {
   const s = settings(), c = s.source_counts || {};
   // DSK keys are browser sources; the strip lists them apart from the browser sources in scenes.
   const keys = new Set((s.dsk_keys || []).map((k) => k.source)).size, hdr = s.hdr_video || 0;
-  const kinds = [[c.video - hdr, hdr ? "NVDEC SDR" : "NVDEC"], [hdr, "NVDEC HDR"], [c.browser - keys, "browser"], [c.nv12, "raw 4:2:0"], [c.p010, "raw 10-bit 4:2:0"],
-                 [c.v210, "raw 4:2:2"], [c.mxl, "MXL"], [c.ndi, "NDI"], [keys, "keys"]].filter(([n]) => n > 0);
+  // Files with alpha are decoded on the CPUs (NVDEC keeps no alpha): not among the NVDEC sources.
+  const cpu = alphaSources().filter((a) => a.kind === "video").length;
+  const kinds = [[c.video - hdr - cpu, hdr ? "NVDEC SDR" : "NVDEC"], [hdr, "NVDEC HDR"], [cpu, "CPU decode"], [c.browser - keys, "browser"], [c.nv12, "raw 4:2:0"], [c.p010, "raw 10-bit 4:2:0"],
+                 [c.v210, "raw 4:2:2"], [c.mxl, "MXL"], [c.ndi, "NDI"], [keys, "keys"],
+                 // Across the kinds: every source a key or a blended layer can take.
+                 [c.alpha, "with alpha α"]].filter(([n]) => n > 0);
   const text = [`${s.source_count ?? "—"} sources`, `${scenes.length} scenes`, ...kinds.map(([n, what]) => `${n} ${what}`),
                 ...(s.canvas ? [shortFormat(s.canvas)] : [])].join(" · ");
   const line = $("counts").querySelector(".txt");
@@ -1986,6 +1994,38 @@ function dropdown(name, onChange) {
 }
 document.addEventListener("pointerdown", (e) => closeMenus(e.target.closest?.(".pick")?.querySelector(".menu")));
 
+/* ---------- alpha sources ---------- */
+// settings.alpha_sources: every source a key or a blended layer can take, in the show's order. The one list of
+// them on this page: nothing here infers alpha from a source's kind.
+const alphaSources = () => settings().alpha_sources || [];
+const alphaSource = (id) => alphaSources().find((s) => s.id === id) || null;
+// By alpha_label: the badge, and the heading the source is listed under in a picker.
+const ALPHA_LABELS = {web: ["WEB", "Browser pages"], ndi: ["NDI", "NDI"], clip: ["CLIP", "Clips"], seq: ["SEQ", "Image sequences"],
+                      still: ["STILL", "Stills"], "k+f": ["K+F", "Key + fill"], scene: ["SCN", "Scenes"]};
+const alphaLabel = (entry) => ALPHA_LABELS[entry.alpha_label] || [String(entry.alpha_label || entry.kind).toUpperCase(), "Other"];
+// The badge of an entry of settings.alpha_sources: "CLIP α", "WEB α", "SCN α"...
+function alphaBadge(entry) {
+  const [short, group] = alphaLabel(entry), badge = el("i", "alpha-badge", `${short} α`);
+  badge.dataset.alpha = entry.alpha_label;
+  badge.title = `${entry.label || entry.id}: ${group.toLowerCase()} with alpha`;
+  return badge;
+}
+// A picker of alpha sources in `anchor`, a dropdown() like the others: `current` is the id it shows, `filter`
+// (of an entry) narrows the list, and `onPick` gets the id picked. Returns the dropdown, whose set() follows the show.
+function pickAlphaSource(anchor, {current = null, filter = () => true, onPick}) {
+  const pick = dropdown("alpha sources", onPick), order = Object.values(ALPHA_LABELS).map(([, group]) => group);
+  // Under one heading per kind: a show's pages, clips and scenes are listed apart, each in the show's order.
+  const options = alphaSources().filter(filter).map((s) => {
+    const [short, group] = alphaLabel(s);
+    return {value: s.id, label: s.label || s.id, group, meta: [`${short} α`, ...(s.width && s.height ? [`${s.width}×${s.height}`] : [])].join(" · ")};
+  }).sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
+  pick.setOptions(options);
+  pick.setLabel("Alpha source");
+  pick.set(current);
+  anchor.replaceChildren(pick.root);
+  return pick;
+}
+
 /* ---------- fade curves ---------- */
 // The presets of src/mixer/primitives/fade_curve.hpp; linear is the default everywhere. Each button sketches its
 // curve, level against time.
@@ -2261,13 +2301,14 @@ const KIND_TAGS = {video: "dec", browser: "web", nv12: "raw", p010: "raw", v210:
 function renderOverlay(v, aux, [cw, ch], note) {
   const items = [], status = state?.status || {};
   for (const cell of aux?.cells || []) {
-    if (cell.role === "source") items.push({r: cell, text: cell.id, kind: cell.id.startsWith("dsk_") ? "key" : KIND_TAGS[cell.kind] || cell.kind});
+    if (cell.role === "source") items.push({r: cell, text: cell.id, kind: cell.id.startsWith("dsk_") ? "key" : KIND_TAGS[cell.kind] || cell.kind,
+                                            alpha: alphaSource(cell.id)});
     else if (cell.role === "slot") items.push({r: cell, text: `M${cell.slot + 1} · ${aux.scenes[cell.slot] || "—"}`});
     else items.push({r: cell, box: cell.role, text: `${cell.role.toUpperCase()} · ${(cell.role === "pgm" ? status.pgm_scene : aux.pvw_scene) || "—"}`});
   }
   if (!changed(v.ovl, [items, cw, ch, note])) return;
   const pct = (n, of) => `${n / of * 100}%`;
-  v.ovl.replaceChildren(...items.flatMap(({r, box, text, kind}) => {
+  v.ovl.replaceChildren(...items.flatMap(({r, box, text, kind, alpha}) => {
     const nodes = [];
     if (box) {
       const b = el("div", `box ${box}`);
@@ -2278,6 +2319,7 @@ function renderOverlay(v, aux, [cw, ch], note) {
     Object.assign(tag.style, {left: `calc(${pct(r.x, cw)} + 3px)`, bottom: `calc(${pct(ch - r.y - r.h, ch)} + 3px)`,
                               maxWidth: `calc(${pct(r.w, cw)} - 3px)`});
     if (kind) tag.append(el("i", "", kind));
+    if (alpha) tag.append(alphaBadge(alpha));
     nodes.push(tag);
     return nodes;
   }), ...(note ? [el("p", "", note)] : []));
