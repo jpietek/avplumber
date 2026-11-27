@@ -1,6 +1,6 @@
 // The desktop uses the same documents and keyboard handlers as the browser.
 // Each tool has one window. Navigation between tools focuses that window.
-const { app, BrowserWindow, Menu, nativeTheme, net, session, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, nativeTheme, net, session, ipcMain, screen } = require('electron');
 const path = require('node:path');
 
 const port = Number(process.env.MIXER_PUBLIC_PORT || 7681);
@@ -38,8 +38,11 @@ function openView(key, address = origin + views[key].route) {
     focus(existing);
     return existing;
   }
+  // Never larger than the work area: at 250 % scaling a 3840x2160 screen is 1536x864, so the Mixer's
+  // 900 would put the window's bottom, and menus opening there, below the screen.
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
   const win = new BrowserWindow({
-    title: view.title, width: view.width, height: view.height,
+    title: view.title, width: Math.min(view.width, area.width), height: Math.min(view.height, area.height),
     backgroundColor: '#15191c', show: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false,
       preload: path.join(__dirname, 'preload.cjs') }

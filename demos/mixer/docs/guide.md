@@ -160,6 +160,10 @@ The slots card controls the multiview last clicked, marked “· slots” when a
 Click a slot and then a scene to assign it, or use **Shift+1–8** for the selected scene.
 AUX layout selectors and source-page buttons change that bus on the running mixer;
 **[ / ]** page a source multiview. These operations are shared, not local viewer preferences.
+The thumbnail banks (64 sources each) are one **Thumbnails** output; its pager switches that
+viewer between the banks' streams, a local viewer choice that changes nothing on the mixer.
+**[ / ]** turn the pager of the viewer last clicked or focused (the Multiviewer's until then);
+the pager they turn shows the **[ ]** hint.
 **Outputs** opens the output wall for monitoring the configured feeds and renditions.
 
 Each browser must support the selected output's codec and profile. The approved October
@@ -197,7 +201,7 @@ network statistics and the LAT cut measurement describe different parts of deliv
 | F / D / W | Select Fade / Dip / wipe; repeated W cycles wipes |
 | K | All keys off if any is on, otherwise all on |
 | Shift+1–8 | Assign selected scene to a multiview slot |
-| [ / ] | Previous / next source-multiview page |
+| [ / ] | Previous / next page of the viewer last used: source-multiview page or Thumbnails bank |
 | F2 on a rate tag | Edit that key's or ALL's transition rate |
 
 Shortcuts do not take over while typing in a text field or choosing in an open menu.

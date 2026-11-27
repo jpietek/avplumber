@@ -107,6 +107,7 @@
   .menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; min-width: 280px; max-height: min(360px, var(--menu-room, 60vh)); overflow: auto;
           margin: 0; padding: 6px; list-style: none; overscroll-behavior: contain; scrollbar-width: thin;
           background: var(--panel-hi); border: 1px solid var(--edge); border-radius: 10px; box-shadow: 0 14px 34px rgb(0 0 0 / .65); }
+  .menu.up { top: auto; bottom: calc(100% + 6px); }
   .menu .grp { font: 600 10px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--faint); padding: 8px 8px 4px; }
   .menu [role="option"] { display: grid; gap: 2px; border-radius: 7px; text-align: left; padding: 7px 8px; cursor: pointer; }
   .menu [role="option"]:hover, .menu [role="option"]:focus, .menu [aria-selected="true"] { background: var(--cap); outline: none; }
@@ -1952,8 +1953,12 @@ function dropdown(name, onChange) {
   }
   function open() {
     closeMenus(menu);
-    const rect = btn.getBoundingClientRect();
-    menu.style.setProperty("--menu-room", `${Math.max(60, innerHeight - rect.bottom - 28)}px`);
+    // Below the button unless the room above is larger: a viewer low in the window would otherwise
+    // put the last entries (Thumbnails 2 under a viewer at the bottom) past the window's edge.
+    const rect = btn.getBoundingClientRect(), below = innerHeight - rect.bottom - 28, above = rect.top - 28;
+    const up = below < 360 && above > below;
+    menu.classList.toggle("up", up);
+    menu.style.setProperty("--menu-room", `${Math.max(60, up ? above : below)}px`);
     menu.hidden = false;
     btn.setAttribute("aria-expanded", "true");
     (items().find((li) => li.dataset.value === value) || items()[0])?.focus();
@@ -2051,16 +2056,25 @@ const fadeColor = (() => {
 const isProgramValue = (value) => value === "program" || value.startsWith("program:");
 function outputOptions() {
   const s = settings(), keys = Boolean(state?.dsk?.length);
-  return [...programOptions(s, keys), ...(s.preview_outputs || []).map((o) => {
+  const options = [...programOptions(s, keys), ...(s.preview_outputs || []).map((o) => {
     const aux = auxById(o.bus), pages = aux && isPages(aux), slots = slotsOf(aux).length;
     const sources = cellsOf(aux, "source").length;
     const meta = !aux ? ["no keys", `${codecName(o.codec)} ${String(o.color || "").toUpperCase()}`.trim(), rateText(o)]
       : pages ? [`${aux.total} sources`, `${aux.pages} pages`, rateText(o)]
       : [["PGM", "PVW"].filter((role) => cellsOf(aux, role.toLowerCase()).length).join(" · "),
          slots && `${slots} scene slots`, sources && `${sources} sources`, rateText(o)];
-    return {...previewOption(o), group: o.group || (aux ? "Monitoring" : "Program"), layout: o.layout,
+    return {...previewOption(o), group: o.group || (aux ? "Monitoring" : "Program"), layout: o.layout, sources, fps: o.fps,
             dot: !aux ? "var(--pgm)" : pages ? "var(--accent)" : "var(--pvw)", meta: meta.filter(Boolean).join(" · ")};
   })];
+  // The thumbnail banks (thumbnails1, thumbnails2, ...: 64 sources each) are one entry, in the first bank's place,
+  // whose pager walks its banks: `banks`, the bank options a viewer plays. The entry's value is the first bank's.
+  // It is one of the Monitoring outputs: under a heading of its own it would only repeat its name.
+  const banks = options.filter((o) => o.layout === "source_thumbnails");
+  const total = banks.reduce((n, o) => n + o.sources, 0);
+  // The rate is in the label: banks run at 15 fps, below the show's rate, and should not look like a stalled feed.
+  const entry = banks.length && {...banks[0], banks, label: `${LAYOUT_NAMES.source_thumbnails} · ${rateText(banks[0])}`,
+    group: "Monitoring", meta: [total && `${total} sources`, banks.length > 1 && `${banks.length} pages`].filter(Boolean).join(" · ")};
+  return options.flatMap((o) => o === banks[0] ? [entry] : banks.includes(o) ? [] : [o]);
 }
 
 /* ---------- outputs ---------- */
@@ -2070,21 +2084,40 @@ const MIN_VIEWER = 300, DECK_MIN = 480;
 let viewers = [];
 let viewerSerial = 0;            // never reused, so a closed viewer's stat tips leave no id behind for the next
 let viewersTouched = false;      // once the operator adds or closes one, the first state adds none
+let usedViewer = null;           // the viewer of the last pointer down or focus in one: [ ] turn its pager
 let closedOut = null;            // the output of the viewer the 1 button hid: 2 brings it back while the mixer offers it; × forgets it
 const savedViewers = store.get("viewers", null);
 const validSaved = Array.isArray(savedViewers) && savedViewers.length >= 1 && savedViewers.length <= 2 &&
                    savedViewers.every((v) => typeof v === "string");
 const saveViewers = () => store.set("viewers", viewers.map((v) => v.out));
-// A saved output the mixer no longer offers, or "program" from a page without codec entries, plays the
-// default program.
-const optionOf = (v, options) => options.find((o) => o.value === v.out) || options.find((o) => o.preferred) || options[0];
+// The option of an output, or null when the mixer no longer offers it. A thumbnail bank's output (saved as
+// "thumbnails2") is that bank's option, with `entry`, the Thumbnails entry of the menu; a bank the show no longer has
+// (thumbnails3 after it shrank to two banks: the ids of pyplumber/mixer/thumbnail.py) is the entry's last bank.
+function offeredOption(out, options) {
+  for (const o of options) {
+    const bank = o.banks?.find((b) => b.value === out);
+    if (bank) return {...bank, entry: o};
+    if (o.value === out) return o;
+  }
+  const entry = options.find((o) => o.banks);
+  return entry && /^thumbnails[0-9]+$/.test(out) ? {...entry.banks.at(-1), entry} : null;
+}
+// What a viewer plays: a saved output the mixer no longer offers, or "program" from a page without codec entries,
+// plays the default program.
+const optionOf = (v, options) => offeredOption(v.out, options) || options.find((o) => o.preferred) || options[0];
+const entryOf = (opt) => opt.entry || opt;
 // The slots widget, the layout menu and the pager follow what the viewers show.
 const redraw = () => (state ? render() : layoutWall());
 
 function addViewer(out) {
   const v = {out, uid: ++viewerSerial, el: el("section", "panel viewer"), head: el("header"), src: null, muted: true};
   v.tally = el("span", "tally");
-  v.dd = dropdown("outputs", (value) => { v.out = value; saveViewers(); redraw(); });
+  // Picking the Thumbnails entry while the viewer shows it keeps the bank it pages to.
+  v.dd = dropdown("outputs", (value) => {
+    if (value !== optionOf(v, outputOptions()).entry?.value) v.out = value;
+    saveViewers();
+    redraw();
+  });
   v.dd.root.classList.add("out");
   v.layouts = dropdown("layouts", (value) => {
     const aux = auxById(v.aux);
@@ -2092,13 +2125,12 @@ function addViewer(out) {
   });
   v.pager = el("span", "pager");
   v.pager.setAttribute("role", "group");
-  v.pager.setAttribute("aria-label", "Multiviewer pages");
-  v.pager.innerHTML = '<button class="pg" type="button" aria-label="Previous multiview page" title="Previous page ([)">‹</button>' +
-                      '<span class="mono" aria-live="polite"></span>' +
-                      '<button class="pg" type="button" aria-label="Next multiview page" title="Next page (])">›</button><kbd class="hint">[ ]</kbd>';
+  v.pager.innerHTML = '<button class="pg" type="button">‹</button><span class="mono" aria-live="polite"></span>' +
+                      '<button class="pg" type="button">›</button><kbd class="hint">[ ]</kbd>';
   const [prev, pg, next] = v.pager.children;
-  prev.onclick = () => pageCommand(v.bus, {step: -1});
-  next.onclick = () => pageCommand(v.bus, {step: 1});
+  for (const type of ["pointerdown", "focusin"]) v.el.addEventListener(type, () => { if (usedViewer !== v) { usedViewer = v; markKeyPager(); } });
+  prev.onclick = () => v.paging?.step(-1);
+  next.onclick = () => v.paging?.step(1);
   v.pg = pg;
   // The screen clips the player's footer and blocks clicks into it; its numbers show in the row under
   // the screen (stream stats), and the rest of the player (status, errors) is one click away.
@@ -2165,7 +2197,7 @@ function addViewer(out) {
 function refreshViewer(v, options) {
   const opt = optionOf(v, options), aux = auxById(opt.value), size = canvasSize(settings(), aux);
   v.dd.setOptions(options);
-  v.dd.set(opt.value);
+  v.dd.set(entryOf(opt).value);
   v.tally.style.setProperty("--tally", opt.dot);
   if (!localMonitors) v.frame.style.setProperty("--chrome", `${opt.chrome}px`);
   v.frame.title = opt.label;
@@ -2173,10 +2205,10 @@ function refreshViewer(v, options) {
   v.screen.style.setProperty("--ar", `${size[0]} / ${size[1]}`);
   v.aux = aux?.id || null;
   v.grid = slotsOf(aux).length ? aux.id : null;
-  v.bus = aux && isPages(aux) ? aux.id : null;
+  v.paging = aux && isPages(aux) ? multiviewPaging(aux) : opt.entry?.banks.length > 1 ? bankPaging(v, opt) : null;
   renderLayouts(v, aux);
-  v.pager.hidden = !v.bus;
-  if (v.bus) renderPager(v, aux);
+  v.pager.hidden = !v.paging;
+  if (v.paging) renderPager(v);
   renderOverlay(v, aux, size, opt.unplayable ? "This browser cannot play H.265" : "");
   // The program plays at once; other outputs wait for the state that names their mountpoints.
   // A viewer hidden for lack of room drops its stream.
@@ -2202,13 +2234,27 @@ function renderLayouts(v, aux) {
                                                   meta: spec.preset ? "preset" : "cells"})));
   v.layouts.set(String(layouts.findIndex((spec) => sameLayout(spec, aux.layout))));
 }
-function renderPager(v, aux) {
-  const page = `${aux.page + 1} / ${aux.pages}`;
+// What a viewer's pager turns. A Multiviewer's page is the bus's, on the mixer, for every page that shows it; the
+// Thumbnails bank is this viewer's, each bank a stream of its own. `first`: the number of the page's first source.
+const multiviewPaging = (aux) => ({name: "Multiviewer", noun: "multiview", page: aux.page, pages: aux.pages, first: aux.first,
+  shown: cellsOf(aux, "source").length, total: aux.total, step: (n) => pageCommand(aux.id, {step: n})});
+function bankPaging(v, opt) {
+  const banks = opt.entry.banks, page = banks.findIndex((b) => b.value === opt.value), sources = banks.map((b) => b.sources);
+  const sum = (list) => list.reduce((n, count) => n + count, 0);
+  return {name: LAYOUT_NAMES.source_thumbnails, noun: "thumbnails", page, pages: banks.length, first: sum(sources.slice(0, page)) + 1,
+          shown: sources[page], total: sum(sources),
+          step: (n) => { const bank = banks[page + n]; if (bank) { v.out = bank.value; saveViewers(); redraw(); } }};
+}
+function renderPager(v) {
+  const p = v.paging, page = `${p.page + 1} / ${p.pages}`;
   if (v.pg.textContent !== page) v.pg.textContent = page;   // a live region: rewriting it would re-announce
-  v.pg.title = `Sources ${aux.first}–${aux.first + cellsOf(aux, "source").length - 1} of ${aux.total}`;
+  v.pg.title = p.shown ? `Sources ${p.first}–${p.first + p.shown - 1} of ${p.total}` : "";
+  v.pager.setAttribute("aria-label", `${p.name} pages`);
   const [prev, , next] = v.pager.children;
-  prev.disabled = aux.page <= 0;
-  next.disabled = aux.page >= aux.pages - 1;
+  prev.setAttribute("aria-label", `Previous ${p.noun} page`);
+  next.setAttribute("aria-label", `Next ${p.noun} page`);
+  prev.disabled = p.page <= 0;
+  next.disabled = p.page >= p.pages - 1;
 }
 const KIND_TAGS = {video: "dec", browser: "web", nv12: "raw", p010: "raw", v210: "raw", mxl: "mxl", ndi: "ndi"};
 // Labels and tally boxes are HTML on top of the video, placed in the canvas pixels the mixer reports.
@@ -2241,14 +2287,29 @@ function pageCommand(bus, change) {
   const aux = auxById(bus), to = aux && aux.page + change.step;
   if (aux && to >= 0 && to < aux.pages) command({command: "aux_page", bus, ...change});
 }
-// [ ] act on the Multiviewer a viewer shows, else on the first one the mixer has.
-function pagesBus() {
-  return viewers.find((v) => !v.el.hidden && v.bus)?.bus ||
-         auxBuses().find(isPages)?.id || null;
+// [ ] act on the pager of the viewer the operator last used, else of the first viewer on a Multiviewer, else of the
+// first viewer with a pager; with no pager shown, on the first Multiviewer the mixer has.
+function keyPagerViewer() {
+  const paged = viewers.filter((v) => !v.el.hidden && v.paging);
+  return paged.includes(usedViewer) ? usedViewer : paged.find((v) => isPages(auxById(v.aux))) || paged[0] || null;
+}
+function pagerShortcut() {
+  const aux = auxBuses().find(isPages);
+  return keyPagerViewer()?.paging || (aux ? multiviewPaging(aux) : null);
+}
+// The keys show on the pager they turn only.
+function markKeyPager() {
+  const target = keyPagerViewer();
+  for (const v of viewers) {
+    const [prev, , next, hint] = v.pager.children, keys = v === target;
+    hint.hidden = !keys;
+    prev.title = keys ? "Previous page ([)" : "Previous page";
+    next.title = keys ? "Next page (])" : "Next page";
+  }
 }
 // What a second viewer shows first: a multiviewer, else any other output, else the program again.
 function secondOutput() {
-  const all = outputOptions(), first = viewers[0] && optionOf(viewers[0], all);
+  const all = outputOptions(), first = viewers[0] && entryOf(optionOf(viewers[0], all));
   const options = all.filter((o) => o !== first);
   return options.find((o) => o.layout === "source_pages") || options.find((o) => o.layout) ||
          options.find((o) => !o.program) || options[0] || first;
@@ -2286,6 +2347,7 @@ function layoutWall() {
     v.layouts.setLabel(`Layout of viewer ${i + 1}`);
     refreshViewer(v, options);
   });
+  markKeyPager();
   // The divider between two viewers follows the first; their shares of the column, once set, are kept in this browser.
   const shown = viewers.filter((v) => !v.el.hidden), share = shown.length > 1 ? store.get("share", null) : null;
   $("vsplit").hidden = shown.length < 2;
@@ -2331,7 +2393,7 @@ for (const b of $("viewer-count").children) b.onclick = () => {
   const n = Number(b.dataset.n);
   viewersTouched = true;
   while (viewers.length > n) { const v = viewers.pop(); closedOut = v.out; v.el.remove(); }
-  if (viewers.length < n) addViewer(outputOptions().some((o) => o.value === closedOut) ? closedOut : secondOutput().value);
+  if (viewers.length < n) addViewer(offeredOption(closedOut, outputOptions()) ? closedOut : secondOutput().value);
   saveViewers();
   redraw();
 };
@@ -2463,7 +2525,7 @@ function renderHint() {
     ["Space", "Auto to Preview (again during its mix: Halt or Complete)"], ["C", "Cut Preview to Program (completes a running transition)"],
     ["F", "Select fade for Auto"], ["D", "Select dip for Auto"], ["W", "Select a wipe for Auto; again: the next wipe"],
     ["⇧D", "Direct cut: picks cut straight to Program"],
-    ["[ ]", "Previous / next multiview page"], ["K", "All keys off if any are on; otherwise all on"],
+    ["[ ]", "Previous / next Multiviewer page or Thumbnails bank"], ["K", "All keys off if any are on; otherwise all on"],
     ...(slots ? [[`⇧1–${Math.min(slots, 9)}`, "Assign the selected scene to a slot"]] : []),
   ], (rows) => [tipTable(["", ""], rows.map(([key, what]) => [el("kbd", "", key), what]))], true);
 }
@@ -2606,7 +2668,7 @@ addEventListener("keydown", (e) => {
   if (e.shiftKey && shifted >= 1 && shifted <= slotsOf(gridAux()).length) { e.preventDefault(); assignSlot(shifted - 1, selected || null); return; }
   const digit = Number(e.key);
   if (digit >= 1 && digit <= 9 && visible[digit - 1]) { e.preventDefault(); pick(visible[digit - 1]); return; }
-  const k = e.key.toLowerCase(), bus = pagesBus();
+  const k = e.key.toLowerCase(), paging = pagerShortcut();
   // The scene pages: < and >, or the keys they share without Shift (, and .), wherever the layout puts them.
   const flip = {"<": -1, ",": -1, ">": 1, ".": 1}[e.key] ?? {Comma: -1, Period: 1}[e.code];
   if (e.key === "ArrowLeft" || e.key === "ArrowRight") stepPreview(e.key === "ArrowLeft" ? -1 : 1);
@@ -2624,8 +2686,8 @@ addEventListener("keydown", (e) => {
   else if (k === "d" && e.shiftKey) $("direct").click();   // Shift, not the letter's case: D with Caps Lock still dips
   else if (k === "d") selectDip();
   else if (flip) flipPage(flip);
-  else if (bus && e.key === "[") pageCommand(bus, {step: -1});
-  else if (bus && e.key === "]") pageCommand(bus, {step: 1});
+  else if (paging && e.key === "[") paging.step(-1);
+  else if (paging && e.key === "]") paging.step(1);
   else return;
   e.preventDefault();
 });
