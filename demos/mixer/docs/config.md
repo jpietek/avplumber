@@ -124,6 +124,7 @@ Each scene has an `id` and ordered `items`; later items draw above earlier ones.
 | `fit` | `"contain"` | `stretch`, `contain` (letterbox/pillarbox), `cover` (fill and crop the overflow) |
 | `blend` | `false` | honour source alpha, for example a transparent browser graphic over video; opaque sources remain opaque |
 | `crop` | whole frame | region of the source in source pixels, applied before the fit |
+| `filter` | bilinear | how the compositor resamples the item: `auto`, `bilinear`, `bicubic`, `multisample` (8 samples) or `area`, as the `filter` of a [`cuda_rect_overlay` layer](../../../doc/NODES.md#cuda_rect_overlay). `auto` picks by scale: bilinear up to 2:1 shrink, `multisample` beyond, `area` beyond 4:1, `bicubic` above 1.3x enlarge. YUV sources only: packed RGB (browser, alpha) items stay bilinear, silently for `auto`. One item with a wider filter puts that program or preview compositor's whole frame on its slower filter path. Not the source's `filter` graph. AUX multiview tiles of the scene stay bilinear |
 
 ## dsk
 

@@ -57,9 +57,10 @@ def scenes(sources, width, height, count, weights, seed, alpha_background=None):
         raise ValueError("alpha_background must name an allocated video source")
     result = []
 
-    def item(source, x=0, y=0, w=width, h=height, blend=False):
+    def item(source, x=0, y=0, w=width, h=height, blend=False, scale_filter=""):
         return {"source": source, "dst": {"x": x, "y": y, "w": w, "h": h},
-                "fit": "contain", **({"blend": True} if blend else {})}
+                "fit": "contain", **({"blend": True} if blend else {}),
+                **({"filter": scale_filter} if scale_filter else {})}
 
     def random_box(source, minimum, maximum):
         fraction = rng.uniform(minimum, maximum)
@@ -84,9 +85,12 @@ def scenes(sources, width, height, count, weights, seed, alpha_background=None):
                     columns, rows = rows, columns
                 xs = [(width * c // columns) & ~1 for c in range(columns + 1)]
                 ys = [(height * r // rows) & ~1 for r in range(rows + 1)]
+                # A grid shrinks each source up to 8:1, which aliases thin strokes and text under
+                # bilinear. Area averages the whole footprint at any shrink (one bilinear tap at 2:1
+                # or when enlarging); at 4:1 it is also cheaper than 8-sample multisample.
                 items = [item(sid, xs[i % columns], ys[i // columns],
                               xs[i % columns + 1] - xs[i % columns],
-                              ys[i // columns + 1] - ys[i // columns])
+                              ys[i // columns + 1] - ys[i // columns], scale_filter="area")
                          for i, sid in enumerate(selected[:capacity])]
             elif layout == "alpha_overlay":
                 # Cycle backgrounds so a small test covers SDR and HDR inputs.

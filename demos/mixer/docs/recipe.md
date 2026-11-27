@@ -90,6 +90,9 @@ repeated file reads after the first pass.
 Layouts: `fullscreen`, `grid_2`, `grid_4`, `grid_8`, `grid_16`, `grid_32`,
 `grid_64`, `pip`, `random`, `alpha_overlay`. Grid orientation follows the canvas;
 later items draw above earlier ones. Alpha layouts require video and browser inputs.
+Grid items ask for `"filter": "area"`: every source pixel under a cell counts, so
+shrunk cells do not alias (a 2:1 or enlarged cell is one bilinear tap); the other
+layouts draw bilinear.
 
 ## Movie inputs
 

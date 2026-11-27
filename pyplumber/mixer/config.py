@@ -25,6 +25,20 @@ from pyplumber.composition.nodes import MAX_INPUTS as MAX_SOURCES
 from .color import Color, declared_color, default_codec, rendition_color, SEMIPLANAR_FORMATS, OPERATORS, TRANSFER_TAGS, YUV_FORMATS
 
 FITS = ("stretch", "contain", "cover")
+# A compositor layer's resampling filter: the names parseFilterFromJson accepts
+# (src/mixer/primitives/compositor_layers.hpp). The compositor draws a layer that names none bilinear.
+SCALE_FILTERS = ("auto", "bilinear", "bicubic", "multisample", "area")
+
+
+def layer_filter(name: str) -> Dict[str, Any]:
+    """The compositor layer keys for filter *name*: none for "" (bilinear), else the filter with 4
+    multisample samples (multisample, or auto between 2:1 and 4:1). Any layer that resamples beyond
+    bilinear moves its whole bus to the compositor's slower filter entry. Four samples on a 2x2 grid
+    cover a 4:1 footprint as area does and stay on the lean entry: grid_16 on an RTX 5080 took
+    0.057 ms per 1080p canvas with 4, 0.135 ms with 8 (the full entry), 0.021 ms bilinear."""
+    return {"filter": name, "samples": 4} if name else {}
+
+
 TRANSITIONS = ("cut", "fade", "wipe", "move")
 # Compositor/transition working formats: the semiplanar family only. NV12 is the
 # 8-bit default; P010/P210 are 10-bit 4:2:0/4:2:2. Planar layouts are excluded on
@@ -355,6 +369,7 @@ class Item:
     debug: bool = False           # draw the compositor's debug overlay over this item, from its source's metadata
     flip_h: bool = False          # mirrored left to right in its box, before the rotation
     flip_v: bool = False          # mirrored top to bottom (both flips: a half turn)
+    filter: str = ""              # SCALE_FILTERS name; "" draws bilinear without naming it
 
 
 @dataclass(frozen=True)
@@ -937,8 +952,11 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
             flips = {key: it.get(key, False) for key in ("flip_h", "flip_v")}
             if not all(isinstance(v, bool) for v in flips.values()):
                 raise ConfigError(f"{iw}: flip_h and flip_v must be booleans")
+            scale_filter = it.get("filter", "")
+            if scale_filter not in ("", *SCALE_FILTERS):
+                raise ConfigError(f"{iw}: filter must be one of {SCALE_FILTERS}")
             items.append(Item(str(it["source"]), _rect(it["dst"], iw + ".dst"), fit, crop, blend, rotation, pivot, debug,
-                              **flips))
+                              **flips, filter=scale_filter))
         scenes.append(Scene(protocol_name(str(sc["id"]), f"{where}: id"), tuple(items)))
         _unique(scenes, where, "scene id")
     if not scenes:
@@ -1097,8 +1115,8 @@ def parse_aux_buses(values, cfg):
         r = _parse_rendition({"codec": "h264_nvenc", "color": "sdr", "dpb_size": 1, **renditions[0]},
                              f"aux {bid}", cfg.canvas_w, cfg.canvas_h, fps)
         expected = (*thumbnail.size_of(layouts[0]), thumbnail.FPS) if thumbnails else (cfg.canvas_w, cfg.canvas_h, fps)
-        if thumbnails and (r.codec != "h264_nvenc" or r.profile != "baseline" or getattr(r, "audio_port", 0)):
-            raise ConfigError("thumbnail banks require silent H.264 baseline video")
+        if thumbnails and (r.codec != "h264_nvenc" or r.profile not in thumbnail.PROFILES or getattr(r, "audio_port", 0)):
+            raise ConfigError(f"thumbnail banks require silent H.264 video, profile one of {thumbnail.PROFILES}")
         if (r.target not in ("janus", "mxl") or r.codec not in ("h264_nvenc", "hevc_nvenc", "v210") or r.color != "sdr" or
                 (r.width, r.height, r.fps) != expected):
             raise ConfigError("aux rendition must be SDR H.264 or HEVC to Janus, or v210 to MXL, at canvas size and the aux frame rate")
@@ -1263,5 +1281,6 @@ def scene_layers(cfg: MixerConfig, scene: Scene) -> Dict[str, Dict[str, Any]]:
         for key in ("flip_h", "flip_v"):
             if getattr(item, key):
                 layer[key] = True
+        layer.update(layer_filter(item.filter))   # only when set, like rotation
         layers[name] = layer
     return layers

@@ -3,7 +3,7 @@
 mixer_pvw_follow node sets for them. Code finds cells by role, never by position or count."""
 from __future__ import annotations
 
-from .config import ConfigError, scene_layers
+from .config import ConfigError, layer_filter, scene_layers
 from .control import source_mask_param
 from . import thumbnail
 
@@ -167,7 +167,7 @@ def _tile(index, rect, z, cfg=None):
     filter entry, which made 18 extra AUX at 60 fps run the L4 at its power cap (2026-11-17), so
     monitoring pages stay bilinear."""
     layer = {"input": index, "dst_x": rect["x"], "dst_y": rect["y"], "dst_w": rect["w"], "dst_h": rect["h"],
-             "fit": "contain", "z": z, **({"filter": rect["filter"], "samples": 8} if rect.get("filter") else {})}
+             "fit": "contain", "z": z, **layer_filter(rect.get("filter", ""))}
     source = cfg.sources[index] if cfg is not None and index < len(cfg.sources) else None
     reference = (source.picture or {}).get("reference") if source is not None else None
     if reference:
@@ -176,9 +176,12 @@ def _tile(index, rect, z, cfg=None):
 
 
 def _cell_layers(cfg, scene, cell, first_z):
-    """One layer per scene item, drawn into *cell*, z from *first_z* in item order."""
+    """One layer per scene item, drawn into *cell*, z from *first_z* in item order. Bilinear
+    whatever filter the item asks of program and preview, for the reason _tile gives."""
     indices = {s.id: i for i, s in enumerate(cfg.sources)}
-    return [{**layer, "input": indices[name.split("#", 1)[0]], "z": first_z + z,
+    filter_keys = layer_filter("auto").keys()
+    return [{**{k: v for k, v in layer.items() if k not in filter_keys},
+             "input": indices[name.split("#", 1)[0]], "z": first_z + z,
              "tile": {k: cell[k] for k in RECT},
              "scene_canvas": {"w": cfg.canvas_w, "h": cfg.canvas_h}}
             for z, (name, layer) in enumerate(scene_layers(cfg, scene).items())]

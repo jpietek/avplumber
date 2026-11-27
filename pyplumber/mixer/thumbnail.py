@@ -31,31 +31,37 @@ def check_size(size):
 
 def cells(cfg, page, size=(WIDTH, HEIGHT)):
     """The bank's 8x8 grid: 64 sources from page * 64, cells of a 64th of the frame, no space lost.
-    Its cells ask for filter auto (area or multisample by scale): a bank's 8-15:1 shrink aliases thin
-    strokes and text with bilinear, and a bank is drawn at 15 fps."""
+    Its cells ask for filter area: a bank's 6-15:1 shrink aliases thin strokes and text with
+    bilinear, area averages the whole footprint at any scale, and a bank is drawn at 15 fps."""
     first, w, h = page * PER_BANK, size[0] // 8, size[1] // 8
     return [{"role": "source", "source": i, "x": (i - first) % 8 * w,
-             "y": (i - first) // 8 * h, "w": w, "h": h, "filter": "auto"}
+             "y": (i - first) // 8 * h, "w": w, "h": h, "filter": "area"}
             for i in range(first, min(first + PER_BANK, len(cfg.sources)))]
 
 
 BITRATE_KBPS, ENC_PRESET = 1500, "p1"
+# H.264 profiles a bank may use, the default first. No B-frames either way (dpb_size 1).
+PROFILES = ("baseline", "high")
 
 
 def encode_options(value):
     """A recipe's `source_thumbnails`: true for the defaults, or {"size": [w, h], "bitrate_kbps": n,
-    "preset": "p1".."p7"} for sharper banks (the 192-input demo airs [1920, 1080], 3500 kbps, p5)."""
+    "preset": "p1".."p7", "profile": "baseline" | "high"} for sharper banks (the demo Setup airs
+    [1920, 1080], 3500 kbps, p3, high: High matches baseline's quality at about 30 % less bitrate)."""
     value = value if isinstance(value, dict) else {}
-    unknown = set(value) - {"size", "bitrate_kbps", "preset"}
+    unknown = set(value) - {"size", "bitrate_kbps", "preset", "profile"}
     if unknown:
-        raise ValueError(f"source_thumbnails takes size, bitrate_kbps and preset, not {sorted(unknown)}")
+        raise ValueError(f"source_thumbnails takes size, bitrate_kbps, preset and profile, not {sorted(unknown)}")
     bitrate, preset = value.get("bitrate_kbps", BITRATE_KBPS), value.get("preset", ENC_PRESET)
     if type(bitrate) is not int or not 100 <= bitrate <= 50000:
         raise ValueError("source_thumbnails bitrate_kbps must be an integer from 100 to 50000")
     if not re.fullmatch(r"p[1-7]", str(preset)):
         raise ValueError("source_thumbnails preset must be p1 to p7")
+    profile = value.get("profile", PROFILES[0])
+    if profile not in PROFILES:
+        raise ValueError(f"source_thumbnails profile must be one of {PROFILES}")
     return {"size": tuple(check_size(value["size"])) if "size" in value else (WIDTH, HEIGHT),
-            "bitrate_kbps": bitrate, "preset": preset}
+            "bitrate_kbps": bitrate, "preset": preset, "profile": profile}
 
 
 def reserve_buses(show, extra_count=0, options=None):
@@ -85,12 +91,12 @@ def reserve_buses(show, extra_count=0, options=None):
         else:
             port = (port + 3) // 4 * 4 + 4
             assigned = port
-        reserved.append({"id": bid, "label": f"Thumbnails {page + 1}",
+        reserved.append({"id": bid, "label": f"Thumbnails {page + 1} · {FPS} fps",   # its rate in the name: banks run below the show's
                          "layout": {"preset": PRESET, "page": page,
                                     **({"size": [width, height]} if (width, height) != (WIDTH, HEIGHT) else {})},
                          "layouts": [], "max_layers": PER_BANK,
                          "renditions": [{"id": "monitor", "port": assigned, "width": width, "height": height,
-                                         "fps": FPS, "codec": "h264_nvenc", "profile": "baseline", "color": "sdr",
+                                         "fps": FPS, "codec": "h264_nvenc", "profile": opts["profile"], "color": "sdr",
                                          "preset": opts["preset"], "bitrate_kbps": opts["bitrate_kbps"],
                                          "dpb_size": 1}]})
     return ordinary[:split] + reserved + ordinary[split:]
