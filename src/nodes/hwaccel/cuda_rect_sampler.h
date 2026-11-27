@@ -27,12 +27,31 @@ inline void rectTextureDesc(CUarray array, CUDA_RESOURCE_DESC &res, CUDA_TEXTURE
 // A second view of such an array for the kernel's FilteredTexturePlane: the texture unit blends the
 // four texels around a position (unnormalized coordinates, texel centres at +0.5) and returns
 // channels as 0..1 floats (the whole range of the stored bytes or 16-bit words). Its blend weights
-// have 8 fractional bits, so only the filters that average several taps of an opaque layer read
-// through it.
+// have 8 fractional bits, so only the filters that average several taps of an opaque or
+// premultiplied packed layer, or of a YUV array plane, read through it.
 inline void rectFilteredTextureDesc(CUarray array, CUDA_RESOURCE_DESC &res, CUDA_TEXTURE_DESC &td) {
     rectTextureDesc(array, res, td);
     td.filterMode = CU_TR_FILTER_MODE_LINEAR;
     td.flags = 0;
+}
+
+// The same view of 4-byte packed pixels in linear device memory (`pitch` bytes a row), which have
+// no array to sample: a pitch-2D texture bound to the buffer. The driver refuses (cuTexObjectCreate
+// fails) a pointer or pitch that is not aligned as CU_DEVICE_ATTRIBUTE_TEXTURE_ALIGNMENT and
+// CU_DEVICE_ATTRIBUTE_TEXTURE_PITCH_ALIGNMENT ask (512 and 32 bytes on current devices; the frames
+// of FFmpeg's CUDA pools are aligned to both). The texture reads the buffer as it is when sampled,
+// and is only valid while that allocation lives.
+inline void rectFilteredPitchDesc(CUdeviceptr data, int width, int height, int pitch, CUDA_RESOURCE_DESC &res,
+                                  CUDA_TEXTURE_DESC &td) {
+    rectFilteredTextureDesc(nullptr, res, td);   // for its sampler
+    res = CUDA_RESOURCE_DESC{};
+    res.resType = CU_RESOURCE_TYPE_PITCH2D;
+    res.res.pitch2D.devPtr = data;
+    res.res.pitch2D.format = CU_AD_FORMAT_UNSIGNED_INT8;
+    res.res.pitch2D.numChannels = 4;
+    res.res.pitch2D.width = width;
+    res.res.pitch2D.height = height;
+    res.res.pitch2D.pitchInBytes = pitch;
 }
 
 }

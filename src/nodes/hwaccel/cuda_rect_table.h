@@ -45,11 +45,18 @@ static inline int avp_rect_interleaved_rows(int canvas_h, int sub_y) {
 #define AVP_RECT_FILTER_MULTISAMPLE8 4   // mean of 8 bilinear samples, Direct3D 8-sample pattern
 #define AVP_RECT_FILTER_AREA 5           // box mean: bilinear taps about 2 source pixels apart over the whole area
 
+// The filters made of bilinear taps (multisample, area), the ones a filtering texture can take
+// (FilteredTexturePlane in cuda_rect_scale.cu). The host decides with it which layers get one.
+static inline int avp_rect_tap_filter(int filter) {
+    return filter == AVP_RECT_FILTER_MULTISAMPLE4 || filter == AVP_RECT_FILTER_MULTISAMPLE8 || filter == AVP_RECT_FILTER_AREA;
+}
+
 struct AvpRectLayer {
     // Device pointers, or texture handles when yuv_texture / *_TEX is set. A packed layer has one
-    // plane, src[0]; src[1] of an RGB_TEX layer whose filter is multisample or area may hold a
-    // second texture object over the same array that filters linearly (cuda_rect_sampler.h), 0 if
-    // there is none: the kernel then takes that filter's bilinear taps from the texture unit.
+    // plane, src[0]; src[1] of an opaque or premultiplied one whose filter is multisample or area
+    // may hold a second texture object over the same pixels (the array, or the linear buffer) that
+    // filters linearly (cuda_rect_sampler.h), 0 if there is none: the kernel then takes that
+    // filter's bilinear taps from the texture unit.
     unsigned long long src[2];
     int src_pitch[2];
     int sx[2], sy[2], sw[2], sh[2];   // source rect per plane, lane groups (RGB: packed pixels in [0])

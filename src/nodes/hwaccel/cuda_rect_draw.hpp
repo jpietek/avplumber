@@ -27,6 +27,7 @@ int checkCu(CUresult err, const char *func);
 #define AVP_CHECK_CU(x) ::avp::mixer::checkCu((x), #x)
 
 class RectArrayTextures;
+class RectLinearTextures;
 
 class CudaRectDraw {
 public:
@@ -133,6 +134,7 @@ private:
     CUstream table_stream_ = nullptr;
     bool table_in_use_ = false;
     std::unique_ptr<RectArrayTextures> array_textures_;
+    std::unique_ptr<RectLinearTextures> linear_textures_;   // filtering textures over packed frames in linear memory
     std::shared_ptr<avp::mixer::Retirement> retirement_;
     CUevent producer_ready_ = nullptr;
     std::vector<CUstream> waited_streams_;
