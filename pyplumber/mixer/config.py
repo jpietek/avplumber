@@ -242,6 +242,11 @@ class SourceTransform(NamedTuple):
     crop: Optional[Tuple[int, int, int, int]] = None
 
 
+# Kinds whose frames carry alpha by construction: browser pages, and flattened scenes ("scene", a
+# combo of alpha layers). Other kinds have alpha only when declared (Source.alpha).
+ALPHA_KINDS = ("browser", "scene")
+
+
 @dataclass(frozen=True)
 class Source:
     id: str
@@ -299,6 +304,12 @@ class Source:
     def color(self):
         tags = {k: getattr(self, k) for k in ("color_trc", "color_primaries", "colorspace", "color_range")}
         return Color.parse(tags) if any(tags.values()) else None
+
+    @property
+    def has_alpha(self) -> bool:
+        """Whether the source can be drawn with its alpha: a key, a blended item, a combo member.
+        The one predicate for that; nothing else infers alpha from the kind."""
+        return self.kind in ALPHA_KINDS or self.alpha
 
 
 @dataclass(frozen=True)
@@ -996,8 +1007,8 @@ def _parse_dsk(dsk: Any, sources: Dict[str, Source], canvas_w: int, canvas_h: in
         if not isinstance(k, dict) or "id" not in k:
             raise ConfigError(f"{where}: id required")
         source = sources.get(k.get("source"))
-        if source is None or source.kind != "browser" and not source.alpha:
-            raise ConfigError(f"{where}: source must be a browser source or one with alpha (keys need its alpha)")
+        if source is None or not source.has_alpha:
+            raise ConfigError(f"{where}: source must have alpha (a browser page, a flattened scene, or a source with alpha)")
         on = k.get("on", False)
         if not isinstance(on, bool):
             raise ConfigError(f"{where}: on must be a boolean")
