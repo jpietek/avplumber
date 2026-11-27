@@ -1,7 +1,8 @@
 // The desktop uses the same documents and keyboard handlers as the browser.
 // Each tool has one window. Navigation between tools focuses that window.
-const { app, BrowserWindow, Menu, nativeTheme, net, session, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, Menu, nativeTheme, net, screen, session, ipcMain } = require('electron');
 const path = require('node:path');
+const { openWorkspace } = require('./workspace.cjs');
 
 const port = Number(process.env.MIXER_PUBLIC_PORT || 7681);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid MIXER_PUBLIC_PORT');
@@ -15,7 +16,7 @@ const views = {
   matrix: { title: 'Audio Matrix', route: '/matrix', width: 1200, height: 800 }
 };
 const windows = new Map();
-let startupSetup, quitting = false;
+let workspace, restoreTools = [], startupSetup, quitting = false;
 
 function destination(address) {
   if (!URL.canParse(address)) return;
@@ -31,7 +32,7 @@ function focus(win) {
   win.focus();
 }
 
-function openView(key, address = origin + views[key].route) {
+function openView(key, address = origin + views[key].route, background = false) {
   const view = views[key];
   const existing = windows.get(key);
   if (existing) {
@@ -39,10 +40,12 @@ function openView(key, address = origin + views[key].route) {
     return existing;
   }
   // Never larger than the work area: at 250 % scaling a 3840x2160 screen is 1536x864, so the Mixer's
-  // 900 would put the window's bottom, and menus opening there, below the screen.
+  // 900 would put the window's bottom, and menus opening there, below the screen. workspace.bounds
+  // clamps a restored position only; a first run, or Wayland (no positions), gets the raw size.
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
+  const bounds = workspace.bounds(key, view);
   const win = new BrowserWindow({
-    title: view.title, width: Math.min(view.width, area.width), height: Math.min(view.height, area.height),
+    title: view.title, ...bounds, width: Math.min(bounds.width, area.width), height: Math.min(bounds.height, area.height),
     backgroundColor: '#15191c', show: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false,
       preload: path.join(__dirname, 'preload.cjs') }
@@ -51,12 +54,26 @@ function openView(key, address = origin + views[key].route) {
   // Keep menu accelerators available in tool windows, including return to Mixer.
   if (key !== 'mixer' && process.platform !== 'darwin') win.setMenuBarVisibility(false);
   if (key === 'mixer') startupSetup?.close();
-  win.once('ready-to-show', () => win.show());
+  const maximized = workspace.state[key]?.maximized;
+  const remember = () => workspace.remember(key, win, true);
+  remember();
+  for (const event of ['move', 'resize', 'maximize', 'unmaximize']) win.on(event, remember);
+  win.on('close', remember);
+  win.once('ready-to-show', () => {
+    if (maximized) win.maximize();
+    if (background) win.showInactive();
+    else win.show();
+    if (key === 'mixer') {
+      for (const tool of restoreTools) if (!windows.has(tool)) openView(tool, undefined, true);
+      restoreTools = [];
+    }
+  });
   win.on('page-title-updated', event => event.preventDefault());
   let retry;
   win.on('closed', () => {
     clearTimeout(retry);
     windows.delete(key);
+    if (!quitting) workspace.closed(key);
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -107,6 +124,8 @@ async function initialWindow() {
   if (phase === 'running') {
     openView('mixer');
   } else {
+    // Dismissing startup Setup also dismisses any Setup saved from the previous session.
+    restoreTools = restoreTools.filter(key => key !== 'setup');
     startupSetup = openView('setup');
     startupSetup.once('close', () => {
       startupSetup = undefined;
@@ -123,7 +142,13 @@ if (!app.requestSingleInstanceLock()) {
     const win = windows.get('mixer') || windows.get('setup') || windows.values().next().value;
     if (win) focus(win);
   });
+  app.on('will-quit', () => workspace?.flush());
   app.whenReady().then(() => {
+    const platform = app.commandLine.getSwitchValue('ozone-platform') || process.env.MIXER_GUI_PLATFORM;
+    const wayland = process.platform === 'linux' && (platform === 'wayland' ||
+      (!platform || platform === 'auto') && Boolean(process.env.WAYLAND_DISPLAY));
+    workspace = openWorkspace(app.getPath('userData'), screen, !wayland);
+    restoreTools = Object.keys(views).filter(key => key !== 'mixer' && workspace.state[key]?.open === true);
     nativeTheme.themeSource = 'dark';
     // A desktop app opened against an older web UI must never start its network player.
     session.defaultSession.webRequest.onBeforeRequest({ urls: [origin + '/preview/*', 'http://127.0.0.1:8080/*'] },
