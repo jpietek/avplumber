@@ -17,8 +17,9 @@
 # adds FFmpeg's libndi_newtek input device. The two options are independent.
 #
 # The NVIDIA container runtime supplies the host driver. This CUDA 13.4 image
-# runs on R615 and newer drivers, including R620. On desktop Blackwell the
-# driver JIT-compiles the compute_89 PTX in the FFmpeg and compositor fatbins.
+# runs on R615 and newer drivers, including R620. The FFmpeg and compositor
+# fatbins carry machine code up to desktop Blackwell (sm_120); a newer GPU makes
+# the driver JIT-compile their compute_89 PTX.
 # NVIDIA_REQUIRE_CUDA below enforces that PTX requirement at container startup.
 # The pinned Video Codec SDK 13.1 headers also require R610+ (deps/ffmpeg/9/bases.env).
 
@@ -181,12 +182,13 @@ RUN dnf -y install --setopt=install_weak_deps=False opus-devel \
     && dnf clean all
 
 # FFmpeg's CUDA filters as fatbins with machine code for T4 (sm_75), A100 (sm_80),
-# A10 (sm_86) and L4 (sm_89), as the Makefile does for AVP's own kernels, plus
-# compute_89 PTX for newer GPUs. PTX alone made the driver JIT-compile every filter
-# on a host's first start (a ~15 s GPU stall on the L4) and again after each driver
-# update. configure hardcodes -ptx; the fatbin keeps the .ptx file name, and
-# ff_cuda_load_module's cuModuleLoadData() accepts either. CUDA 13 has no Volta
-# target, so the old compute_70 is gone.
+# A10 (sm_86), L4 (sm_89) and desktop Blackwell (sm_120, from the compute_89 PTX),
+# as the Makefile does for AVP's own kernels, plus compute_89 PTX for newer GPUs.
+# PTX alone made the driver JIT-compile every filter on a host's first start (a
+# ~15 s GPU stall on the L4) and again after each driver update. configure
+# hardcodes -ptx; the fatbin keeps the .ptx file name, and ff_cuda_load_module's
+# cuModuleLoadData() accepts either. CUDA 13 has no Volta target, so the old
+# compute_70 is gone.
 # WITH_MXL=1 adds --enable-libmxl, which is what makes configure build the mxl
 # demuxer and muxer, and points pkg-config at libmxl.pc alone. Without it the
 # configure line and its environment are the ones below, unchanged.
@@ -229,7 +231,7 @@ RUN cd /tmp/ffmpeg \
         --extra-ldflags=-L/usr/local/cuda/targets/x86_64-linux/lib \
         --extra-ldexeflags=-Wl,--disable-new-dtags,-rpath,/usr/local/lib \
         --nvcc=/usr/local/cuda/bin/nvcc \
-        --nvccflags='-gencode arch=compute_75,code=sm_75 -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=sm_89 -gencode arch=compute_89,code=compute_89 -O2' \
+        --nvccflags='-gencode arch=compute_75,code=sm_75 -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=sm_89 -gencode arch=compute_89,code=compute_89 -gencode arch=compute_89,code=sm_120 -O2' \
         || { cat /tmp/ffmpeg/ffbuild/config.log; exit 1; } \
     && make -j"${BUILD_JOBS}" \
     && modules="$(find libavfilter -name '*.ptx')" \
@@ -315,8 +317,8 @@ RUN git init --quiet /build \
         commit --quiet --allow-empty -m "workspace ${AVPLUMBER_REVISION}"
 
 # CUDA kernels take the Makefile default image format: fatbin with SASS for
-# sm_75, sm_80, sm_86 and sm_89 plus compute_89 PTX for newer GPUs such as
-# desktop Blackwell. NEURAL_NET and HAVE_TENSORRT follow WITH_TENSORRT; the Makefile
+# sm_75, sm_80, sm_86, sm_89 and sm_120 plus compute_89 PTX for newer GPUs.
+# NEURAL_NET and HAVE_TENSORRT follow WITH_TENSORRT; the Makefile
 # ignores TENSORRT_ROOT when they are off.
 RUN set -e; for target in avplumber python_module; do \
     make -j"${BUILD_JOBS}" "$target" \

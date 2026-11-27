@@ -244,9 +244,10 @@ TensorRT is optional (`WITH_TENSORRT=1` and the `tensorrt_url` build secret in t
 Fedora image); the manual mixer needs no neural models.
 
 The compositor and FFmpeg CUDA filters include native kernels for `sm_75`,
-`sm_80`, `sm_86` and `sm_89`, plus `compute_89` PTX. On an RTX 5080 or
-5090 (`sm_120`), the host driver compiles the PTX on first use. The desktop
-launcher persists the cache in the media volume. The full mixer also needs
+`sm_80`, `sm_86`, `sm_89` and `sm_120` (RTX 50 series, RTX PRO Blackwell), plus
+`compute_89` PTX. Any other newer GPU makes the host driver compile the PTX on
+first use, about a minute for the compositor; the media volume keeps the result
+(`CUDA_CACHE_PATH`) until a rebuilt kernel or a driver update. The full mixer also needs
 NVDEC, NVENC and an NVIDIA DRM render node for browser capture.
 [Desktop quick start](../README.md#geforce-desktops) ·
 [NVIDIA Blackwell compatibility](https://docs.nvidia.com/cuda/blackwell-compatibility-guide/index.html)

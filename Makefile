@@ -150,10 +150,19 @@ endif
 # file/header names keep the historical .ptx.h and *_ptx symbols because all
 # loaders already pass these bytes to cuModuleLoadDataEx(), which accepts PTX,
 # cubin, and fatbin images.
+#
+# CUDA_FATBIN_PTX_SASS_ARCHS get machine code compiled from that PTX instead of
+# a front-end pass of their own: the code the driver would JIT-compile from it,
+# without the first-start stall (cuda_rect_scale.cu takes ~55 s to JIT on an
+# RTX 5080, until the kernel changes). It costs one ptxas run per kernel and arch.
+# sm_120 serves desktop and workstation Blackwell (RTX 50, RTX PRO); sm_121 runs
+# it too. Other newer GPUs still JIT the PTX. nvcc before 12.8 has no sm_120:
+# build with CUDA_FATBIN_PTX_SASS_ARCHS= there.
 CUDA_MODULE_IMAGE_FORMAT ?= fatbin
 CUDA_FATBIN_ARCHS ?= 75 80 86 89
 CUDA_FATBIN_PTX_ARCH ?= 89
-CUDA_FATBIN_GENCODE_FLAGS = $(foreach arch,$(CUDA_FATBIN_ARCHS),-gencode arch=compute_$(arch),code=sm_$(arch)) -gencode arch=compute_$(CUDA_FATBIN_PTX_ARCH),code=compute_$(CUDA_FATBIN_PTX_ARCH)
+CUDA_FATBIN_PTX_SASS_ARCHS ?= 120
+CUDA_FATBIN_GENCODE_FLAGS = $(foreach arch,$(CUDA_FATBIN_ARCHS),-gencode arch=compute_$(arch),code=sm_$(arch)) -gencode arch=compute_$(CUDA_FATBIN_PTX_ARCH),code=compute_$(CUDA_FATBIN_PTX_ARCH) $(foreach arch,$(CUDA_FATBIN_PTX_SASS_ARCHS),-gencode arch=compute_$(CUDA_FATBIN_PTX_ARCH),code=sm_$(arch))
 
 ifeq ($(CUDA_MODULE_IMAGE_FORMAT),fatbin)
 CUDA_MODULE_IMAGE_NVCC_FLAGS = -fatbin $(CUDA_FATBIN_GENCODE_FLAGS)
