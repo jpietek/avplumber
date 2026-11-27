@@ -1584,16 +1584,24 @@ Parameters:
     take, and a quarter of the work (half of each on 4:2:2), so fine colour
     detail aliases more in chroma than in luma. The other filters, and every
     filter on a transformed layer, sample each luma position of the block.
-    The taps of `multisample` and `area` on an opaque DMA-BUF texture are
-    blended by the GPU's texture unit, whose weights have 8 fractional bits, so
-    a code can be off the exactly weighted one, by at most two 8-bit codes
-    (six 10-bit codes). How often depends on the content: on noise and on a
-    page of thin strokes in up to 3.5% of the 8-bit codes (14% of the 10-bit
-    ones); on one-pixel black and white detail, where every tap falls between
-    a black and a white texel, in up to 30% of the 8-bit codes (half of the
-    10-bit ones), 0.3 8-bit codes on average (measured by
-    `tests/cuda/test_rect_filters.cu`).
-    Layers with alpha, linear buffers and the other filters use exact texels.
+    The taps of `multisample` and `area` on a 4-byte packed layer that is
+    opaque, or blended with premultiplied alpha, are blended by the GPU's
+    texture unit: a DMA-BUF texture's through the texture its importer made, a
+    linear buffer's (an upload, `packed_to_cuda`) through a texture the node
+    binds to the buffer and keeps while the buffer lives. The unit's weights
+    have 8 fractional bits, so a code can be off the exactly weighted one, by
+    at most two 8-bit codes (six 10-bit codes); for a premultiplied layer that
+    is the code after blending over what is below. How often depends on the
+    content: on noise and on a page of thin strokes in up to 3.5% of the 8-bit
+    codes (14% of the 10-bit ones) of an opaque layer, 5.5% (20%) of a
+    premultiplied one; on one-pixel detail, where every tap falls between a
+    black and a white (or an opaque and a transparent) texel, in up to 30% of
+    the 8-bit codes (half of the 10-bit ones), 0.3 8-bit codes on average
+    (measured by `tests/cuda/test_rect_filters.cu`).
+    Layers with straight alpha, 3-byte pixels, the other filters, and a linear
+    buffer the driver cannot bind as a texture (a pitch that is not a multiple
+    of 32 bytes; logged once) use exact texels, which costs several times the
+    GPU time under `area`.
     Packed RGB canvases are always bilinear. Per-frame metadata keeps a layer's
     filter settings unless it names them.
     The format is parsed in `src/mixer/primitives/compositor_layers.hpp`.

@@ -15,8 +15,11 @@ extern "C" {
 #include <string>
 #include <utility>
 #include "cuda_rect_array.hpp"
+#include "cuda_linear_textures.hpp"
 
 namespace avp::mixer {
+
+class RectLinearTextures : public avp::cuda::LinearTextures<checkCu> {};
 
 int checkCu(CUresult err, const char *func) {
     if (err == CUDA_SUCCESS)
@@ -144,6 +147,7 @@ void CudaRectDraw::unload() {
         if (table_done_) { AVP_CHECK_CU(cuEventDestroy(table_done_)); table_done_ = nullptr; }
         table_in_use_ = false;
         array_textures_.reset();
+        linear_textures_.reset();
         if (table_device_) { AVP_CHECK_CU(cuMemFree(table_device_)); table_device_ = 0; }
         if (table_host_) { AVP_CHECK_CU(cuMemFreeHost(table_host_)); table_host_ = nullptr; }
         AVP_CHECK_CU(cuModuleUnload(module_));
@@ -235,22 +239,30 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
 #if LIBAVUTIL_VERSION_MAJOR >= 60
         out.premultiplied = src->alpha_mode == AVALPHA_MODE_PREMULTIPLIED;
 #endif
+        // The texture unit takes the bilinear taps of a multisample or area filter (8-bit tap
+        // weights: cuda_rect_scale.cu, PackedFilteredPlane) where the plain mean of the stored
+        // channels is the filter's result: an opaque layer, or one whose colour is premultiplied.
+        // Straight alpha averages colour weighted by alpha, and the cubics and bilinear draw exact
+        // texels.
+        const bool unit_taps = rgb_step == 4 && (!blend || out.premultiplied) &&
+                               (out.filter == AVP_RECT_FILTER_MULTISAMPLE4 || out.filter == AVP_RECT_FILTER_MULTISAMPLE8 ||
+                                out.filter == AVP_RECT_FILTER_AREA);
         if (const TextureFrameDesc *tex = texture) {
             // DMA-BUF import: sample the mapped array through its texture object.
             if (rgb_step != 4 || tex->width != src->width || tex->height != src->height)
                 throw Error("cuda_rect_overlay: texture-backed source must be 4-byte packed RGB at frame size");
             out.kind = blend ? AVP_RECT_KIND_RGBA_TEX : AVP_RECT_KIND_RGB_TEX;
             out.src[0] = tex->tex;
-            // The texture unit takes the bilinear taps of an opaque layer's multisample or area
-            // filter (8-bit tap weights: cuda_rect_scale.cu, PackedFilteredPlane). A blended layer
-            // averages colour weighted by alpha, and the cubics and bilinear draw exact texels.
-            if (!blend && (out.filter == AVP_RECT_FILTER_MULTISAMPLE4 || out.filter == AVP_RECT_FILTER_MULTISAMPLE8 ||
-                           out.filter == AVP_RECT_FILTER_AREA))
-                out.src[1] = filteredFrameTexture(src);
+            if (unit_taps) out.src[1] = filteredFrameTexture(src);
         } else {
             out.kind = blend ? AVP_RECT_KIND_RGBA : AVP_RECT_KIND_RGB;
             out.src[0] = (unsigned long long)(uintptr_t)src->data[0];
             out.src_pitch[0] = src->linesize[0];
+            if (unit_taps) {
+                // Linear memory (uploads, packed_to_cuda): a texture bound to the frame's buffer.
+                if (!linear_textures_) linear_textures_ = std::make_unique<RectLinearTextures>();
+                out.src[1] = linear_textures_->get((CUdeviceptr)out.src[0], src->width, src->height, src->linesize[0]);
+            }
         }
         out.sx[0] = L.crop_x; out.sy[0] = L.crop_y; out.sw[0] = L.crop_w; out.sh[0] = L.crop_h;
         out.dx[0] = L.dst_x; out.dy[0] = L.dst_y; out.dw[0] = dstw; out.dh[0] = dsth;
@@ -336,7 +348,8 @@ std::string CudaRectDraw::sourceProblem(const DrawOp &op, const AvpRectLayer &en
     const bool textures = entry.kind == AVP_RECT_KIND_RGB_TEX || entry.kind == AVP_RECT_KIND_RGBA_TEX || entry.yuv_texture;
     // A packed layer has one plane. Its filtering texture (src[1]) is not asked about: the importer
     // makes and destroys it with the plane's texture (cuda_rect_texture.h), so the plane's check
-    // covers it without a second driver query per draw.
+    // covers it without a second driver query per draw; over linear memory, linear_textures_ has
+    // just matched it to the plane's allocation.
     const int planes = packed ? 1 : av_pix_fmt_count_planes(canvas_.sw_fmt);
     const AVPixFmtDescriptor *sd = av_pix_fmt_desc_get(frameSwFormat(*op.src));
     std::ostringstream why;
@@ -439,6 +452,7 @@ int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, con
     waitForTable();
     waited_streams_.clear();
     if (array_textures_) array_textures_->begin();
+    if (linear_textures_) linear_textures_->begin();
     int n = 0;
     for (const DrawOp &op : ops) {
         if (!op.src || !op.src->raw()) continue;

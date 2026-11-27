@@ -221,16 +221,20 @@ struct PackedPlane {
     }
 };
 
-// An opaque texture-backed packed layer for the filters made of bilinear taps (multisample, area):
-// `tex` is a second texture object over the layer's array that filters linearly and returns
-// channels as 0..1 (rectFilteredTextureDesc), so the texture unit blends the four texels of a tap
-// in one fetch instead of four fetches and three blends per channel. The unit places a tap with 8
-// fractional bits per axis (CUDA's linear filtering: 9-bit fixed-point weights), so a tap between
-// a black and a white texel can be about an 8-bit code off per axis. Over a filter's taps the
-// errors mostly cancel, but on one-pixel detail they can add up (the area filter's taps, about two
-// texels apart, all fall on the same phase of it): two 8-bit codes at most, as doc/NODES.md states
-// and tests/cuda/test_rect_filters.cu measures. Alpha layers keep PackedPlane: their colour is
-// weighted by alpha before it is averaged, which the unit cannot do for a straight-alpha texture.
+// A packed layer for the filters made of bilinear taps (multisample, area), where the plain mean of
+// the stored channels is the filter's result: an opaque layer, or one whose colour is premultiplied
+// by its alpha. `tex` is a second texture object over the layer's pixels (its array, or its linear
+// buffer bound as a pitch-2D texture) that filters linearly and returns channels as 0..1
+// (rectFilteredTextureDesc, rectFilteredPitchDesc), so the texture unit blends the four texels of
+// a tap in one fetch instead of four fetches and three blends per channel. The unit places a tap
+// with 8 fractional bits per axis (CUDA's linear filtering: 9-bit fixed-point weights), so a tap
+// between a black and a white texel can be about an 8-bit code off per axis. Over a filter's taps
+// the errors mostly cancel, but on one-pixel detail they can add up (the area filter's taps, about
+// two texels apart, all fall on the same phase of it): two 8-bit codes at most for an opaque layer,
+// and the same in a premultiplied one's alpha and in its colour as blended (the straight colour of
+// a nearly transparent sample is further off, and weighs as little), as doc/NODES.md states and
+// tests/cuda/test_rect_filters.cu measures. Straight alpha keeps PackedPlane: its colour is
+// weighted by alpha before it is averaged, which the unit cannot do.
 struct PackedFilteredPlane {
     unsigned long long tex;
     int sx, sy, sw, sh;
@@ -480,19 +484,24 @@ __device__ __forceinline__ void filter_lanes(int filter, float param, const Plan
 // covers (one destination sample's, or a whole chroma block's with `area_taps` raised to match). The
 // filter averages premultiplied colour (PackedPlane), so this divides the alpha back out; a cubic's
 // overshoot is limited to the codes and to alpha 0..1. `blend`: the layer uses its alpha; without
-// it the alpha returned is 1. An opaque texture layer that came with a filtering texture (src[1])
-// takes its multisample and area taps from the texture unit (PackedFilteredPlane).
+// it the alpha returned is 1. An opaque or premultiplied layer that came with a filtering texture
+// (src[1]) takes its multisample and area taps from the texture unit (PackedFilteredPlane); a
+// straight-alpha one never does, whatever the host put there.
 __device__ __forceinline__ float sample_packed_filtered(const AvpRectLayer &L, bool blend, float fx, float fy, float xs,
                                                         float ys, float *rgb, int area_taps = 16) {
-    if (L.kind == AVP_RECT_KIND_RGB_TEX && L.src[1]) {
+    if (L.src[1] && (!blend || L.premultiplied)) {
         const PackedFilteredPlane H{L.src[1], L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
         Quad v;
         if (tap_filter_lanes<1>(L.filter, H, fx, fy, xs, ys, &v, area_taps)) {
             // The mean is in memory order and 0..1: one channel pick per result, not per texel.
-            rgb[0] = fminf(255.f * quad_channel(v, L.r_off), 255.f);
-            rgb[1] = fminf(255.f * quad_channel(v, L.g_off), 255.f);
-            rgb[2] = fminf(255.f * quad_channel(v, L.b_off), 255.f);
-            return 1.f;
+            // Premultiplied colour leaves straight, as below.
+            const float a = blend ? fminf(quad_channel(v, L.a_off), 1.f) : 1.f;
+            if (a <= 0.f) return 0.f;
+            const float k = 255.f / a;
+            rgb[0] = fminf(k * quad_channel(v, L.r_off), 255.f);
+            rgb[1] = fminf(k * quad_channel(v, L.g_off), 255.f);
+            rgb[2] = fminf(k * quad_channel(v, L.b_off), 255.f);
+            return a;
         }
     }
     const PackedPlane P{L.src[0], L.kind >= AVP_RECT_KIND_RGB_TEX, blend, L.premultiplied != 0, L.src_pitch[0],
