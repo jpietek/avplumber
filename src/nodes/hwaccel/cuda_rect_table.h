@@ -7,13 +7,16 @@
 // precomputed per canvas plane: index 0 is luma, 1 is the interleaved chroma
 // plane, both in lane-group units (luma samples, chroma pairs).
 
+#include <stddef.h>   // offsetof
+
 // Luma samples per thread in the composite kernel (chroma pairs: half). Block 32x8 threads
 // therefore covers a 128x8 luma tile; the launch grid is sized from this.
 #define AVP_RECT_PX 4
 
-// Grid rows of composite_planes_filter and composite_planes_rgb_filter on a semiplanar canvas
-// `canvas_h` luma rows high. They are launched with gridDim.z = 1 (every other entry:
-// (canvas_h + 7) / 8 rows and gridDim.z = planes):
+// Grid rows of composite_planes_filter, composite_planes_rgb_filter and composite_planes_linear_light
+// on a semiplanar canvas `canvas_h` luma rows high (interleavedGrid in cuda_rect_entries.h). They
+// are launched with gridDim.z = 1 (every other entry: (canvas_h + 7) / 8 rows and gridDim.z =
+// planes):
 // each group of 1 << sub_y rows of luma tiles is followed by the row of chroma tiles over the same
 // canvas rows (8 chroma rows, 8 << sub_y luma rows); the kernel tells them apart by the row number.
 static inline int avp_rect_interleaved_rows(int canvas_h, int sub_y) {
@@ -87,4 +90,16 @@ struct AvpRectLayer {
     // (cuda_rect_sampler.h), 0 if there is none: the kernel then takes that filter's bilinear taps
     // from the texture unit, as it does for a packed layer's src[1].
     unsigned long long yuv_filtered[2];
+    // Packed RGB(A) under multisample or area (the host sets it for no other layer), drawn by
+    // composite_planes_linear_light; every other entry draws the layer as if these were 0: the taps
+    // are averaged in linear light, each texel through the sRGB transfer, and the mean goes back to
+    // sRGB codes once per sample. linear_tex of an opaque RGB_TEX layer is src[1]'s counterpart: a
+    // texture object over the same array that decodes sRGB before it filters
+    // (rectLinearLightTextureDesc in cuda_rect_sampler.h), 0 if there is none. The 64-bit handles
+    // come first, so the tail has no padding hole.
+    unsigned long long linear_tex;
+    int linear_light;
 };
+// The stride host, kernel and tests share (each compiles this header); a field added at the tail
+// changes it on purpose, and every one of them must then be rebuilt together.
+static_assert(sizeof(AvpRectLayer) == 1064 && offsetof(AvpRectLayer, yuv_filtered) == 1032, "AvpRectLayer layout");

@@ -29,13 +29,16 @@ def check_size(size):
     return list(size)
 
 
-def cells(cfg, page, size=(WIDTH, HEIGHT)):
+def cells(cfg, page, size=(WIDTH, HEIGHT), linear_light=False):
     """The bank's 8x8 grid: 64 sources from page * 64, cells of a 64th of the frame, no space lost.
     Its cells ask for filter area: a bank's 6-15:1 shrink aliases thin strokes and text with
-    bilinear, area averages the whole footprint at any scale, and a bank is drawn at 15 fps."""
+    bilinear, area averages the whole footprint at any scale, and a bank is drawn at 15 fps.
+    *linear_light* also asks for that average in linear light, which only packed RGB sources
+    (browser pages, graphics) take: their thin light text on dark keeps its weight."""
     first, w, h = page * PER_BANK, size[0] // 8, size[1] // 8
     return [{"role": "source", "source": i, "x": (i - first) % 8 * w,
-             "y": (i - first) // 8 * h, "w": w, "h": h, "filter": "area"}
+             "y": (i - first) // 8 * h, "w": w, "h": h, "filter": "area",
+             **({"linear_light": True} if linear_light else {})}
             for i in range(first, min(first + PER_BANK, len(cfg.sources)))]
 
 
@@ -46,12 +49,14 @@ PROFILES = ("baseline", "high")
 
 def encode_options(value):
     """A recipe's `source_thumbnails`: true for the defaults, or {"size": [w, h], "bitrate_kbps": n,
-    "preset": "p1".."p7", "profile": "baseline" | "high"} for sharper banks (the demo Setup airs
-    [1920, 1080], 3500 kbps, p3, high: High matches baseline's quality at about 30 % less bitrate)."""
+    "preset": "p1".."p7", "profile": "baseline" | "high", "linear_light": bool} for sharper banks
+    (the demo Setup airs [1920, 1080], 3500 kbps, p3, high: High matches baseline's quality at
+    about 30 % less bitrate). linear_light, off by default, is a look and not an encode setting: see cells()."""
     value = value if isinstance(value, dict) else {}
-    unknown = set(value) - {"size", "bitrate_kbps", "preset", "profile"}
+    unknown = set(value) - {"size", "bitrate_kbps", "preset", "profile", "linear_light"}
     if unknown:
-        raise ValueError(f"source_thumbnails takes size, bitrate_kbps, preset and profile, not {sorted(unknown)}")
+        raise ValueError("source_thumbnails takes size, bitrate_kbps, preset, profile and linear_light, "
+                         f"not {sorted(unknown)}")
     bitrate, preset = value.get("bitrate_kbps", BITRATE_KBPS), value.get("preset", ENC_PRESET)
     if type(bitrate) is not int or not 100 <= bitrate <= 50000:
         raise ValueError("source_thumbnails bitrate_kbps must be an integer from 100 to 50000")
@@ -60,8 +65,11 @@ def encode_options(value):
     profile = value.get("profile", PROFILES[0])
     if profile not in PROFILES:
         raise ValueError(f"source_thumbnails profile must be one of {PROFILES}")
+    linear_light = value.get("linear_light", False)
+    if type(linear_light) is not bool:
+        raise ValueError("source_thumbnails linear_light must be true or false")
     return {"size": tuple(check_size(value["size"])) if "size" in value else (WIDTH, HEIGHT),
-            "bitrate_kbps": bitrate, "preset": preset, "profile": profile}
+            "bitrate_kbps": bitrate, "preset": preset, "profile": profile, "linear_light": linear_light}
 
 
 def reserve_buses(show, extra_count=0, options=None):
@@ -93,7 +101,8 @@ def reserve_buses(show, extra_count=0, options=None):
             assigned = port
         reserved.append({"id": bid, "label": f"Thumbnails {page + 1} · {FPS} fps",   # its rate in the name: banks run below the show's
                          "layout": {"preset": PRESET, "page": page,
-                                    **({"size": [width, height]} if (width, height) != (WIDTH, HEIGHT) else {})},
+                                    **({"size": [width, height]} if (width, height) != (WIDTH, HEIGHT) else {}),
+                                    **({"linear_light": True} if opts["linear_light"] else {})},
                          "layouts": [], "max_layers": PER_BANK,
                          "renditions": [{"id": "monitor", "port": assigned, "width": width, "height": height,
                                          "fps": FPS, "codec": "h264_nvenc", "profile": opts["profile"], "color": "sdr",

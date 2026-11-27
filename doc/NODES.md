@@ -1617,6 +1617,29 @@ Parameters:
     other filters, and a linear buffer the driver cannot bind as a texture (a
     pitch that is not a multiple of 32 bytes; logged once) use exact texels,
     which costs several times the GPU time under `area`.
+    `linear_light` (bool, default `false`) averages a packed RGB(A) source
+    under `multisample` or `area` in linear light: each texel goes through the
+    sRGB transfer, the mean comes back to sRGB codes once per output sample,
+    so thin light strokes on a dark page keep their weight when it shrinks
+    (one-pixel light strokes on dark at 8:1 under `area`: mean luma 91 instead
+    of 56) and, by the same rule, thin dark strokes on a light page get
+    lighter. YUV sources and the other filters ignore it, and so does every
+    layer of a frame that holds a transformed layer (rotation, sub-pixel
+    `source_clip` or box): such a frame is drawn on the stored codes, so the
+    setting suits static layouts like thumbnail banks, not layers that move.
+    An opaque DMA-BUF texture is decoded by the texture unit (`CU_TRSF_SRGB`)
+    before it blends a tap, at the cost of the taps it already takes (a
+    1920x1080 bank of 64 such pages under `area`: 0.84 ms either way on an
+    RTX 5080; under `multisample` a quarter more); the weights' rounding is
+    then an error in linear light, which sRGB enlarges near black: a dark
+    sample next to a white texel was up to 13 8-bit codes off, 0.16 on average
+    (same test). Layers with alpha and linear buffers (whose filtering texture
+    is not used under this setting) convert every texel in the kernel, which
+    costs about three times the plain filter (the same bank of keys: 11 ms
+    instead of 3.3 ms). A frame with such a layer is drawn by an entry of its
+    own, which like the one for filtered packed layers runs two blocks per
+    SM; frames without one are drawn by the code they were drawn by before
+    the setting existed.
     Packed RGB canvases are always bilinear. Per-frame metadata keeps a layer's
     filter settings unless it names them.
     The format is parsed in `src/mixer/primitives/compositor_layers.hpp`.

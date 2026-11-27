@@ -290,17 +290,20 @@ static CompositeEntry before(const TableKinds &k, int planes) {
 }
 
 static void entry_selection() {
-    for (int bits = 0; bits < 64; ++bits) {
+    for (int bits = 0; bits < 128; ++bits) {
         TableKinds k;
         k.rgb = bits & 1; k.fade = bits & 2; k.array = bits & 4; k.filter = bits & 8; k.wide = bits & 16;
-        k.rgb_filter = bits & 32;
+        k.rgb_filter = bits & 32; k.linear_light = bits & 64;
         if (k.rgb_filter && !(k.rgb && k.filter)) continue;   // a filtered packed layer sets all three
+        if (k.linear_light && !k.rgb_filter) continue;        // only a filtered packed layer is averaged in linear light
         for (int planes : {1, 2}) {
-            // The one entry that drew every filter on every kind is now three: packed layers under
-            // a filter, packed layers all bilinear, no packed layer. Nothing else moved.
+            // The one entry that drew every filter on every kind is now four: packed layers under
+            // a filter, the same averaged in linear light, packed layers all bilinear, no packed
+            // layer. Nothing else moved.
             CompositeEntry want = before(k, planes);
             if (want == CompositeEntry::Filter)
-                want = k.rgb_filter ? CompositeEntry::RgbFilter : k.rgb ? CompositeEntry::Filter : CompositeEntry::YuvWideFilter;
+                want = k.linear_light ? CompositeEntry::LinearLight : k.rgb_filter ? CompositeEntry::RgbFilter
+                     : k.rgb ? CompositeEntry::Filter : CompositeEntry::YuvWideFilter;
             assert(compositeEntry(k, planes) == want);
         }
         k.affine = true;
@@ -314,12 +317,25 @@ static void entry_selection() {
     assert(compositeEntry(keyed, 2) == CompositeEntry::Filter);
     keyed.rgb_filter = true;
     assert(compositeEntry(keyed, 2) == CompositeEntry::RgbFilter);
-    // The kernel reads its rows as interleaved planes in exactly these two entries.
+    // A packed layer averaged in linear light (always a filtered one) moves its table to
+    // RgbFilter's twin, except a table with a transformed layer, whose entry draws it on its codes.
+    TableKinds lit;
+    lit.rgb = lit.filter = lit.wide = lit.rgb_filter = lit.linear_light = true;
+    for (bool array : {false, true}) {
+        lit.array = lit.fade = array;
+        lit.affine = false;
+        assert(compositeEntry(lit, 2) == CompositeEntry::LinearLight && compositeEntry(lit, 1) == CompositeEntry::Packed4);
+        lit.affine = true;
+        assert(compositeEntry(lit, 2) == CompositeEntry::Affine);
+    }
+    // The kernel reads its rows as interleaved planes in exactly these three entries.
     for (CompositeEntry e : {CompositeEntry::Packed4, CompositeEntry::Yuv, CompositeEntry::YuvArray, CompositeEntry::Full,
                              CompositeEntry::Array, CompositeEntry::Opacity, CompositeEntry::OpacityArray,
                              CompositeEntry::YuvFilter, CompositeEntry::YuvArrayFilter, CompositeEntry::YuvWideFilter,
-                             CompositeEntry::Filter, CompositeEntry::RgbFilter, CompositeEntry::YuvAffine, CompositeEntry::Affine})
-        assert(avp::mixer::interleavedGrid(e) == (e == CompositeEntry::Filter || e == CompositeEntry::RgbFilter));
+                             CompositeEntry::Filter, CompositeEntry::RgbFilter, CompositeEntry::LinearLight,
+                             CompositeEntry::YuvAffine, CompositeEntry::Affine})
+        assert(avp::mixer::interleavedGrid(e) == (e == CompositeEntry::Filter || e == CompositeEntry::RgbFilter ||
+                                                  e == CompositeEntry::LinearLight));
 }
 
 // A box at a fractional position maps by the fraction: the move's sub-pixel motion.

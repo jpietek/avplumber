@@ -93,7 +93,24 @@ def test_reserved_banks_take_the_recipe_size_bitrate_and_preset():
         thumbnail.encode_options({"profile": "main"})
 
 
-@pytest.mark.parametrize("bad", [{"size": [1920, 1000]}, {"bitrate_kbps": 3.5}, {"preset": "p9"}, {"fps": 30}])
+def test_linear_light_is_off_unless_the_recipe_asks_and_reaches_every_cell_layer():
+    from pyplumber.mixer.aux_layout import base_composition
+    cfg = config(63)
+    show = {"sources": [{"id": f"s{i}"} for i in range(63)], "aux_buses": []}
+    (plain,) = thumbnail.reserve_buses(show, 0, thumbnail.encode_options(True))
+    (lit,) = thumbnail.reserve_buses(show, 0, thumbnail.encode_options({"linear_light": True}))
+    assert "linear_light" not in plain["layout"] and lit["layout"]["linear_light"] is True
+    layers = lambda bus: base_composition(cfg, layout_cells(cfg, parse_aux_buses([bus], cfg)[0].layout, 0), [])["layers"]
+    assert all("linear_light" not in l for l in layers(plain))
+    assert all(l["linear_light"] is True and l["filter"] == "area" for l in layers(lit))
+    bad = bank()
+    bad["layout"]["linear_light"] = 1
+    with pytest.raises(ConfigError, match="linear_light"):
+        parse_aux_buses([bad], cfg)
+
+
+@pytest.mark.parametrize("bad", [{"size": [1920, 1000]}, {"bitrate_kbps": 3.5}, {"preset": "p9"}, {"fps": 30},
+                                 {"linear_light": "yes"}])
 def test_thumbnail_options_are_checked(bad):
     with pytest.raises(ValueError):
         thumbnail.encode_options(bad)

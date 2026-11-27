@@ -2,7 +2,8 @@
 // of sources deeper than the canvas (P010 and P210 on NV12); packed RGB(A) layers under those
 // filters too, from linear buffers, exact textures and the textures the texture unit filters (over
 // the array and over the linear buffer), on composite_planes_rgb_filter and, transformed or not, on
-// the affine entry.
+// the affine entry; and those layers averaged in linear light (table `linear_light`) under
+// multisample and area, on the entry that has that code.
 // Every sample a filtered or demoted layer draws is compared with a CPU reference of the same
 // formulas, for 2x enlarging, 3:1 and 1.5:1 shrinking, crops, rects partly off the canvas,
 // NV12/P010/P210 and the depth promotions and demotions; linear buffers and CUarray planes must
@@ -122,14 +123,15 @@ static void compareHardware(const Canvas &hardware, const Canvas &exact, const R
 
 // Prints the texture unit's tally for `what` and throws when its taps are further from the exact
 // ones than hardwareTapsWithin allows.
-static void reportHardware(const HardwareTally &h, const std::string &what, const Format &canvas_format) {
+static void reportHardware(const HardwareTally &h, const std::string &what, const Format &canvas_format,
+                           bool linear_light = false) {
     if (!h.samples) return;
     const double mean_exact = double(h.from_exact) / h.samples;
     std::printf("PASS %s, texture unit's taps: %.2f%% of %zu samples differ from the exact taps, by %.4f codes on average "
                 "and %d at most; from the reference %.4f on average, %.4f at most\n",
                 what.c_str(), 100. * h.differing / h.samples, h.samples, mean_exact, h.worst_exact,
                 h.from_reference / h.samples, h.worst_reference);
-    if (!hardwareTapsWithin(mean_exact, h.worst_exact, canvas_format))
+    if (!hardwareTapsWithin(mean_exact, h.worst_exact, canvas_format, linear_light))
         throw std::runtime_error(what + ": the texture unit's taps are further from the exact ones than its 8-bit tap weights "
                                  "explain");
 }
@@ -222,7 +224,7 @@ static void verifyFilters(const Frame &source, const Format &canvas_format, cons
 // neighbours. `left_source` may be deeper than the canvas; `right_source` is not.
 // The two entries for tables with packed layers: the host launches the first when those are all
 // bilinear and the second when one is filtered; both draw every table here alike.
-static const Kernel kFullEntries[] = {composite_planes_filter, composite_planes_rgb_filter};
+static const Kernel kFullEntries[] = {composite_planes_filter, composite_planes_rgb_filter, composite_planes_linear_light};
 static void verifyEntries(const Frame &left_source, const Frame &right_source, const Format &canvas_format,
                           CUdeviceptr key_pixels) {
     const std::string names = std::string(left_source.format.name) + " and " + right_source.format.name + " -> " +
@@ -369,13 +371,17 @@ static void verifyDemoteCopy(const Frame &source, const Format &canvas_format) {
 // A packed layer's table entry, as CudaRectDraw::fillTableEntry builds it on a semiplanar canvas.
 // `hardware` adds the storage's filtering texture whatever the kind and filter, which is more than
 // the host does (it only gives one to opaque and premultiplied layers under multisample or area):
-// the kernel must ignore it under the other filters and for straight alpha.
+// the kernel must ignore it under the other filters and for straight alpha. `linear_light` sets the
+// table flag and, with `hardware`, adds the array's texture that decodes sRGB first; the host sets
+// them under multisample and area only, and the texture for opaque layers only.
 static AvpRectLayer packedEntry(const Packed &src, bool blend, bool textured, const Geometry &g, const Format &canvas,
-                                int filter, float param, bool hardware = false) {
+                                int filter, float param, bool hardware = false, bool linear_light = false) {
     AvpRectLayer out{};
     out.kind = textured ? (blend ? AVP_RECT_KIND_RGBA_TEX : AVP_RECT_KIND_RGB_TEX) : (blend ? AVP_RECT_KIND_RGBA : AVP_RECT_KIND_RGB);
     out.src[0] = textured ? src.texture : src.linear;
     if (hardware) out.src[1] = textured ? src.filtered : src.pitched;
+    if (hardware && linear_light && textured) out.linear_tex = src.filtered_linear;
+    out.linear_light = linear_light;
     out.src_pitch[0] = textured ? 0 : src.pitch;
     out.step = src.step; out.r_off = src.r_off; out.g_off = src.g_off; out.b_off = src.b_off; out.a_off = src.a_off;
     out.premultiplied = src.premultiplied;
@@ -392,11 +398,22 @@ static AvpRectLayer packedEntry(const Packed &src, bool blend, bool textured, co
     return out;
 }
 
+// The sRGB transfer (IEC 61966-2-1) on 8-bit code scale, in double.
+static double srgbToLinear(double code) {
+    const double v = code / 255.;
+    return 255. * (v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4));
+}
+static double linearToSrgb(double code) {
+    const double v = std::min(std::max(code / 255., 0.), 1.);
+    return 255. * (v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1. / 2.4) - 0.055);
+}
+
 // The kernel's PackedPlane in double: channel c of texel (x, y) of the source rect (clamped), colour
-// premultiplied by alpha (0..1) and alpha as channel 3; without `alpha`, colour and 1.
+// premultiplied by alpha (0..1) and alpha as channel 3; without `alpha`, colour and 1. `linear`: the
+// straight colour in linear light, weighted by alpha the same way (PackedPlaneOf<true>).
 struct PackedView {
     const Packed &src;
-    bool alpha;
+    bool alpha, linear;
     int sx, sy, sw, sh;
     double tap(int x, int y, int c) const {
         x = sx + std::max(0, std::min(x, sw - 1));
@@ -404,16 +421,18 @@ struct PackedView {
         const double a = alpha ? src.at(x, y, src.a_off) / 255. : 1.;
         if (c == 3) return a;
         const double v = src.at(x, y, c == 0 ? src.r_off : c == 1 ? src.g_off : src.b_off);
+        if (linear) return a > 0 ? srgbToLinear(alpha && src.premultiplied ? std::min(v / a, 255.) : v) * a : 0.;
         return !alpha || src.premultiplied ? v : v * a;
     }
 };
 
 // Straight colour and alpha of the layer at source position (fx, fy) under its filter, as
-// sample_packed_filtered; `naive` instead averages straight colour unweighted (what the filter must
-// not do), for the transparent-edge fixture.
+// sample_packed_filtered (a `linear_light` layer: averaged in linear light, the mean back in sRGB
+// codes); `naive` instead averages straight colour unweighted (what the filter must not do), for
+// the transparent-edge fixture.
 static double packedSample(const AvpRectLayer &L, const Packed &src, bool blend, float fx, float fy, float xs, float ys,
                            double *rgb, bool naive = false, int area_taps = 16) {
-    const PackedView view{src, blend && !naive, L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
+    const PackedView view{src, blend && !naive, L.linear_light != 0, L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
     double v[4];
     for (int c = 0; c < 4; ++c) {
         switch (L.filter) {
@@ -425,13 +444,15 @@ static double packedSample(const AvpRectLayer &L, const Packed &src, bool blend,
         }
     }
     if (naive && blend) {   // alpha of its own, colour unweighted
-        const PackedView alpha_view{src, true, L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
+        const PackedView alpha_view{src, true, false, L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
         v[3] = L.filter == AVP_RECT_FILTER_AREA ? area(alpha_view, fx, fy, xs, ys, 3) : multisample(alpha_view, fx, fy, xs, ys, 4, 3);
         for (int c = 0; c < 3; ++c) v[c] *= v[3];
     }
     const double a = blend ? std::min(std::max(v[3], 0.), 1.) : 1.;
     if (a <= 0) return 0;
     for (int c = 0; c < 3; ++c) rgb[c] = std::min(std::max(v[c] / a, 0.), 255.);
+    if (L.linear_light)
+        for (int c = 0; c < 3; ++c) rgb[c] = linearToSrgb(rgb[c]);
     return a;
 }
 
@@ -558,26 +579,57 @@ static void compareAffineEntry(const Canvas &filter_entry, const AvpRectLayer &l
                 }
 }
 
+// Only composite_planes_linear_light averages in linear light: the filter and affine entries, which
+// tables without the flag and tables with a transformed layer take, must draw a layer that has it
+// (and its sRGB-decoding texture) as they draw it without.
+static void verifyFlagIgnored(const Canvas &like, const AvpRectLayer &flagged, const std::string &what) {
+    AvpRectLayer plain = flagged;
+    plain.linear_light = 0;
+    plain.linear_tex = 0;
+    for (Kernel entry : {Kernel(composite_planes_rgb_filter), Kernel(composite_planes_affine)}) {
+        Canvas with(like.format, like.width, like.height), without(like.format, like.width, like.height);
+        with.transfer = without.transfer = like.transfer;
+        with.draw(entry, {flagged});
+        without.draw(entry, {plain});
+        if (with.pixels != without.pixels)
+            throw std::runtime_error(what + ": an entry without the linear-light code draws the flagged layer differently");
+    }
+}
+
 // Every sample a filtered packed layer draws against packedReference (within half a code plus the
 // tie slack), outside the layer the clear value, and the texture-backed source byte for byte equal
 // to the linear one. With its filtering texture (the array's, then the linear buffer's), a layer the
 // texture unit may not filter (straight alpha, or under a cubic) is still byte for byte equal; an
 // opaque or premultiplied one under multisample or area is within reportHardware's bounds of the
-// exact taps. The affine entry draws them as compareAffineEntry allows.
-static void verifyPackedFilters(const Packed &src, bool blend, const Format &canvas_format, int transfer) {
+// exact taps. The affine entry draws them as compareAffineEntry allows. `linear_light`: the same for
+// the layer averaged in linear light by its own entry, under the filters the host sets it for
+// (multisample and area), where only an opaque layer's array texture (linear_tex) is the texture
+// unit's and every other storage converts exact texels; the other entries as verifyFlagIgnored says.
+static void verifyPackedFilters(const Packed &src, bool blend, const Format &canvas_format, int transfer,
+                                bool linear_light = false) {
     const bool textures = src.step == 4;
+    const std::string light = linear_light ? ", linear light" : "";
+    const Kernel entry = linear_light ? composite_planes_linear_light : composite_planes_rgb_filter;
+    auto otherEntries = [&](const Canvas &drawn, const AvpRectLayer &layer, const std::string &what, EntryTally &tally) {
+        if (linear_light) verifyFlagIgnored(drawn, layer, what);
+        else compareAffineEntry(drawn, layer, what, tally);
+    };
     for (const Filter &filter : packed_filters) {
         Tally tally;
         HardwareTally hardware_tally[2];   // kUnitStorage
         EntryTally entry_tally;
-        const bool unit_filters = unitFilters(src, blend, filter);
+        const bool taps = avp_rect_tap_filter(filter.code);
+        if (linear_light && !taps) continue;
+        // Per storage (kUnitStorage): whether the kernel takes this layer's taps from the texture unit.
+        const bool unit_filters[2] = {!linear_light && unitFilters(src, blend, filter),
+                                      linear_light ? !blend && taps : unitFilters(src, blend, filter)};
         for (const Geometry &g : packed_geometries) {
             const std::string what = std::string(src.name) + (blend ? " blended" : " opaque") + " -> " + canvas_format.name +
-                                     ", " + filter.name + ", " + g.name;
+                                     ", " + filter.name + light + ", " + g.name;
             Canvas linear(canvas_format, 512, 288), texture(canvas_format, 512, 288);
             linear.transfer = texture.transfer = transfer;
-            const AvpRectLayer layer = packedEntry(src, blend, false, g, canvas_format, filter.code, filter.param);
-            linear.draw(composite_planes_rgb_filter, {layer});
+            const AvpRectLayer layer = packedEntry(src, blend, false, g, canvas_format, filter.code, filter.param, false, linear_light);
+            linear.draw(entry, {layer});
             for (int p = 0; p < 2; ++p)
                 for (int y = 0; y < (p ? linear.uv_rows : linear.height); ++y)
                     for (int x = 0; x < (p ? linear.width / 2 : linear.width); ++x)
@@ -599,16 +651,18 @@ static void verifyPackedFilters(const Packed &src, bool blend, const Format &can
                                                          std::to_string(got) + ", reference " + std::to_string(want));
                             if (got != int(want + 0.5)) ++tally.off_tie;
                         }
-            compareAffineEntry(linear, layer, what, entry_tally);
+            otherEntries(linear, layer, what, entry_tally);
             if (textures) {
-                texture.draw(composite_planes_rgb_filter, {packedEntry(src, blend, true, g, canvas_format, filter.code, filter.param)});
+                texture.draw(entry,
+                             {packedEntry(src, blend, true, g, canvas_format, filter.code, filter.param, false, linear_light)});
                 if (texture.pixels != linear.pixels) throw std::runtime_error(what + ": texture and linear sources differ");
                 for (bool textured : {false, true}) {
                     Canvas hardware(canvas_format, 512, 288);
                     hardware.transfer = transfer;
-                    const AvpRectLayer filtered = packedEntry(src, blend, textured, g, canvas_format, filter.code, filter.param, true);
-                    hardware.draw(composite_planes_rgb_filter, {filtered});
-                    if (unit_filters)
+                    const AvpRectLayer filtered = packedEntry(src, blend, textured, g, canvas_format, filter.code, filter.param,
+                                                              true, linear_light);
+                    hardware.draw(entry, {filtered});
+                    if (unit_filters[textured])
                         compareHardware(hardware, linear,
                                         [&](int p, int x, int y, int c, double &want) {
                                             return packedReference(layer, src, blend, linear, p, x, y, c, want);
@@ -616,18 +670,20 @@ static void verifyPackedFilters(const Packed &src, bool blend, const Format &can
                                         what, hardware_tally[textured]);
                     else if (hardware.pixels != linear.pixels)
                         throw std::runtime_error(what + ": a filtering texture changed a layer that must draw exact texels");
-                    compareAffineEntry(hardware, filtered, what + ", filtering texture", entry_tally);
+                    otherEntries(hardware, filtered, what + ", filtering texture", entry_tally);
                 }
             }
         }
         const std::string what = std::string(src.name) + (blend ? " blended" : " opaque") + " -> " + canvas_format.name + " (" +
-                                 (transfer == 2 ? "sdr" : "hlg") + "), " + filter.name;
+                                 (transfer == 2 ? "sdr" : "hlg") + "), " + filter.name + light;
+        const std::string others = linear_light ? "filter and affine entries: drawn as without the flag"
+            : "affine entry: " + std::to_string(entry_tally.differing) + " of " + std::to_string(entry_tally.chroma) + " chroma samples a code off";
         std::printf("PASS %s: %zu samples in %zu geometries: %zu on the other side of a rounding tie, largest distance from the "
-                    "reference %.4f codes%s; affine entry: %zu of %zu chroma samples a code off\n",
+                    "reference %.4f codes%s; %s\n",
                     what.c_str(), tally.samples, std::size(packed_geometries), tally.off_tie, tally.worst,
-                    textures ? "; texture identical" : "", entry_tally.differing, entry_tally.chroma);
+                    textures ? "; texture identical" : "", others.c_str());
         for (bool textured : {false, true})
-            reportHardware(hardware_tally[textured], what + ", " + kUnitStorage[textured], canvas_format);
+            reportHardware(hardware_tally[textured], what + ", " + kUnitStorage[textured], canvas_format, linear_light);
     }
 }
 
@@ -769,6 +825,36 @@ static void verifyAffinePacked(const Packed &src, bool blend, const Format &canv
     }
 }
 
+// What linear light is for: one-pixel light strokes on a dark page keep their weight when the page
+// shrinks to a thumbnail. Averaged as sRGB codes, a stroke covering an eighth of a sample's area
+// adds an eighth of its code; in linear light it adds an eighth of its light, which is a much
+// higher code. No sample may come out darker (the transfer is convex), and the strokes' cells must
+// be clearly brighter, or the flag does nothing.
+static void verifyLinearLightWeight(const Packed &src) {
+    const Geometry &g = packed_geometries[0];
+    for (const Filter &filter : {packed_filters[0], packed_filters[1]}) {
+        Canvas off(NV12, 512, 288), on(NV12, 512, 288);
+        off.transfer = on.transfer = 2;
+        off.draw(composite_planes_rgb_filter, {packedEntry(src, false, false, g, NV12, filter.code, filter.param)});
+        on.draw(composite_planes_linear_light, {packedEntry(src, false, false, g, NV12, filter.code, filter.param, false, true)});
+        double sum_off = 0, sum_on = 0;
+        for (int y = g.dy; y < g.dy + g.dh; ++y)
+            for (int x = g.dx; x < g.dx + g.dw; ++x) {
+                if (on.code(0, x, y, 0) < off.code(0, x, y, 0))
+                    throw std::runtime_error(std::string("linear light, ") + filter.name + ": luma " + std::to_string(x) + "," +
+                                             std::to_string(y) + " is darker than averaged as codes");
+                sum_off += off.code(0, x, y, 0);
+                sum_on += on.code(0, x, y, 0);
+            }
+        const double n = double(g.dw) * g.dh, gain = (sum_on - sum_off) / n;
+        if (gain < 10.)
+            throw std::runtime_error(std::string("linear light, ") + filter.name + ": light strokes on dark gained only " +
+                                     std::to_string(gain) + " luma codes on average");
+        std::printf("PASS linear light, %-14s light strokes on dark at 8:1: mean luma %.1f averaged as codes, %.1f in linear "
+                    "light; no sample darker\n", filter.name, sum_off / n, sum_on / n);
+    }
+}
+
 static void verifyPacked(std::mt19937 &rng) {
     auto noise = [&](bool premultiplied, int step) {
         return [&rng, premultiplied, step](int, int, unsigned char *px) {
@@ -809,6 +895,13 @@ static void verifyPacked(std::mt19937 &rng) {
     Packed colour_checker("bgra 1-px colour checker", 480, 288, 4, false, [](int x, int y, unsigned char *px) {
         px[0] = px[2] = (x + y) % 2 ? 255 : 0;
         px[1] = (x + y) % 2 ? 0 : 255;
+    });
+    // What linear light is for: light one- and two-pixel strokes on a dark page.
+    Packed night("bgra light strokes on dark", 480, 288, 4, false, [](int x, int y, unsigned char *px) {
+        const bool stroke = (x % 7 == 0 && (y / 9) % 2 == 0) || (y % 11 < 2 && (x / 13) % 3 == 0);
+        px[0] = stroke ? 235 : 24;
+        px[1] = stroke ? 235 : 18;
+        px[2] = stroke ? 230 : 16;
         px[3] = 255;
     });
     struct Run { const Format *canvas; int transfer; };
@@ -829,8 +922,12 @@ static void verifyPacked(std::mt19937 &rng) {
         verifyAffinePacked(straight, true, *run.canvas, run.transfer);
         verifyAffinePacked(premultiplied, true, *run.canvas, run.transfer);
         verifyAffinePacked(keyed_checker, true, *run.canvas, run.transfer);
+        // Averaged in linear light: opaque pages from every storage, and keys of both alpha kinds.
+        for (const Packed *opaque : {&night, &page, &checker, &rgb24, &straight}) verifyPackedFilters(*opaque, false, *run.canvas, run.transfer, true);
+        for (const Packed *key : {&straight, &premultiplied, &edge}) verifyPackedFilters(*key, true, *run.canvas, run.transfer, true);
     }
     verifyTransparentEdge(edge);
+    verifyLinearLightWeight(night);
 }
 
 // Median and 90th percentile of 200 launches of one full-canvas layer (table already on the device).

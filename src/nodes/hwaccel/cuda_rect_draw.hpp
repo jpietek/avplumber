@@ -118,6 +118,7 @@ private:
     CUfunction composite_yuv_wide_filter_kernel_ = nullptr;   // no packed-RGB layers, any storage and filter
     CUfunction composite_filter_kernel_ = nullptr;            // any layer kind, fade, storage; packed layers bilinear
     CUfunction composite_rgb_filter_kernel_ = nullptr;        // the same, and packed-RGB layers under a filter
+    CUfunction composite_linear_light_kernel_ = nullptr;      // rgb_filter's twin, for tables with a `linear_light` layer
     // Tables with a transformed layer (sub-pixel crop, rotation): YUV from linear buffers, and everything.
     CUfunction composite_yuv_affine_kernel_ = nullptr;
     CUfunction composite_affine_kernel_ = nullptr;

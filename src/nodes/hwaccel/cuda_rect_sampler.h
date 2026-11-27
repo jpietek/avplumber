@@ -54,4 +54,12 @@ inline void rectFilteredPitchDesc(CUdeviceptr data, int width, int height, int p
     res.res.pitch2D.pitchInBytes = pitch;
 }
 
+// The same view for a layer averaged in linear light (table `linear_light`): the texture unit takes
+// each texel's colour through the sRGB transfer before it blends them (alpha stays as stored), so
+// the kernel gets linear-light taps for the price of the gamma-space ones.
+inline void rectLinearLightTextureDesc(CUarray array, CUDA_RESOURCE_DESC &res, CUDA_TEXTURE_DESC &td) {
+    rectFilteredTextureDesc(array, res, td);
+    td.flags = CU_TRSF_SRGB;
+}
+
 }

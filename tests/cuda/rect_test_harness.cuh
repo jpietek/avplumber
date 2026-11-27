@@ -119,18 +119,25 @@ struct Frame {
 // weights a tap with 8 fractional bits per axis; two codes is what a one-pixel checkerboard shrunk
 // by less than 2:1 reaches (few taps, each between a black and a white texel). The unit's weights
 // are as coarse for a 10-bit plane, so a 10-bit canvas holds four codes to each of these.
+// For a `linear_light` layer (its sRGB-decoding texture, linear_tex) the weights' rounding is an
+// error in linear light, which the way back to sRGB codes enlarges where a sample is nearly black
+// (12.92 codes per linear-light code at the foot of the curve), so the worst sample may be that
+// much further off: 13 codes were measured, on dark strokes next to white.
 static constexpr double kHardwareMean = 0.5;
 static constexpr int kHardwareWorst = 2;
-static bool hardwareTapsWithin(double mean_codes, int worst_codes, const Format &canvas) {
+static constexpr double kLinearHardwareMean = 0.5;
+static constexpr int kLinearHardwareWorst = 16;
+static bool hardwareTapsWithin(double mean_codes, int worst_codes, const Format &canvas, bool linear_light = false) {
     const int scale = 1 << (canvas.depth - 8);
-    return mean_codes <= kHardwareMean * scale && worst_codes <= kHardwareWorst * scale;
+    return mean_codes <= (linear_light ? kLinearHardwareMean : kHardwareMean) * scale &&
+           worst_codes <= (linear_light ? kLinearHardwareWorst : kHardwareWorst) * scale;
 }
 
 // A packed 8-bit image (step 3 or 4 bytes, channel offsets as BGRA or RGB24) held as host bytes, a
 // linear device buffer (padded pitch) and, for 4-byte pixels, a uchar4 CUDA array behind the
-// production texture descriptors (exact texels, and the one the texture unit filters), as a
-// DMA-BUF import presents it, and the texture the unit filters the linear buffer through, as the
-// compositor binds an uploaded frame.
+// production texture descriptors (exact texels, the one the texture unit filters and the one it
+// filters in linear light), as a DMA-BUF import presents it, and the texture the unit filters the
+// linear buffer through, as the compositor binds an uploaded frame.
 struct Packed {
     const char *name;
     int width, height, step, pitch, r_off, g_off, b_off, a_off;
@@ -138,7 +145,7 @@ struct Packed {
     std::vector<unsigned char> host;
     CUdeviceptr linear = 0;
     CUarray array = nullptr;
-    CUtexObject texture = 0, filtered = 0, pitched = 0;
+    CUtexObject texture = 0, filtered = 0, filtered_linear = 0, pitched = 0;
 
     Packed(const char *n, int w, int h, int step_, bool premul, const std::function<void(int, int, unsigned char *)> &fill)
         : name(n), width(w), height(h), step(step_), pitch((w * step_ + 63) / 64 * 64 + 64),
@@ -163,11 +170,14 @@ struct Packed {
         check(cuTexObjectCreate(&texture, &resource, &sampler, nullptr), "create packed texture");
         avp::mixer::rectFilteredTextureDesc(array, resource, sampler);
         check(cuTexObjectCreate(&filtered, &resource, &sampler, nullptr), "create filtered packed texture");
+        avp::mixer::rectLinearLightTextureDesc(array, resource, sampler);
+        check(cuTexObjectCreate(&filtered_linear, &resource, &sampler, nullptr), "create linear-light packed texture");
         avp::mixer::rectFilteredPitchDesc(linear, w, h, pitch, resource, sampler);
         check(cuTexObjectCreate(&pitched, &resource, &sampler, nullptr), "create filtered texture over the linear buffer");
     }
     ~Packed() {
         if (pitched) cuTexObjectDestroy(pitched);
+        if (filtered_linear) cuTexObjectDestroy(filtered_linear);
         if (filtered) cuTexObjectDestroy(filtered);
         if (texture) cuTexObjectDestroy(texture);
         if (array) cuArrayDestroy(array);
@@ -253,7 +263,8 @@ struct Canvas {
     // not synchronized.
     void launch(Kernel kernel, int layers) {
         auto *y = reinterpret_cast<unsigned char *>(device), *uv = y + y_size;
-        const bool interleaved = kernel == composite_planes_filter || kernel == composite_planes_rgb_filter;
+        const bool interleaved = kernel == composite_planes_filter || kernel == composite_planes_rgb_filter ||
+                                 kernel == composite_planes_linear_light;
         const dim3 grid((width + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX),
                         interleaved ? avp_rect_interleaved_rows(height, format.sub_y) : (height + 7) / 8, interleaved ? 1 : 2),
             block(32, 8);

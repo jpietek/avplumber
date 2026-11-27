@@ -121,6 +121,7 @@ void CudaRectDraw::ensureKernels() {
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_wide_filter_kernel_, module_, "composite_planes_yuv_wide_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_filter_kernel_, module_, "composite_planes_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_rgb_filter_kernel_, module_, "composite_planes_rgb_filter")) ||
+        AVP_CHECK_CU(cuModuleGetFunction(&composite_linear_light_kernel_, module_, "composite_planes_linear_light")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_affine_kernel_, module_, "composite_planes_yuv_affine")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_affine_kernel_, module_, "composite_planes_affine")))
         throw Error("cuda_rect_overlay: cannot load the composite kernel");
@@ -156,7 +157,7 @@ void CudaRectDraw::unload() {
         composite_kernel_ = composite_yuv_kernel_ = composite_packed_kernel_ = composite_opacity_kernel_ = nullptr;
         composite_array_kernel_ = composite_yuv_array_kernel_ = composite_opacity_array_kernel_ = nullptr;
         composite_yuv_filter_kernel_ = composite_yuv_array_filter_kernel_ = composite_filter_kernel_ = nullptr;
-        composite_yuv_wide_filter_kernel_ = composite_rgb_filter_kernel_ = nullptr;
+        composite_yuv_wide_filter_kernel_ = composite_rgb_filter_kernel_ = composite_linear_light_kernel_ = nullptr;
     }
 }
 
@@ -238,6 +239,11 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
         // rgb_filter kind selects the former.
         out.filter = tableFilter(L);
         out.filter_param = -L.filter.bicubic_param;
+        // The kernel averages in linear light under the filters made of bilinear taps only (the same
+        // rule as for the filtering textures below); a cubic's overshoot and the exact bilinear path
+        // stay on the stored codes. So does a transformed layer, and every layer of a table that
+        // holds one: the affine entries do not have this code (compositeEntry).
+        out.linear_light = L.filter.linear_light && avp_rect_tap_filter(out.filter);
 #if LIBAVUTIL_VERSION_MAJOR >= 60
         out.premultiplied = src->alpha_mode == AVALPHA_MODE_PREMULTIPLIED;
 #endif
@@ -254,6 +260,9 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
             out.kind = blend ? AVP_RECT_KIND_RGBA_TEX : AVP_RECT_KIND_RGB_TEX;
             out.src[0] = tex->tex;
             if (unit_taps) out.src[1] = filteredFrameTexture(src);
+            // Only an opaque layer reads linear_tex: sRGB-decoded premultiplied texels would not give
+            // premultiplied linear light, so keys convert texel by texel.
+            if (out.linear_light && !blend) out.linear_tex = filteredFrameTexture(src, /*linear_light=*/true);
         } else {
             out.kind = blend ? AVP_RECT_KIND_RGBA : AVP_RECT_KIND_RGB;
             out.src[0] = (unsigned long long)(uintptr_t)src->data[0];
@@ -484,6 +493,7 @@ int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, con
         }
         kinds.array = kinds.array || entry.yuv_texture;
         kinds.affine = kinds.affine || entry.affine;
+        kinds.linear_light = kinds.linear_light || entry.linear_light;
         kinds.rgb = kinds.rgb || entry.kind >= AVP_RECT_KIND_RGB;
         kinds.rgb_filter = kinds.rgb_filter || (entry.kind >= AVP_RECT_KIND_RGB && entry.filter != AVP_RECT_FILTER_BILINEAR);
         const bool fades = entry.kind >= AVP_RECT_KIND_RGB && entry.mul < 1.f;   // only a blended RGBA mul is below 1
@@ -559,6 +569,7 @@ void CudaRectDraw::launch(CUstream stream, const TableKinds &kinds, CUdeviceptr 
     case Entry::YuvWideFilter: kernel = composite_yuv_wide_filter_kernel_; break;
     case Entry::Filter: kernel = composite_filter_kernel_; break;
     case Entry::RgbFilter: kernel = composite_rgb_filter_kernel_; break;
+    case Entry::LinearLight: kernel = composite_linear_light_kernel_; break;
     case Entry::YuvAffine: kernel = composite_yuv_affine_kernel_; break;
     case Entry::Affine: kernel = composite_affine_kernel_; break;
     }
