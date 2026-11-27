@@ -5,7 +5,7 @@
 // Every sample a filtered or demoted layer draws is compared with a CPU reference of the same
 // formulas, for 2x enlarging, 3:1 and 1.5:1 shrinking, crops, rects partly off the canvas,
 // NV12/P010/P210 and the depth promotions and demotions; linear buffers and CUarray planes must
-// agree byte for byte. CUarray planes whose multisample or area taps the texture unit filters must
+// agree byte for byte. CUarray planes whose 8-sample or area taps the texture unit filters must
 // stay within its bound of the exact taps, on noise and on a one-pixel checker of the code range's
 // ends, and be the same through every entry that draws arrays. A 10-bit frame copied 1:1 onto NV12
 // must be min(255, (v + 2) >> 2) of every code. The *_filter entries are also drawn against the existing entries for tables
@@ -179,8 +179,8 @@ static void verifyFilters(const Frame &source, const Format &canvas_format, cons
     for (const Filter &filter : filters) {
         Tally tally;
         HardwareTally hardware_tally;
-        const bool taps = filter.code == AVP_RECT_FILTER_MULTISAMPLE4 || filter.code == AVP_RECT_FILTER_MULTISAMPLE8 ||
-                          filter.code == AVP_RECT_FILTER_AREA;
+        // The filters the host gives array planes their filtering textures for (cuda_rect_draw.cpp).
+        const bool taps = filter.code == AVP_RECT_FILTER_MULTISAMPLE8 || filter.code == AVP_RECT_FILTER_AREA;
         for (const Geometry &g : geometries) {
             const Draw draw{&source, g.cx, g.cy, g.cw, g.ch, g.dx, g.dy, g.dw, g.dh, filter.code, filter.param};
             const std::string what = std::string(source.format.name) + " -> " + canvas_format.name + ", " + filter.name + ", " + g.name;
@@ -190,6 +190,13 @@ static void verifyFilters(const Frame &source, const Format &canvas_format, cons
             compare(linear, layer, source, what, tally);
             arrays.draw(filterKernel(filter, true), {entry(draw, canvas_format, true)});
             if (arrays.pixels != linear.pixels) throw std::runtime_error(what + ": array and linear sources differ");
+            if (filter.code == AVP_RECT_FILTER_MULTISAMPLE4) {
+                // The lean array entry has no texture path (kFilters 1): filtering textures change nothing.
+                Canvas lean(canvas_format, 512, 288);
+                lean.draw(composite_planes_yuv_array_filter, {entry(draw, canvas_format, true, true)});
+                if (lean.pixels != linear.pixels)
+                    throw std::runtime_error(what + ": the lean array entry read the filtering textures");
+            }
             if (!taps) continue;
             const AvpRectLayer filtered = entry(draw, canvas_format, true, true);
             Canvas hardware(canvas_format, 512, 288);

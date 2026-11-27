@@ -74,7 +74,7 @@ struct AvpRectLayer {
     float transparency;               // 1 - opacity of a faded non-blend layer: scales the coverage (0: opaque)
     int yuv_lut;                       // NV12 source codes transformed BEFORE resampling
     unsigned char lut[3][256];          // Y, U, V; unused unless yuv_lut is set
-    // YUV/PROMOTE/DEMOTE with yuv_texture, filter multisample or area, no yuv_lut and no `affine`:
+    // YUV/PROMOTE/DEMOTE with yuv_texture, filter multisample 8 or area, no yuv_lut and no `affine`:
     // per plane, a second texture object over the same array that filters linearly
     // (cuda_rect_sampler.h), 0 if there is none: the kernel then takes that filter's bilinear taps
     // from the texture unit, as it does for a packed layer's src[1].

@@ -1594,7 +1594,8 @@ Parameters:
     10-bit ones), 0.3 8-bit codes on average (measured by
     `tests/cuda/test_rect_filters.cu`).
     A YUV source in CUDA arrays (a `cuarray` decoder's surfaces) takes its
-    `multisample` and `area` taps from the texture unit too, which draws a
+    8-sample `multisample` and `area` taps from the texture unit too (4
+    samples stay exact: tables of those take the leaner entry), which draws a
     bank of such thumbnails in about a third of the time. The unit's weights
     are as coarse whatever the depth, so the bound is the same share of the
     code range: at most two 8-bit codes from the exactly weighted one, eight

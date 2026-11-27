@@ -685,9 +685,11 @@ __device__ __forceinline__ void composite_body(
                 if (kFilters && (L.yuv_lut || L.filter != AVP_RECT_FILTER_BILINEAR || L.kind == AVP_RECT_KIND_DEMOTE)) {
                     // One branch per layer and thread; the sample loops below it are fixed.
                     const float gain = L.kind == AVP_RECT_KIND_YUV ? 1.f : mul;
-                    // An array source that came with filtering textures takes its multisample and
-                    // area taps from the texture unit; 0..1 is the whole range of the stored words.
-                    if (kArrays && L.yuv_filtered[plane]) {
+                    // An array source that came with filtering textures takes its 8-sample and area
+                    // taps from the texture unit; 0..1 is the whole range of the stored words. Only the
+                    // entries that compile those filters (kFilters above 1) carry this path, so the lean
+                    // array entry keeps its registers; the host sets yuv_filtered for no other filter.
+                    if (kFilters > 1 && kArrays && L.yuv_filtered[plane]) {
                         const FilteredTexturePlane H = {L.yuv_filtered[plane], sx, sy, sw, sh};
                         const float codes = bytes == 2 ? 65535.f / float(1 << shift) : 255.f;
                         if (draw_tap_filtered<px, lanes, kFilters>(acc, H, L.filter, oy, X0, ldx, ldw, ldh, codes * gain, maxv))

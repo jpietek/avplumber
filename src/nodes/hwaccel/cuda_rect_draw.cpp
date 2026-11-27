@@ -294,10 +294,12 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
     if (array) {
         if (!array_textures_) array_textures_ = std::make_unique<RectArrayTextures>();
         textures = &array_textures_->get(src, cuda_dev_->cuda_ctx);
-        // The texture unit takes the bilinear taps of a decoder surface's multisample or area filter
+        // The texture unit takes the bilinear taps of a decoder surface's 8-sample or area filter
         // too (8-bit tap weights: cuda_rect_scale.cu, FilteredTexturePlane). It cannot pass codes
-        // through a table before blending them, and the affine entries draw exact texels.
-        if (isTapFilter(out.filter) && !out.yuv_lut && !op.transform) {
+        // through a table before blending them, and the affine entries draw exact texels. Not under
+        // 4 samples: the lean array entry those tables take has no texture path (kFilters 1).
+        if ((out.filter == AVP_RECT_FILTER_MULTISAMPLE8 || out.filter == AVP_RECT_FILTER_AREA) && !out.yuv_lut &&
+            !op.transform) {
             const auto &filtered = array_textures_->filtered(src, cuda_dev_->cuda_ctx);
             std::copy(filtered.begin(), filtered.end(), out.yuv_filtered);
         }
