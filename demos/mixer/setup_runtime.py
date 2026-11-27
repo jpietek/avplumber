@@ -11,10 +11,12 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Any, Literal, TypedDict
 
 from . import gpu_spec, ndi_senders, prepare_demo
 from .demo_recipe import DSK_PAGES, allocate, validate_dsk
 from .instance_profiles import INSTANCE_PROFILES, InstanceType, geforce_profile, mxl_sources
+from pyplumber.composition.nodes import MAX_INPUTS
 from pyplumber.mixer.color import TRANSFER_TAGS
 from pyplumber.mixer.thumbnail import is_thumbnail
 from pyplumber.mixer.config import CANVAS_RATES, parse, parse_rate, rate_number, rate_weight
@@ -28,10 +30,31 @@ log = logging.getLogger("setup")
 DEMO_DIR = Path(__file__).resolve().parent
 # The demo is 1080p only: every source is a unique 1920x1080 input, in either orientation.
 PROGRAM_SIZE = (1920, 1080)
-DEFAULT_SETTINGS = dict(orientation="portrait", fps=60, bit_depth=10, chroma="422",
-                        source_count=16, scene_count=32, layout="balanced", weights=[8, 4, 2, 0, 2, 0, 0, 0, 0],
-                        encodes={}, dsk=[], clean_feed=False, extra_aux=0, browser_motion="static",
-                        decode_mix="profile", source_thumbnails=False)
+
+
+class SetupSettings(TypedDict):
+    """The setup page's settings, exactly the keys recipe_for accepts."""
+    orientation: str
+    fps: int | str   # an int, or an NTSC rate as an exact rational ("30000/1001")
+    bit_depth: int
+    chroma: str
+    source_count: int
+    scene_count: int
+    layout: str
+    weights: list[int]
+    encodes: dict[str, dict[str, Any]]
+    dsk: list[str]
+    clean_feed: bool
+    extra_aux: int
+    browser_motion: str
+    decode_mix: str
+    source_thumbnails: bool
+
+
+DEFAULT_SETTINGS = SetupSettings(orientation="portrait", fps=60, bit_depth=10, chroma="422",
+                                 source_count=16, scene_count=32, layout="balanced", weights=[8, 4, 2, 0, 2, 0, 0, 0, 0],
+                                 encodes={}, dsk=[], clean_feed=False, extra_aux=0, browser_motion="static",
+                                 decode_mix="profile", source_thumbnails=False)
 # What the SDR 4:2:0 group's clips are coded as: the profile's choice (the qualified show; HLG clips
 # are always HEVC), H.264 with the same low-delay references, or a mix of both codecs and reference
 # structures, cycled per source by prepare_demo (hevc and h264 low delay, then hevc and h264 with
@@ -46,10 +69,10 @@ DECODE_MIXES = {"profile": {}, "h264": {"codec": "h264"},
 DESKTOP_SIZES = (24, 48, 96, 192)
 
 
-def desktop_preset(total, profile=None):
+def desktop_preset(total: int | Literal["low", "high"], profile=None):
     """A 1080p25 SDR desktop show of *total* inputs ("low" is 96, "high" 192), split as the 192-input
     one: 120 decoded, 32 raw NV12 and 36 browser pages beside the four keys, scaled down."""
-    total = {"low": 96, "high": 192}.get(total, total)
+    total = {"low": 96, "high": 192}[total] if isinstance(total, str) else total
     decoded, raw = round(total * 120 / 192), round(total * 32 / 192)
     pages = total - decoded - raw - len(DSK_PAGES)
     return {**DEFAULT_SETTINGS, "orientation": "landscape", "fps": 25, "bit_depth": 8, "chroma": "420",
@@ -204,7 +227,10 @@ def recipe_for(profile, settings):
         if type(encode["bitrate_kbps"]) is not int or not low <= encode["bitrate_kbps"] <= high:
             raise ValueError(f"encodes.{output}: bitrate_kbps must be an integer from {low} to {high}")
     weights = settings["weights"]
-    most = max(profile["sources"].values())   # the page sends source counts as weights
+    # Weights are proportions for allocate(). The page sends source counts up to the profile's most,
+    # a desktop preset its show's own counts (60 decoded of 96, before the show is sized to the GPU),
+    # so only the mixer's input limit bounds one. The decode and session checks below bound what runs.
+    most = MAX_INPUTS
     if not isinstance(weights, list) or len(weights) != 9 or any(type(w) is not int or not 0 <= w <= most for w in weights):
         raise ValueError(f"Provide nine integer source weights from 0 to {most}")
     if settings["bit_depth"] == 8 and (any(weights[1:3]) or weights[6]):
@@ -274,7 +300,12 @@ def recipe_for(profile, settings):
                         break
     recipe["dsk"], recipe["clean_feed"] = dsk, settings["clean_feed"]
     if settings["source_thumbnails"]:
-        recipe["source_thumbnails"] = True
+        # 1080p banks: 240x135 cells, at least the size the web UI and the desktop show a cell at in
+        # their default layouts; the 1024x576 default's 128x72 cells are enlarged there and blur.
+        # High at p3: High gains 0.4-0.7 dB PSNR over baseline at the same bitrate. Under tune ull, p3
+        # beats p1 by 0.4-0.7 dB for about 7 % more NVENC time (p4 is no better); p5-p7 are slower and worse.
+        recipe["source_thumbnails"] = {"size": [1920, 1080], "bitrate_kbps": 3500, "preset": "p3",
+                                       "profile": "high"}
     recipe["setup"] = settings
     recipe["layouts"] = layouts
     return recipe
@@ -361,7 +392,7 @@ class SetupRuntime(BaseSetupRuntime):
                             "gpu": self.profile.get("scaled_from"),
                             "free_mib_at_start": card.free_mib if card else None}
 
-    def status(self):
+    def status(self) -> dict[str, Any]:
         status = super().status()
         if self.desktop:
             status["desktop"] = self.desktop

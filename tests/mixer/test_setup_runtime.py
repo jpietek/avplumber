@@ -78,7 +78,7 @@ def apply_and_wait(runtime, settings=None):
 @pytest.fixture
 def runtime(tmp_path, monkeypatch):
     manager = SetupRuntime(tmp_path, tmp_path / 'demo.json', SimpleNamespace(port=7777), InstanceType.TESLA_T4)
-    manager.process = SimpleNamespace(poll=lambda: None)
+    manager.process = SimpleNamespace(poll=lambda: None)  # pyright: ignore[reportAttributeAccessIssue]  # a running mixer
     monkeypatch.setattr(manager, '_stop', lambda **kwargs: None)
     monkeypatch.setattr(manager, '_close_show_browsers', lambda *_: None)
     monkeypatch.setattr(manager, '_recover_browsers', lambda *_: False)
@@ -192,7 +192,7 @@ def test_single_job_and_persist_only_after_ready(runtime, monkeypatch):
 
 
 def test_api_rejects_cross_origin_and_oversized_requests(runtime):
-    server = serve(SimpleNamespace(), '127.0.0.1', 0, setup=runtime)
+    server = serve(SimpleNamespace(), '127.0.0.1', 0, setup=runtime)  # pyright: ignore[reportArgumentType]  # no mixer calls
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f'http://127.0.0.1:{server.server_port}/api/setup'
     try:
@@ -232,7 +232,7 @@ def test_8bit_rejects_ten_bit_sources():
         recipe_for(T4, {**DEFAULT_SETTINGS, "bit_depth": 8})
 
 
-def encode(preset="p3", kbps=3000):
+def encode(preset="p3", kbps: object = 3000):   # also an invalid bitrate, for the rejections
     return {"preset": preset, "bitrate_kbps": kbps}
 
 
@@ -566,6 +566,9 @@ def test_source_thumbnails_follow_the_setup_option(runtime):
     apply_and_wait(runtime, {**settings, "source_thumbnails": True})
     assert runtime.status()["phase"] == "running", runtime.status()
     assert ids() == ["mv", "thumbnails1"]
+    bank = json.loads(config.read_text())["aux_buses"][1]["renditions"][0]
+    assert ((bank["width"], bank["height"], bank["bitrate_kbps"], bank["preset"], bank["profile"]) ==
+            (1920, 1080, 3500, "p3", "high"))
     assert [b.get("thumbnail", False) for b in runtime.status()["aux_buses"]] == [False, True]
     apply_and_wait(runtime, settings)
     assert ids() == ["mv"] and len(runtime.status()["aux_buses"]) == 1
@@ -712,6 +715,7 @@ def test_start_waits_for_child_pipe_before_blocking_on_control_greeting(runtime,
         waits += 1
         assert waits <= 2
         if waits == 2:
+            assert writer is not None
             os.write(writer, b"encoder initialization failed")
             os.close(writer)
         return False
@@ -786,7 +790,7 @@ def test_close_stops_the_mixer_before_waiting_for_setup_work(tmp_path, monkeypat
     monkeypatch.setattr('pyplumber.mixer.gui.setup_runtime.os.killpg', lambda pid, sig: (events.append(sig), exited.set()))
     manager = SetupRuntime(tmp_path, tmp_path / 'demo.json', SimpleNamespace(port=7777), InstanceType.TESLA_T4)
     manager.process = process
-    manager.worker = SimpleNamespace(join=lambda timeout: events.append('joined'))
+    manager.worker = SimpleNamespace(join=lambda timeout: events.append('joined'))  # pyright: ignore[reportAttributeAccessIssue]  # records the join
     manager.close()
     assert events == [signal.SIGINT, 'exited', 'joined']
 
@@ -818,11 +822,11 @@ def test_browser_recovery_requires_dead_consumer(tmp_path, monkeypatch):
     monkeypatch.setattr('pyplumber.mixer.dmabuf_inputs.rest_request', request)
     manager = SetupRuntime(tmp_path, tmp_path / 'demo.json', SimpleNamespace(port=7777), InstanceType.TESLA_T4)
     shows = [{'sources': [{'id': 'browser', 'kind': 'browser'}]}]
-    manager.process = SimpleNamespace(poll=lambda: None)
+    manager.process = SimpleNamespace(poll=lambda: None)  # pyright: ignore[reportAttributeAccessIssue]  # still running
     with pytest.raises(RuntimeError, match='while the mixer is running'):
         manager._recover_browsers(shows)
     assert calls == []
-    manager.process = SimpleNamespace(poll=lambda: -9)
+    manager.process = SimpleNamespace(poll=lambda: -9)  # pyright: ignore[reportAttributeAccessIssue]  # killed
     assert manager._recover_browsers(shows)
     assert calls[-1] == ('POST', '/workers/recover', {'ids': ['browser']}, RECOVER_TIMEOUT_SEC)
 
@@ -899,12 +903,13 @@ def test_real_process_stop_is_not_a_crash_but_a_kill_is(tmp_path, timers):
     import sys
     manager = SetupRuntime(tmp_path, tmp_path / 'demo.json', SimpleNamespace(port=7777), InstanceType.TESLA_T4)
     def spawn_watched():
-        manager.process = subprocess.Popen(
+        process = manager.process = subprocess.Popen(
             [sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGINT, lambda *_: exit(0)); '
                                    'print(flush=True); time.sleep(30)'],
             stdout=subprocess.PIPE, start_new_session=True)
-        manager.process.stdout.readline()   # its SIGINT handler is installed
-        watcher = threading.Thread(target=manager._watch, args=(manager.process,))
+        assert process.stdout is not None
+        process.stdout.readline()   # its SIGINT handler is installed
+        watcher = threading.Thread(target=manager._watch, args=(process,))
         watcher.start()
         return watcher
     watcher = spawn_watched()
@@ -912,10 +917,12 @@ def test_real_process_stop_is_not_a_crash_but_a_kill_is(tmp_path, timers):
     watcher.join(5)
     assert not watcher.is_alive() and timers == []
     watcher = spawn_watched()
-    manager.process.kill()
+    process = manager.process
+    assert process is not None and process.stdout is not None
+    process.kill()
     watcher.join(5)
     assert [t.delay for t in timers] == [RETRY_DELAYS_SEC[0]]
-    manager.process.stdout.close()
+    process.stdout.close()
 
 
 def test_apply_cancels_a_pending_restart(runtime, timers, monkeypatch):
@@ -1095,7 +1102,7 @@ def test_dsk_pages_are_browser_sources_with_clean_copies_of_each_output(tmp_path
         assert source.kind == "browser" and (source.width, source.height) == prepare_demo.DSK_WINDOWS[key.id]
         assert (key.dst.w, key.dst.h) == (source.width, source.height)
         assert key.dst.x + key.dst.w <= cfg.canvas_w and key.dst.y + key.dst.h <= cfg.canvas_h
-        assert key.on is False
+        assert key.on is True   # the demo airs its graphics from the start
     # Generated scenes do not scatter the key pages into grids.
     assert not any(item.source.startswith("dsk_") for scene in cfg.scenes for item in scene.items)
     feeds = [(r.id, r.feed, r.port) for r in cfg.renditions]
