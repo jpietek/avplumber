@@ -338,6 +338,19 @@ static void entry_selection() {
                                                   e == CompositeEntry::LinearLight));
 }
 
+// The texture unit's taps only on an 8-bit SDR canvas and at a shrink of 2:1 or more on either
+// axis (unitTapsAllowed); every other layer keeps the exact taps.
+static void unit_taps_rule() {
+    using avp::mixer::unitTapsAllowed;
+    assert(unitTapsAllowed(8, false, 2.f, 2.f) && unitTapsAllowed(8, false, 8.f, 8.f));
+    assert(!unitTapsAllowed(8, false, 1.99f, 1.99f) && !unitTapsAllowed(8, false, 1.f, 1.f));
+    assert(!unitTapsAllowed(8, false, 0.5f, 0.5f));                                       // enlargement
+    assert(unitTapsAllowed(8, false, 0.6f, 3.f) && unitTapsAllowed(8, false, 2.f, 1.5f));  // either axis
+    assert(!unitTapsAllowed(8, false, 1.99f, 0.6f));
+    assert(!unitTapsAllowed(10, false, 8.f, 8.f) && !unitTapsAllowed(16, false, 8.f, 8.f));  // P010/P210 canvases
+    assert(!unitTapsAllowed(8, true, 8.f, 8.f) && !unitTapsAllowed(10, true, 8.f, 8.f));     // PQ or HLG
+}
+
 // A box at a fractional position maps by the fraction: the move's sub-pixel motion.
 static void subpixel_box_moves_continuously() {
     const auto at = luma(transform({0, 0, 960, 540}, {100, 50, 480, 270}));
@@ -359,6 +372,7 @@ static void needs_transform_for_faded_yuv() {
 
 int main() {
     entry_selection();
+    unit_taps_rule();
     subpixel_box_moves_continuously();
     needs_transform_for_faded_yuv();
     identity_is_the_unit_matrix();

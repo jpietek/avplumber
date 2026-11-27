@@ -1,6 +1,9 @@
 #pragma once
 // Which composite kernel entry a rect table takes (cuda_rect_scale.cu): the host picks it per frame
-// from what the table holds. No CUDA here, so the choice is testable on its own.
+// from what the table holds, and whether a layer gets filtering textures. No CUDA here, so both
+// choices are testable on their own.
+
+#include <algorithm>
 
 namespace avp::mixer {
 
@@ -38,6 +41,18 @@ inline CompositeEntry compositeEntry(const TableKinds &k, int planes) {
     if (k.fade) return k.array ? CompositeEntry::OpacityArray : CompositeEntry::Opacity;
     if (k.rgb) return k.array ? CompositeEntry::Array : CompositeEntry::Full;
     return k.array ? CompositeEntry::YuvArray : CompositeEntry::Yuv;
+}
+
+/// Whether a layer under multisample or area may take its taps from the texture unit (a filtering
+/// texture: an opaque or premultiplied packed layer's src[1] or linear_tex, a CUarray YUV layer's
+/// yuv_filtered). The unit weights a tap with 8 fractional bits, so its taps are only near the
+/// exact ones: within about an 8-bit code where a sample averages many taps, on an 8-bit SDR canvas.
+/// So only there: `canvas_depth` 8, no PQ or HLG (`hdr`: the canvas's transfer, or a YUV source's),
+/// and a shrink of 2:1 or more on either axis (`shrink_x`, `shrink_y`: source units per canvas
+/// sample; a transformed layer's footprint). 10-bit and HDR canvases, shrinks below 2:1 and
+/// enlargements draw exact taps.
+inline bool unitTapsAllowed(int canvas_depth, bool hdr, float shrink_x, float shrink_y) {
+    return canvas_depth == 8 && !hdr && std::max(shrink_x, shrink_y) >= 2.f;
 }
 
 /// Whether the entry's grid interleaves the planes' rows (cuda_rect_table.h) instead of spanning

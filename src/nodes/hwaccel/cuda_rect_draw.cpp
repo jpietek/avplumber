@@ -214,6 +214,13 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
     const AVPixFmtDescriptor *dd = av_pix_fmt_desc_get(sw_fmt);
     const int dst_bytes = sampleBytes(sw_fmt);
     const int planes = av_pix_fmt_count_planes(sw_fmt);
+    // Whether this layer may take its multisample or area taps from the texture unit, decided here
+    // once (unitTapsAllowed); the textures are asked for only then. `source_hdr`: a YUV source's PQ
+    // or HLG codes, which allow_hdr_depth_reduction can put on an 8-bit canvas.
+    auto unitTaps = [&](bool source_hdr, float shrink_x, float shrink_y) {
+        return avp::mixer::unitTapsAllowed(dd->comp[0].depth, hdrTransferName(canvas_.transfer) || source_hdr, shrink_x,
+                                           shrink_y);
+    };
     out = AvpRectLayer{};
     if (L.yuv_lut) {
         if (src_sw_fmt != AV_PIX_FMT_NV12 || sw_fmt != AV_PIX_FMT_NV12)
@@ -247,31 +254,16 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
 #if LIBAVUTIL_VERSION_MAJOR >= 60
         out.premultiplied = src->alpha_mode == AVALPHA_MODE_PREMULTIPLIED;
 #endif
-        // The texture unit takes the bilinear taps of a multisample or area filter (8-bit tap
-        // weights: cuda_rect_scale.cu, FilteredTexturePlane) where the plain mean of the stored
-        // channels is the filter's result: an opaque layer, or one whose colour is premultiplied.
-        // Straight alpha averages colour weighted by alpha, and the cubics and bilinear draw exact
-        // texels.
-        const bool unit_taps = rgb_step == 4 && (!blend || out.premultiplied) && avp_rect_tap_filter(out.filter);
         if (const TextureFrameDesc *tex = texture) {
             // DMA-BUF import: sample the mapped array through its texture object.
             if (rgb_step != 4 || tex->width != src->width || tex->height != src->height)
                 throw Error("cuda_rect_overlay: texture-backed source must be 4-byte packed RGB at frame size");
             out.kind = blend ? AVP_RECT_KIND_RGBA_TEX : AVP_RECT_KIND_RGB_TEX;
             out.src[0] = tex->tex;
-            if (unit_taps) out.src[1] = filteredFrameTexture(src);
-            // Only an opaque layer reads linear_tex: sRGB-decoded premultiplied texels would not give
-            // premultiplied linear light, so keys convert texel by texel.
-            if (out.linear_light && !blend) out.linear_tex = filteredFrameTexture(src, /*linear_light=*/true);
         } else {
             out.kind = blend ? AVP_RECT_KIND_RGBA : AVP_RECT_KIND_RGB;
             out.src[0] = (unsigned long long)(uintptr_t)src->data[0];
             out.src_pitch[0] = src->linesize[0];
-            if (unit_taps) {
-                // Linear memory (uploads, packed_to_cuda): a texture bound to the frame's buffer.
-                if (!linear_textures_) linear_textures_ = std::make_unique<RectLinearTextures>();
-                out.src[1] = linear_textures_->get((CUdeviceptr)out.src[0], src->width, src->height, src->linesize[0]);
-            }
         }
         out.sx[0] = L.crop_x; out.sy[0] = L.crop_y; out.sw[0] = L.crop_w; out.sh[0] = L.crop_h;
         out.dx[0] = L.dst_x; out.dy[0] = L.dst_y; out.dw[0] = dstw; out.dh[0] = dsth;
@@ -289,6 +281,25 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
             const auto plane = avp::mixer::affinePlane(*op.transform, 0, 0, 0, 0);
             if (!plane) { out = AvpRectLayer{}; return; }
             setAffine(*plane, 0, op.layer, out);
+        }
+        // The texture unit takes the bilinear taps of a multisample or area filter (8-bit tap
+        // weights: cuda_rect_scale.cu, FilteredTexturePlane) where the plain mean of the stored
+        // channels is the filter's result: an opaque layer, or one whose colour is premultiplied.
+        // Straight alpha averages colour weighted by alpha, and the cubics and bilinear draw exact
+        // texels. The shrink is a transformed layer's footprint (the affine entry samples with it).
+        const bool unit_taps = rgb_step == 4 && (!blend || out.premultiplied) && avp_rect_tap_filter(out.filter) &&
+                               (op.transform ? unitTaps(false, out.footprint[0][0], out.footprint[0][1])
+                                             : unitTaps(false, float(L.crop_w) / dstw, float(L.crop_h) / dsth));
+        if (!unit_taps) return;
+        if (texture) {
+            out.src[1] = filteredFrameTexture(src);
+            // Only an opaque layer reads linear_tex: sRGB-decoded premultiplied texels would not give
+            // premultiplied linear light, so keys convert texel by texel.
+            if (out.linear_light && !blend) out.linear_tex = filteredFrameTexture(src, /*linear_light=*/true);
+        } else {
+            // Linear memory (uploads, packed_to_cuda): a texture bound to the frame's buffer.
+            if (!linear_textures_) linear_textures_ = std::make_unique<RectLinearTextures>();
+            out.src[1] = linear_textures_->get((CUdeviceptr)out.src[0], src->width, src->height, src->linesize[0]);
         }
         return;
     }
@@ -315,9 +326,10 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
         // The texture unit takes the bilinear taps of a decoder surface's 8-sample or area filter
         // too (8-bit tap weights: cuda_rect_scale.cu, FilteredTexturePlane). It cannot pass codes
         // through a table before blending them, and the affine entries draw exact texels. Not under
-        // 4 samples: the lean array entry those tables take has no texture path (kFilters 1).
+        // 4 samples: the lean array entry those tables take has no texture path (kFilters 1). And
+        // only where unitTapsAllowed lets the unit's weights near the exact taps.
         if ((out.filter == AVP_RECT_FILTER_MULTISAMPLE8 || out.filter == AVP_RECT_FILTER_AREA) && !out.yuv_lut &&
-            !op.transform) {
+            !op.transform && unitTaps(hdrTransferName(src->color_trc), float(L.crop_w) / dstw, float(L.crop_h) / dsth)) {
             const auto &filtered = array_textures_->filtered(src, cuda_dev_->cuda_ctx);
             std::copy(filtered.begin(), filtered.end(), out.yuv_filtered);
         }

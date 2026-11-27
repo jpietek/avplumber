@@ -267,14 +267,15 @@ using PackedPlane = PackedPlaneOf<false>;
 // between neighbouring texels off, whatever the depth (the texels themselves are blended in float):
 // half an 8-bit code between texels at the two ends of the code range. Where both axes alternate (a
 // one-pixel checkerboard) a tap was measured up to 1.8 8-bit codes off. Over a filter's many taps
-// the errors mostly cancel; with the few taps of a layer shrunk by less than 2:1, or on one-pixel
-// detail where all of the area filter's taps (about two texels apart) fall on the same phase, they
-// need not: up to two 8-bit codes (eight on a 10-bit canvas) from the exact taps for an opaque
-// layer, and the same in a premultiplied one's alpha and in its colour as blended (the straight
-// colour of a nearly transparent sample is further off, and weighs as little), as
-// tests/cuda/test_rect_filters.cu measures. Straight alpha keeps PackedPlane: its colour is
-// weighted by alpha before it is averaged, which the unit cannot do. Planes whose codes pass
-// through a table before they are averaged (yuv_lut) keep LanePlane.
+// the errors mostly cancel; with the few taps of a layer shrunk by less than 2:1 they need not, and
+// on a 10-bit canvas the same share of the range is four times the codes. So the host gives a layer
+// this texture only on an 8-bit SDR canvas at a shrink of 2:1 or more (unitTapsAllowed in
+// cuda_rect_entries.h), where tests/cuda/test_rect_filters.cu holds it to hardwareTapsWithin of
+// the exact taps (for a premultiplied layer: its alpha, and its colour as blended; the straight
+// colour of a nearly transparent sample is further off, and weighs as little). The kernel itself
+// only follows the table. Straight alpha keeps PackedPlane: its colour is weighted by alpha before
+// it is averaged, which the unit cannot do. Planes whose codes pass through a table before they
+// are averaged (yuv_lut) keep LanePlane.
 // For a `linear_light` layer `tex` is the table's linear_tex, which decodes sRGB before it filters
 // (rectLinearLightTextureDesc), so the same fetch returns a linear-light tap. The weights' rounding
 // is then an error in linear light, which the way back to sRGB codes enlarges in the dark: at the

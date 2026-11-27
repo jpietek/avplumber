@@ -60,7 +60,8 @@ struct AvpRectLayer {
     // plane, src[0]; src[1] of an opaque or premultiplied one whose filter is multisample or area
     // may hold a second texture object over the same pixels (the array, or the linear buffer) that
     // filters linearly (cuda_rect_sampler.h), 0 if there is none: the kernel then takes that
-    // filter's bilinear taps from the texture unit.
+    // filter's bilinear taps from the texture unit. The host gives one only where unitTapsAllowed
+    // (cuda_rect_entries.h) holds, as it does every filtering texture below.
     unsigned long long src[2];
     int src_pitch[2];
     int sx[2], sy[2], sw[2], sh[2];   // source rect per plane, lane groups (RGB: packed pixels in [0])

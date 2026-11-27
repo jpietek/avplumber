@@ -1574,49 +1574,48 @@ Parameters:
     the axis with the larger factor decides, shrinking first. `bicubic_param`
     (default `0`) is the cubic's coefficient as FFmpeg `scale_cuda`'s `param`:
     `0` is that filter's default bicubic, which weighs only the two inner taps
-    per axis (Hermite), `0.5` is Catmull-Rom. Packed RGB(A) sources (linear
-    or DMA-BUF textures) are filtered before their conversion to YUV, on
+    per axis (Hermite), `0.5` is Catmull-Rom. Packed RGB(A) sources (linear or
+    DMA-BUF textures) are filtered before their conversion to YUV, on
     alpha-premultiplied colour, so transparent edges do not darken. Without a
     transform, under `area` a chroma sample of an opaque layer is one area
-    sample over its block's whole source area, which reads the same source pixels as one
-    sample per luma position. Under 8 samples it is likewise one 8-sample mean
-    over the block's area: a quarter of the samples its four luma positions
-    take, and a quarter of the work (half of each on 4:2:2), so fine colour
-    detail aliases more in chroma than in luma. The other filters, a layer
-    that blends by its alpha (whose straight colour is converted before it is
-    weighted) and every filter on a transformed layer sample each luma
-    position of the block.
-    The taps of `multisample` and `area` on a 4-byte packed layer that is
-    opaque, or blended with premultiplied alpha, are blended by the GPU's
-    texture unit: a DMA-BUF texture's through the texture its importer made, a
-    linear buffer's (an upload, `packed_to_cuda`) through a texture the node
-    binds to the buffer and keeps while the buffer lives. The unit's weights
-    have 8 fractional bits, so a code can be off the exactly weighted one, by
-    at most two 8-bit codes (six 10-bit codes); for a premultiplied layer that
-    is the code after blending over what is below. How often depends on the
-    content: on noise and on a page of thin strokes in up to 3.5% of the 8-bit
-    codes (14% of the 10-bit ones) of an opaque layer, 5.5% (20%) of a
-    premultiplied one; on one-pixel detail, where every tap falls between a
-    black and a white (or an opaque and a transparent) texel, in up to 30% of
-    the 8-bit codes (half of the 10-bit ones), 0.3 8-bit codes on average
-    (measured by `tests/cuda/test_rect_filters.cu`).
-    A YUV source in CUDA arrays (a `cuarray` decoder's surfaces) takes its
-    8-sample `multisample` and `area` taps from the texture unit too (4
-    samples stay exact: tables of those take the leaner entry), which draws a
-    bank of such thumbnails in about a third of the time. The unit's weights
-    are as coarse whatever the depth, so the bound is the same share of the
-    code range: at most two 8-bit codes from the exactly weighted one, eight
-    10-bit codes on a 10-bit canvas. Measured on noise and on a one-pixel
-    checker of the lowest and highest code: on an 8-bit canvas one code at
-    most, in up to 7% of the codes; on a 10-bit canvas five codes at most,
-    0.65 on average in the worst case (the 8-bit checker, promoted) and 0.25
-    for 10-bit sources. The same source decoded to linear
-    buffers is drawn from exact samples, so the two storages can differ by
-    that much under these two filters and under no other.
-    Layers with straight alpha, 3-byte pixels, transformed YUV layers, the
-    other filters, and a linear buffer the driver cannot bind as a texture (a
-    pitch that is not a multiple of 32 bytes; logged once) use exact texels,
-    which costs several times the GPU time under `area`.
+    sample over its block's whole source area, which reads the same source
+    pixels as one sample per luma position. Under 8 samples it is likewise one
+    8-sample mean over the block's area: a quarter of the samples its four
+    luma positions take, and a quarter of the work (half of each on 4:2:2), so
+    fine colour detail aliases more in chroma than in luma. The other filters,
+    a layer that blends by its alpha (whose straight colour is converted
+    before it is weighted) and every filter on a transformed layer sample each
+    luma position of the block.
+    The GPU's texture unit can blend the four texels of a `multisample` or
+    `area` tap in one fetch: the taps of a 4-byte packed layer that is opaque,
+    or blended with premultiplied alpha (a DMA-BUF texture through the texture
+    its importer made, a linear buffer, such as an upload or `packed_to_cuda`,
+    through a texture the node binds to the buffer and keeps while the buffer
+    lives), and the 8-sample and `area` taps of a YUV source in CUDA arrays (a
+    `cuarray` decoder's surfaces; tables under 4 samples take the leaner
+    entry, which has no such path). A 1080p bank of 60 such thumbnails and 4
+    browser pages then draws in 0.38 ms instead of 1.01 ms (RTX 5080). The
+    unit's weights have 8 fractional bits, so its taps are only near the
+    exactly weighted ones, and the node uses it only where that stays within
+    about one 8-bit code: on an 8-bit SDR canvas (NV12, NV16; neither a PQ or
+    HLG canvas nor a PQ or HLG YUV source) and for a layer that shrinks by 2:1
+    or more on either axis (a transformed layer: by its footprint). Measured
+    there by `tests/cuda/test_rect_filters.cu` on noise, thin strokes and
+    one-pixel checkers: one code at most from the exact taps, 0.27 on average
+    in the worst case (a one-pixel checker), and two codes on a one-pixel
+    checker rotated or cropped at sub-pixel positions. Below 2:1 a sample has
+    few taps and their errors cancel less (two codes on an 8-bit canvas,
+    thirteen under `linear_light`), and on a 10-bit canvas the same share of
+    the range is four times the codes (six 10-bit codes measured), so 10-bit
+    and HDR canvases, shrinks below 2:1 and enlargements draw exact texels.
+    So do layers with straight alpha, 3-byte pixels, transformed YUV layers,
+    the other filters, and a linear buffer the driver cannot bind as a
+    texture (a pitch that is not a multiple of 32 bytes; logged once). Exact
+    texels cost several times the GPU time under `area`: four 1080p pages in
+    1280x720 cells of a 1440p bank (1.5:1) take 0.24 ms, 0.12 ms with the
+    unit's taps. Where the rule holds, a source in CUDA arrays and the same
+    source decoded to linear buffers can differ by those codes under these two
+    filters, and under no other.
     `linear_light` (bool, default `false`) averages a packed RGB(A) source
     under `multisample` or `area` in linear light: each texel goes through the
     sRGB transfer, the mean comes back to sRGB codes once per output sample,
@@ -1630,16 +1629,17 @@ Parameters:
     An opaque DMA-BUF texture is decoded by the texture unit (`CU_TRSF_SRGB`)
     before it blends a tap, at the cost of the taps it already takes (a
     1920x1080 bank of 64 such pages under `area`: 0.84 ms either way on an
-    RTX 5080; under `multisample` a quarter more); the weights' rounding is
-    then an error in linear light, which sRGB enlarges near black: a dark
-    sample next to a white texel was up to 13 8-bit codes off, 0.16 on average
-    (same test). Layers with alpha and linear buffers (whose filtering texture
-    is not used under this setting) convert every texel in the kernel, which
-    costs about three times the plain filter (the same bank of keys: 11 ms
-    instead of 3.3 ms). A frame with such a layer is drawn by an entry of its
-    own, which like the one for filtered packed layers runs two blocks per
-    SM; frames without one are drawn by the code they were drawn by before
-    the setting existed.
+    RTX 5080; under `multisample` a quarter more), where the rule above lets
+    the unit take the taps; the weights' rounding is then an error in linear
+    light, which sRGB enlarges near black: within the rule up to two 8-bit
+    codes (0.12 on average), outside it a dark sample next to a white texel
+    was 13 codes off. Layers with alpha and linear buffers (whose filtering
+    texture is not used under this setting) convert every texel in the kernel,
+    which costs about three times the plain filter (the same bank of keys:
+    11 ms instead of 3.3 ms). A frame with such a layer is drawn by an entry of
+    its own, which like the one for filtered packed layers runs two blocks per
+    SM; frames without one are drawn by the code they were drawn by before the
+    setting existed.
     Packed RGB canvases are always bilinear. Per-frame metadata keeps a layer's
     filter settings unless it names them.
     The format is parsed in `src/mixer/primitives/compositor_layers.hpp`.

@@ -123,17 +123,25 @@ static void compareHardware(const Canvas &hardware, const Canvas &exact, const R
 
 // Prints the texture unit's tally for `what` and throws when its taps are further from the exact
 // ones than hardwareTapsWithin allows.
-static void reportHardware(const HardwareTally &h, const std::string &what, const Format &canvas_format,
-                           bool linear_light = false) {
+static void reportHardware(const HardwareTally &h, const std::string &what, const Format &canvas_format) {
     if (!h.samples) return;
     const double mean_exact = double(h.from_exact) / h.samples;
     std::printf("PASS %s, texture unit's taps: %.2f%% of %zu samples differ from the exact taps, by %.4f codes on average "
                 "and %d at most; from the reference %.4f on average, %.4f at most\n",
                 what.c_str(), 100. * h.differing / h.samples, h.samples, mean_exact, h.worst_exact,
                 h.from_reference / h.samples, h.worst_reference);
-    if (!hardwareTapsWithin(mean_exact, h.worst_exact, canvas_format, linear_light))
+    if (!hardwareTapsWithin(mean_exact, h.worst_exact, canvas_format))
         throw std::runtime_error(what + ": the texture unit's taps are further from the exact ones than its 8-bit tap weights "
                                  "explain");
+}
+
+// The same tally for draws the host keeps on exact taps (outside unitTapsAllowed): printed, not
+// bounded, to show what the rule spares them.
+static void reportOutsideRule(const HardwareTally &h, const std::string &what) {
+    if (!h.samples) return;
+    std::printf("INFO %s, texture unit's taps outside the rule (the host draws these exact): %.2f%% of %zu samples would "
+                "differ from the exact taps, by %.4f codes on average and %d at most\n",
+                what.c_str(), 100. * h.differing / h.samples, h.samples, double(h.from_exact) / h.samples, h.worst_exact);
 }
 
 struct Geometry { const char *name; int cx, cy, cw, ch, dx, dy, dw, dh; };
@@ -149,6 +157,8 @@ static const Geometry geometries[] = {
     {"2x enlarge, off the bottom right", 0, 0, 240, 144, 300, 200, 480, 288},
     {"wider and flatter", 0, 0, 240, 144, 0, 100, 400, 48},
     {"8:1 shrink", 0, 0, 240, 144, 10, 10, 30, 18},
+    // The smallest shrink the host lets the texture unit take (unitTapsAllowed).
+    {"2:1 shrink", 0, 0, 240, 144, 20, 20, 120, 72},
 };
 static const Filter filters[] = {
     {"bilinear", AVP_RECT_FILTER_BILINEAR, 0.f},
@@ -170,12 +180,13 @@ static Kernel filterKernel(const Filter &filter, bool arrays) {
     return arrays ? composite_planes_yuv_array_filter : composite_planes_yuv_filter;
 }
 
-// `content` names what the source holds. Under the filters made of bilinear taps the CUarray planes
-// are drawn a second time with their filtering textures (FilteredTexturePlane in the kernel).
+// `content` names what the source holds. Under the 8 samples and the area the CUarray planes are
+// drawn a second time with their filtering textures (FilteredTexturePlane in the kernel): within
+// reportHardware's bound where the host would give them (unitTapsFor), only reported elsewhere.
 static void verifyFilters(const Frame &source, const Format &canvas_format, const char *content = "noise") {
     for (const Filter &filter : filters) {
         Tally tally;
-        HardwareTally hardware_tally;
+        HardwareTally hardware_tally, outside_tally;
         // The filters the host gives array planes their filtering textures for (cuda_rect_draw.cpp).
         const bool taps = filter.code == AVP_RECT_FILTER_MULTISAMPLE8 || filter.code == AVP_RECT_FILTER_AREA;
         for (const Geometry &g : geometries) {
@@ -200,7 +211,7 @@ static void verifyFilters(const Frame &source, const Format &canvas_format, cons
             hardware.draw(filterKernel(filter, true), {filtered});
             compareHardware(hardware, linear,
                             [&](int p, int x, int y, int c, double &want) { return reference(layer, source, canvas_format, p, x, y, c, want); },
-                            what, hardware_tally);
+                            what, unitTapsFor(canvas_format, g.cw, g.ch, g.dw, g.dh) ? hardware_tally : outside_tally);
             // Every entry that draws arrays under this filter takes the same taps.
             for (Kernel other : {Kernel(composite_planes_yuv_wide_filter), Kernel(composite_planes_filter),
                                   Kernel(composite_planes_rgb_filter), Kernel(composite_planes_affine)}) {
@@ -214,8 +225,10 @@ static void verifyFilters(const Frame &source, const Format &canvas_format, cons
                     "largest distance from the reference %.4f codes, %zu at a code limit; arrays identical\n",
                     source.format.name, content, canvas_format.name, filter.name, tally.samples, std::size(geometries),
                     tally.off_tie, tally.worst, tally.limited);
-        reportHardware(hardware_tally, std::string(source.format.name) + " (" + content + ") arrays -> " + canvas_format.name +
-                                           ", " + filter.name, canvas_format);
+        const std::string arrays_what = std::string(source.format.name) + " (" + content + ") arrays -> " + canvas_format.name +
+                                        ", " + filter.name;
+        reportHardware(hardware_tally, arrays_what, canvas_format);
+        reportOutsideRule(outside_tally, arrays_what);
     }
 }
 
@@ -530,9 +543,11 @@ static const Geometry packed_geometries[] = {
     {"8:1 shrink, odd origin", 0, 0, 480, 288, 135, 67, 60, 36},
     // Shrinks by less than 2:1, where area and multisample take few taps per sample and so the
     // texture unit's 8-bit tap weights cancel least: on the checkerboards these two sizes put the
-    // taps where a drawn sample is furthest from the exact one (two 8-bit codes).
+    // taps where a drawn sample is furthest from the exact one. The host keeps them on exact taps.
     {"1.8:1 shrink", 0, 0, 480, 288, 2, 0, 263, 156},
     {"1.05:1 shrink", 0, 0, 480, 288, 2, 0, 457, 274},
+    // The smallest shrink the host lets the texture unit take (unitTapsAllowed).
+    {"2:1 shrink", 0, 0, 480, 288, 2, 0, 240, 144},
 };
 // Which filter each geometry is meant for; every filter also runs on the others.
 static const Filter packed_filters[] = {
@@ -616,7 +631,7 @@ static void verifyPackedFilters(const Packed &src, bool blend, const Format &can
     };
     for (const Filter &filter : packed_filters) {
         Tally tally;
-        HardwareTally hardware_tally[2];   // kUnitStorage
+        HardwareTally hardware_tally[2], outside_tally[2];   // kUnitStorage
         EntryTally entry_tally;
         const bool taps = avp_rect_tap_filter(filter.code);
         if (linear_light && !taps) continue;
@@ -667,7 +682,8 @@ static void verifyPackedFilters(const Packed &src, bool blend, const Format &can
                                         [&](int p, int x, int y, int c, double &want) {
                                             return packedReference(layer, src, blend, linear, p, x, y, c, want);
                                         },
-                                        what, hardware_tally[textured]);
+                                        what, unitTapsFor(canvas_format, g.cw, g.ch, g.dw, g.dh, transfer != 2)
+                                                  ? hardware_tally[textured] : outside_tally[textured]);
                     else if (hardware.pixels != linear.pixels)
                         throw std::runtime_error(what + ": a filtering texture changed a layer that must draw exact texels");
                     otherEntries(hardware, filtered, what + ", filtering texture", entry_tally);
@@ -682,8 +698,10 @@ static void verifyPackedFilters(const Packed &src, bool blend, const Format &can
                     "reference %.4f codes%s; %s\n",
                     what.c_str(), tally.samples, std::size(packed_geometries), tally.off_tie, tally.worst,
                     textures ? "; texture identical" : "", others.c_str());
-        for (bool textured : {false, true})
-            reportHardware(hardware_tally[textured], what + ", " + kUnitStorage[textured], canvas_format, linear_light);
+        for (bool textured : {false, true}) {
+            reportHardware(hardware_tally[textured], what + ", " + kUnitStorage[textured], canvas_format);
+            reportOutsideRule(outside_tally[textured], what + ", " + kUnitStorage[textured]);
+        }
     }
 }
 
@@ -758,7 +776,7 @@ static void verifyAffinePacked(const Packed &src, bool blend, const Format &canv
     const bool textures = src.step == 4;
     for (const Filter &filter : packed_filters) {
         Tally tally;
-        HardwareTally hardware_tally[2];   // kUnitStorage
+        HardwareTally hardware_tally[2], outside_tally[2];   // kUnitStorage
         const bool unit_filters = unitFilters(src, blend, filter);
         for (const Turn &turn : turns) {
             const std::string what = std::string(src.name) + (blend ? " blended" : " opaque") + " -> " + canvas_format.name +
@@ -809,7 +827,11 @@ static void verifyAffinePacked(const Packed &src, bool blend, const Format &canv
                 Canvas hardware(canvas_format, 512, 288);
                 hardware.transfer = transfer;
                 hardware.draw(composite_planes_affine, {layer(textured, true)});
-                if (unit_filters) compareHardware(hardware, linear, reference, what, hardware_tally[textured]);
+                // A transformed layer's shrink is its footprint, as the host asks unitTapsAllowed.
+                const bool in_rule = avp::mixer::unitTapsAllowed(canvas_format.depth, transfer != 2, exact.footprint[0][0],
+                                                                 exact.footprint[0][1]);
+                if (unit_filters)
+                    compareHardware(hardware, linear, reference, what, in_rule ? hardware_tally[textured] : outside_tally[textured]);
                 else if (hardware.pixels != linear.pixels)
                     throw std::runtime_error(what + ": a filtering texture changed a layer that must draw exact texels");
             }
@@ -820,8 +842,10 @@ static void verifyAffinePacked(const Packed &src, bool blend, const Format &canv
                     "the reference %.4f codes%s\n",
                     what.c_str(), tally.samples, std::size(turns), tally.off_tie, tally.worst,
                     textures ? "; texture identical" : "");
-        for (bool textured : {false, true})
+        for (bool textured : {false, true}) {
             reportHardware(hardware_tally[textured], what + ", " + kUnitStorage[textured], canvas_format);
+            reportOutsideRule(outside_tally[textured], what + ", " + kUnitStorage[textured]);
+        }
     }
 }
 

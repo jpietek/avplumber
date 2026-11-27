@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "../../src/nodes/hwaccel/cuda_rect_entries.h"
 
 static void check(CUresult result, const char *what) {
     if (result == CUDA_SUCCESS) return;
@@ -115,22 +116,27 @@ struct Frame {
 };
 
 // How far a layer whose multisample or area taps the texture unit blended may be from the same layer
-// drawn from exact texels, in 8-bit codes: on average over a test's samples and at most. The unit
-// weights a tap with 8 fractional bits per axis; two codes is what a one-pixel checkerboard shrunk
-// by less than 2:1 reaches (few taps, each between a black and a white texel). The unit's weights
-// are as coarse for a 10-bit plane, so a 10-bit canvas holds four codes to each of these.
-// For a `linear_light` layer (its sRGB-decoding texture, linear_tex) the weights' rounding is an
-// error in linear light, which the way back to sRGB codes enlarges where a sample is nearly black
-// (12.92 codes per linear-light code at the foot of the curve), so the worst sample may be that
-// much further off: 13 codes were measured, on dark strokes next to white.
-static constexpr double kHardwareMean = 0.5;
+// drawn from exact texels, in 8-bit codes: on average over a test's samples and at most. The host
+// lets the unit take a layer's taps only where unitTapsAllowed holds (an 8-bit SDR canvas, a shrink
+// of 2:1 or more), and these bound those draws, a `linear_light` layer's sRGB-decoding texture
+// included. Measured: one code at most, but two on a one-pixel checker rotated or sub-pixel
+// cropped on the affine entry and under linear light on dark samples (where a code of linear light
+// is up to 12.92 sRGB codes); 0.27 codes on average at most. Outside the rule the unit's 8-bit
+// weights cancel less (a shrink below 2:1 has few taps per sample: 13 codes under linear light) and
+// a 10-bit canvas sees them four times as large, so those draws stay exact.
+static constexpr double kHardwareMean = 0.3;
 static constexpr int kHardwareWorst = 2;
-static constexpr double kLinearHardwareMean = 0.5;
-static constexpr int kLinearHardwareWorst = 16;
-static bool hardwareTapsWithin(double mean_codes, int worst_codes, const Format &canvas, bool linear_light = false) {
+static bool hardwareTapsWithin(double mean_codes, int worst_codes, const Format &canvas) {
     const int scale = 1 << (canvas.depth - 8);
-    return mean_codes <= (linear_light ? kLinearHardwareMean : kHardwareMean) * scale &&
-           worst_codes <= (linear_light ? kLinearHardwareWorst : kHardwareWorst) * scale;
+    return mean_codes <= kHardwareMean * scale && worst_codes <= kHardwareWorst * scale;
+}
+
+// Whether the host gives a layer drawn from `cw` x `ch` source units into `dw` x `dh` canvas
+// samples its filtering textures (unitTapsAllowed in cuda_rect_entries.h, as fillTableEntry asks
+// it); `hdr`: a PQ or HLG canvas. Tables a test builds with filtering textures follow it, so they
+// describe what the host draws.
+static bool unitTapsFor(const Format &canvas, double cw, double ch, double dw, double dh, bool hdr = false) {
+    return avp::mixer::unitTapsAllowed(canvas.depth, hdr, float(cw / dw), float(ch / dh));
 }
 
 // A packed 8-bit image (step 3 or 4 bytes, channel offsets as BGRA or RGB24) held as host bytes, a
