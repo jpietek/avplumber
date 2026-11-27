@@ -225,10 +225,11 @@ struct PackedPlane {
 // `tex` is a second texture object over the layer's array that filters linearly and returns
 // channels as 0..1 (rectFilteredTextureDesc), so the texture unit blends the four texels of a tap
 // in one fetch instead of four fetches and three blends per channel. The unit places a tap with 8
-// fractional bits per axis (CUDA's linear filtering: 9-bit fixed-point weights), so a tap is up
-// to 1/512 of the difference between neighbouring texels off per axis, about one 8-bit code at
-// worst between a black and a white texel; over a filter's taps the errors mostly cancel
-// (tests/cuda/test_rect_filters.cu measures it). Alpha layers keep PackedPlane: their colour is
+// fractional bits per axis (CUDA's linear filtering: 9-bit fixed-point weights), so a tap between
+// a black and a white texel can be about an 8-bit code off per axis. Over a filter's taps the
+// errors mostly cancel, but on one-pixel detail they can add up (the area filter's taps, about two
+// texels apart, all fall on the same phase of it): two 8-bit codes at most, as doc/NODES.md states
+// and tests/cuda/test_rect_filters.cu measures. Alpha layers keep PackedPlane: their colour is
 // weighted by alpha before it is averaged, which the unit cannot do for a straight-alpha texture.
 struct PackedFilteredPlane {
     unsigned long long tex;
@@ -679,11 +680,14 @@ __device__ __forceinline__ void composite_body(
             // positions averaged, skipping positions outside the rect or the canvas. A filter other
             // than bilinear (only in the *_filter entries) samples each position through
             // sample_packed_filtered, which returns straight colour. The filters whose taps spread
-            // over whatever area they are given (area, 8 samples) take the chroma block in one
-            // sample over its positions' joint area instead (`joint`): the same source pixels as
-            // one sample per position, read once and not once per position. The cubics and the 4
-            // samples keep one sample per position: their taps stay within about three source
-            // pixels whatever the area, so a single sample would leave most of the block unread.
+            // over whatever area they are given take the chroma block in one sample over its
+            // positions' joint area instead (`joint`). For the area filter, its taps raised to
+            // match, that reads the same source pixels as one sample per position, once and not
+            // once per position. For 8 samples it is 8 samples over the block instead of 8 per
+            // position: a quarter of the work (half on 4:2:2) for coarser chroma (doc/NODES.md).
+            // The cubics and the 4 samples keep one sample per position: their taps stay within
+            // about three source pixels whatever the area, so a single sample would leave most of
+            // the block unread.
             const bool filtered = kFilters && L.filter != AVP_RECT_FILTER_BILINEAR;
             const bool joint = filtered && (L.filter == AVP_RECT_FILTER_AREA || L.filter == AVP_RECT_FILTER_MULTISAMPLE8);
             const bool blend = L.kind == AVP_RECT_KIND_RGBA || L.kind == AVP_RECT_KIND_RGBA_TEX;
@@ -917,7 +921,9 @@ extern "C" __global__ void __launch_bounds__(256) composite_planes_filter(AVP_CO
 
 // Tables holding a transformed layer (sub-pixel crop or rotation, table `affine`); the host launches
 // these only for such tables, so every entry above keeps its code. A layer without `affine` draws
-// here exactly as on composite_planes_filter.
+// here as on composite_planes_filter: byte for byte, except that the chroma of a packed layer under a
+// filter other than bilinear may land a code apart near a rounding tie, as nvcc contracts the float
+// arithmetic of its chroma block differently in the two entries (tests/cuda/test_rect_filters.cu).
 // Lean: YUV/PROMOTE/DEMOTE layers from linear buffers, every filter (the smooth zoom's case).
 extern "C" __global__ void __launch_bounds__(256) composite_planes_yuv_affine(AVP_COMPOSITE_ARGS) {
     if (blockIdx.z) composite_body<false, 2, true, false, false, 2, true>(AVP_COMPOSITE_PASS);

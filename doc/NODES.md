@@ -1573,13 +1573,23 @@ Parameters:
     `0` is that filter's default bicubic, which weighs only the two inner taps
     per axis (Hermite), `0.5` is Catmull-Rom. Packed RGB(A) sources (linear
     or DMA-BUF textures) are filtered before their conversion to YUV, on
-    alpha-premultiplied colour, so transparent edges do not darken; under
-    `area` or 8 samples a chroma sample is one sample over its block's source
-    area. The taps of `multisample` and `area` on an opaque DMA-BUF texture are
-    blended by the GPU's texture unit, whose weights have 8 fractional bits: an
-    8-bit code can be one off the exactly weighted one (measured on noise and
-    on a page of thin strokes: never more than one code, in under 5% of the
-    samples, 0.05 codes on average).
+    alpha-premultiplied colour, so transparent edges do not darken. Without a
+    transform, under `area` a chroma sample is one area sample over its
+    block's whole source area, which reads the same source pixels as one
+    sample per luma position. Under 8 samples it is likewise one 8-sample mean
+    over the block's area: a quarter of the samples its four luma positions
+    take, and a quarter of the work (half of each on 4:2:2), so fine colour
+    detail aliases more in chroma than in luma. The other filters, and every
+    filter on a transformed layer, sample each luma position of the block.
+    The taps of `multisample` and `area` on an opaque DMA-BUF texture are
+    blended by the GPU's texture unit, whose weights have 8 fractional bits, so
+    a code can be off the exactly weighted one, by at most two 8-bit codes
+    (six 10-bit codes). How often depends on the content: on noise and on a
+    page of thin strokes in up to 3.5% of the 8-bit codes (14% of the 10-bit
+    ones); on one-pixel black and white detail, where every tap falls between
+    a black and a white texel, in up to 30% of the 8-bit codes (half of the
+    10-bit ones), 0.3 8-bit codes on average (measured by
+    `tests/cuda/test_rect_filters.cu`).
     Layers with alpha, linear buffers and the other filters use exact texels.
     Packed RGB canvases are always bilinear. Per-frame metadata keeps a layer's
     filter settings unless it names them.

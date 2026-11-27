@@ -334,8 +334,10 @@ std::string CudaRectDraw::sourceProblem(const DrawOp &op, const AvpRectLayer &en
     const AVFrame *src = op.src->raw();
     const bool packed = entry.kind >= AVP_RECT_KIND_RGB;
     const bool textures = entry.kind == AVP_RECT_KIND_RGB_TEX || entry.kind == AVP_RECT_KIND_RGBA_TEX || entry.yuv_texture;
-    // A packed layer has one plane, and with it maybe the texture that filters the same array.
-    const int planes = packed ? (entry.src[1] ? 2 : 1) : av_pix_fmt_count_planes(canvas_.sw_fmt);
+    // A packed layer has one plane. Its filtering texture (src[1]) is not asked about: the importer
+    // makes and destroys it with the plane's texture (cuda_rect_texture.h), so the plane's check
+    // covers it without a second driver query per draw.
+    const int planes = packed ? 1 : av_pix_fmt_count_planes(canvas_.sw_fmt);
     const AVPixFmtDescriptor *sd = av_pix_fmt_desc_get(frameSwFormat(*op.src));
     std::ostringstream why;
     for (int p = 0; p < planes; ++p) {

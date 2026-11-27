@@ -1,6 +1,7 @@
 // NVIDIA integration test of the rect kernel's layer filters (bicubic, multisample 4 and 8, area) and
 // of sources deeper than the canvas (P010 and P210 on NV12); packed RGB(A) layers under those
-// filters too, from linear buffers, exact textures and the texture the texture unit filters.
+// filters too, from linear buffers, exact textures and the texture the texture unit filters, on the
+// filter entry and, transformed or not, on the affine entry.
 // Every sample a filtered or demoted layer draws is compared with a CPU reference of the same
 // formulas, for 2x enlarging, 3:1 and 1.5:1 shrinking, crops, rects partly off the canvas,
 // NV12/P010/P210 and the depth promotions and demotions; linear buffers and CUarray planes must
@@ -23,6 +24,7 @@
 #include <vector>
 #include "../../src/nodes/hwaccel/cuda_rect_scale.cu"
 #include "../../src/nodes/hwaccel/cuda_rect_sampler.h"
+#include "../../src/mixer/primitives/compositor_affine.hpp"
 
 #include "rect_test_harness.cuh"
 
@@ -453,6 +455,8 @@ static const Geometry packed_geometries[] = {
     {"crop, 3:1 shrink, off the bottom right", 40, 24, 240, 144, 460, 250, 80, 48},
     {"crop, 2x enlarge", 100, 60, 128, 72, 16, 0, 256, 144},
     {"crop, 2x enlarge, off the bottom right", 0, 0, 240, 144, 300, 200, 480, 288},
+    // Taps at uneven fractions of a texel, which the texture unit's 8-bit weights round.
+    {"crop, 1.66x enlarge", 100, 60, 127, 71, 16, 0, 211, 118},
     // An odd size: the last chroma column and row hold one luma position, not two.
     {"7.9:1 shrink, odd size", 0, 0, 480, 288, 200, 150, 61, 37},
     // An odd origin: the first chroma column and row lie half outside the rect (the kernel reads the
@@ -478,15 +482,17 @@ struct HardwareTally {
     long from_exact = 0;                              // sum of code differences to the exact taps
     int worst_exact = 0;
 };
-static void compareHardware(const Canvas &hardware, const Canvas &exact, const AvpRectLayer &layer, const Packed &src,
-                            const std::string &what, HardwareTally &tally) {
+// `reference(p, x, y, c, want)`: the layer's unrounded value there, false where it draws nothing.
+template <class Reference>
+static void compareHardware(const Canvas &hardware, const Canvas &exact, const Reference &reference, const std::string &what,
+                            HardwareTally &tally) {
     for (int p = 0; p < 2; ++p)
         for (int y = 0; y < (p ? exact.uv_rows : exact.height); ++y)
             for (int x = 0; x < (p ? exact.width / 2 : exact.width); ++x)
                 for (int c = 0; c < (p ? 2 : 1); ++c) {
                     const int got = hardware.code(p, x, y, c), was = exact.code(p, x, y, c);
                     double want;
-                    if (!packedReference(layer, src, false, exact, p, x, y, c, want)) {
+                    if (!reference(p, x, y, c, want)) {
                         if (got != exact.clearCode(p))
                             throw std::runtime_error(what + ": the filtering texture drew where the layer draws nothing");
                         continue;
@@ -500,20 +506,63 @@ static void compareHardware(const Canvas &hardware, const Canvas &exact, const A
                 }
 }
 
+// Prints the texture unit's tally for `what` and throws when its taps are further from the exact
+// ones than kHardwareMean codes on average or kHardwareWorst at most. Both are 8-bit codes, scaled to
+// the canvas's depth: a tap between a black and a white texel can be a code off per axis, and the
+// area filter's taps, about two texels apart, can all be off the same way on one-pixel detail.
+static constexpr double kHardwareMean = 0.5;
+static constexpr int kHardwareWorst = 2;
+static void reportHardware(const HardwareTally &h, const std::string &what, const Format &canvas_format) {
+    if (!h.samples) return;
+    const int scale = 1 << (canvas_format.depth - 8);
+    const double mean_exact = double(h.from_exact) / h.samples;
+    std::printf("PASS %s, texture unit's taps: %.2f%% of %zu samples differ from the exact taps, by %.4f codes on average "
+                "and %d at most; from the reference %.4f on average, %.4f at most\n",
+                what.c_str(), 100. * h.differing / h.samples, h.samples, mean_exact, h.worst_exact,
+                h.from_reference / h.samples, h.worst_reference);
+    if (mean_exact > kHardwareMean * scale || h.worst_exact > kHardwareWorst * scale)
+        throw std::runtime_error(what + ": the texture unit's taps are further from the exact ones than its 8-bit tap weights "
+                                 "explain");
+}
+
+// The affine entry draws a table without an affine layer as the filter entry does, except that a
+// filtered packed layer's chroma may land a code apart near a rounding tie: nvcc contracts the float
+// arithmetic of its chroma block differently in the two entries. Counts the chroma samples drawn and
+// those a code apart.
+struct EntryTally {
+    size_t chroma = 0, differing = 0;
+};
+static void compareAffineEntry(const Canvas &filter_entry, const AvpRectLayer &layer, const std::string &what,
+                               EntryTally &tally) {
+    Canvas affine(filter_entry.format, filter_entry.width, filter_entry.height);
+    affine.transfer = filter_entry.transfer;
+    affine.draw(composite_planes_affine, {layer});
+    for (int p = 0; p < 2; ++p)
+        for (int y = 0; y < (p ? affine.uv_rows : affine.height); ++y)
+            for (int x = 0; x < (p ? affine.width / 2 : affine.width); ++x)
+                for (int c = 0; c < (p ? 2 : 1); ++c) {
+                    const int distance = std::abs(affine.code(p, x, y, c) - filter_entry.code(p, x, y, c));
+                    if (distance > (p ? 1 : 0))
+                        throw std::runtime_error(what + ": the affine entry draws plane " + std::to_string(p) + " " +
+                                                 std::to_string(x) + "," + std::to_string(y) + " " + std::to_string(distance) +
+                                                 " codes from the filter entry");
+                    if (!p || (affine.code(p, x, y, c) == affine.clearCode(p) && !distance)) continue;
+                    ++tally.chroma;
+                    if (distance) ++tally.differing;
+                }
+}
+
 // Every sample a filtered packed layer draws against packedReference (within half a code plus the
 // tie slack), outside the layer the clear value, and the texture-backed source byte for byte equal
 // to the linear one. With its filtering texture, a layer the texture unit may not filter (blended,
 // or under a cubic) is still byte for byte equal; an opaque one under multisample or area is within
-// kHardwareMean codes of the exact taps on average and kHardwareWorst at most, in the canvas's own
-// codes: 8-bit ones on NV12, and the same numbers in the finer 10-bit codes of P010 and P210 (where
-// HLG also stretches the dark codes).
-static constexpr double kHardwareMean = 1.;
-static constexpr int kHardwareWorst = 3;
+// reportHardware's bounds of the exact taps. The affine entry draws them as compareAffineEntry allows.
 static void verifyPackedFilters(const Packed &src, bool blend, const Format &canvas_format, int transfer) {
     const bool textures = src.step == 4;
     for (const Filter &filter : packed_filters) {
         Tally tally;
         HardwareTally hardware_tally;
+        EntryTally entry_tally;
         const bool unit_filters = !blend && (filter.code == AVP_RECT_FILTER_MULTISAMPLE4 ||
                                              filter.code == AVP_RECT_FILTER_MULTISAMPLE8 || filter.code == AVP_RECT_FILTER_AREA);
         for (const Geometry &g : packed_geometries) {
@@ -544,34 +593,32 @@ static void verifyPackedFilters(const Packed &src, bool blend, const Format &can
                                                          std::to_string(got) + ", reference " + std::to_string(want));
                             if (got != int(want + 0.5)) ++tally.off_tie;
                         }
+            compareAffineEntry(linear, layer, what, entry_tally);
             if (textures) {
                 texture.draw(composite_planes_filter, {packedEntry(src, blend, true, g, canvas_format, filter.code, filter.param)});
                 if (texture.pixels != linear.pixels) throw std::runtime_error(what + ": texture and linear sources differ");
                 Canvas hardware(canvas_format, 512, 288);
                 hardware.transfer = transfer;
-                hardware.draw(composite_planes_filter,
-                              {packedEntry(src, blend, true, g, canvas_format, filter.code, filter.param, true)});
+                const AvpRectLayer filtered = packedEntry(src, blend, true, g, canvas_format, filter.code, filter.param, true);
+                hardware.draw(composite_planes_filter, {filtered});
                 if (unit_filters)
-                    compareHardware(hardware, linear, layer, src, what, hardware_tally);
+                    compareHardware(hardware, linear,
+                                    [&](int p, int x, int y, int c, double &want) {
+                                        return packedReference(layer, src, false, linear, p, x, y, c, want);
+                                    },
+                                    what, hardware_tally);
                 else if (hardware.pixels != linear.pixels)
                     throw std::runtime_error(what + ": a filtering texture changed a layer that must draw exact texels");
+                compareAffineEntry(hardware, filtered, what + ", filtering texture", entry_tally);
             }
         }
-        std::printf("PASS %s %s -> %s (%s), %-16s %zu samples in %zu geometries: %zu on the other side of a rounding tie, "
-                    "largest distance from the reference %.4f codes%s\n",
-                    src.name, blend ? "blended" : "opaque", canvas_format.name, transfer == 2 ? "sdr" : "hlg", filter.name,
-                    tally.samples, std::size(packed_geometries), tally.off_tie, tally.worst,
-                    textures ? "; texture identical" : "");
-        if (!hardware_tally.samples) continue;
-        const HardwareTally &h = hardware_tally;
-        const double mean_exact = double(h.from_exact) / h.samples;
-        std::printf("PASS %s opaque -> %s (%s), %-16s texture unit's taps: %.2f%% of %zu samples differ from the exact taps, by "
-                    "%.4f codes on average and %d at most; from the reference %.4f on average, %.4f at most\n",
-                    src.name, canvas_format.name, transfer == 2 ? "sdr" : "hlg", filter.name, 100. * h.differing / h.samples,
-                    h.samples, mean_exact, h.worst_exact, h.from_reference / h.samples, h.worst_reference);
-        if (mean_exact > kHardwareMean || h.worst_exact > kHardwareWorst)
-            throw std::runtime_error(std::string(src.name) + ", " + filter.name + ": the texture unit's taps are further from the "
-                                     "exact ones than its 8-bit tap weights explain");
+        const std::string what = std::string(src.name) + (blend ? " blended" : " opaque") + " -> " + canvas_format.name + " (" +
+                                 (transfer == 2 ? "sdr" : "hlg") + "), " + filter.name;
+        std::printf("PASS %s: %zu samples in %zu geometries: %zu on the other side of a rounding tie, largest distance from the "
+                    "reference %.4f codes%s; affine entry: %zu of %zu chroma samples a code off\n",
+                    what.c_str(), tally.samples, std::size(packed_geometries), tally.off_tie, tally.worst,
+                    textures ? "; texture identical" : "", entry_tally.differing, entry_tally.chroma);
+        reportHardware(hardware_tally, what, canvas_format);
     }
 }
 
@@ -595,6 +642,117 @@ static void verifyTransparentEdge(const Packed &src) {
                                                "alpha-weighted from unweighted colour");
         std::printf("PASS transparent edge, %-14s %zu luma samples where unweighted colour would be off by more than a code "
                     "(compared with the reference above)\n", filter.name, telling);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Filtered packed RGB(A) layers on the affine entries (draw_affine_rgb): each luma position maps
+// through the layer's transform and is sampled with its filter over the transform's footprint
+// (sample_packed_filtered), a chroma block one position at a time.
+// ---------------------------------------------------------------------------
+
+// A packed layer drawn into `box` from `crop`, rotated `deg` about the box's centre, as
+// CudaRectDraw::fillTableEntry builds it: dst and crop hold plane 0's bounds and taps, and every
+// position maps through plane 0.
+static AvpRectLayer packedAffineEntry(const Packed &src, bool blend, bool textured, avp::mixer::RectF crop,
+                                      avp::mixer::RectF box, double deg, const Format &canvas, const Filter &filter,
+                                      bool hardware = false) {
+    avp::mixer::LayerTransform t;
+    t.crop = crop;
+    const double x0 = std::max(crop.x, 0.), y0 = std::max(crop.y, 0.);
+    t.edges = {x0, y0, std::min(crop.x + crop.w, double(src.width)) - x0, std::min(crop.y + crop.h, double(src.height)) - y0};
+    t.box = box;
+    t.rotation_deg = avp::mixer::normalizedRotation(deg);
+    t.pivot_x = box.x + box.w / 2.;
+    t.pivot_y = box.y + box.h / 2.;
+    t.clip = {0, 0, 512, 288};
+    const auto plane = avp::mixer::affinePlane(t, 0, 0, 0, 0);
+    if (!plane) throw std::runtime_error("affine packed test layer has no bounds");
+    const Geometry g{"", plane->taps.x, plane->taps.y, plane->taps.w, plane->taps.h,
+                     plane->bounds.x, plane->bounds.y, plane->bounds.w, plane->bounds.h};
+    AvpRectLayer out = packedEntry(src, blend, textured, g, canvas, filter.code, filter.param, hardware);
+    out.affine = 1;
+    std::copy(plane->m, plane->m + 6, out.m[0]);
+    std::copy(plane->edge, plane->edge + 4, out.edge[0]);
+    std::copy(plane->aa, plane->aa + 2, out.aa[0]);
+    std::copy(plane->footprint, plane->footprint + 2, out.footprint[0]);
+    return out;
+}
+
+// Every sample against affinePackedReference over packedSample (within half a code plus the tie
+// slack); a texture-backed source byte for byte equal to the linear one; with the filtering texture,
+// an opaque layer under multisample or area within the kHardware bounds of its exact taps, any other
+// layer unchanged.
+static void verifyAffinePacked(const Packed &src, bool blend, const Format &canvas_format, int transfer) {
+    struct Turn { const char *name; avp::mixer::RectF crop, box; double deg; };
+    static const Turn turns[] = {
+        {"rotated 20 deg, 8:1 shrink", {0, 0, 480, 288}, {150, 60, 60, 36}, 20},
+        {"sub-pixel crop, 3:1 shrink", {40.37, 24.21, 360.4, 216.6}, {100.5, 40.25, 120, 72}, 0},
+        {"sub-pixel crop, rotated -110 deg, 1.6x enlarge", {100.3, 60.6, 128, 72}, {200, 60, 204.8, 115.2}, -110},
+    };
+    const bool textures = src.step == 4;
+    for (const Filter &filter : packed_filters) {
+        Tally tally;
+        HardwareTally hardware_tally;
+        const bool unit_filters = !blend && (filter.code == AVP_RECT_FILTER_MULTISAMPLE4 ||
+                                             filter.code == AVP_RECT_FILTER_MULTISAMPLE8 || filter.code == AVP_RECT_FILTER_AREA);
+        for (const Turn &turn : turns) {
+            const std::string what = std::string(src.name) + (blend ? " blended" : " opaque") + " -> " + canvas_format.name +
+                                     ", affine " + filter.name + ", " + turn.name;
+            auto layer = [&](bool textured, bool hardware) {
+                return packedAffineEntry(src, blend, textured, turn.crop, turn.box, turn.deg, canvas_format, filter, hardware);
+            };
+            const AvpRectLayer exact = layer(false, false);
+            Canvas linear(canvas_format, 512, 288);
+            linear.transfer = transfer;
+            linear.draw(composite_planes_affine, {exact});
+            auto reference = [&](int p, int x, int y, int c, double &want) {
+                auto sample = [&](float fx, float fy, float *rgb) {
+                    double straight[3];
+                    const double a = packedSample(exact, src, blend, fx, fy, exact.footprint[0][0], exact.footprint[0][1], straight);
+                    if (a <= 0) return 0.f;
+                    for (int k = 0; k < 3; ++k) rgb[k] = float(straight[k]);
+                    convert_graphic_rgb(rgb, transfer, 100.f, 1000.f);
+                    return float(a);
+                };
+                return affinePackedReference(exact, linear, p, x, y, c, linear.clearCode(p), sample, want);
+            };
+            for (int p = 0; p < 2; ++p)
+                for (int y = 0; y < (p ? linear.uv_rows : linear.height); ++y)
+                    for (int x = 0; x < (p ? linear.width / 2 : linear.width); ++x)
+                        for (int c = 0; c < (p ? 2 : 1); ++c) {
+                            const int got = linear.code(p, x, y, c);
+                            const std::string at = what + ": plane " + std::to_string(p) + " " + std::to_string(x) + "," +
+                                                   std::to_string(y) + " lane " + std::to_string(c);
+                            double want;
+                            if (!reference(p, x, y, c, want)) {
+                                if (got != linear.clearCode(p)) throw std::runtime_error(at + " drawn where the layer draws nothing");
+                                continue;
+                            }
+                            ++tally.samples;
+                            const double distance = std::abs(got - want);
+                            tally.worst = std::max(tally.worst, distance);
+                            if (distance > 0.5 + kTieSlack)
+                                throw std::runtime_error(at + " is " + std::to_string(got) + ", reference " + std::to_string(want));
+                            if (got != int(want + 0.5)) ++tally.off_tie;
+                        }
+            if (!textures) continue;
+            Canvas texture(canvas_format, 512, 288), hardware(canvas_format, 512, 288);
+            texture.transfer = hardware.transfer = transfer;
+            texture.draw(composite_planes_affine, {layer(true, false)});
+            if (texture.pixels != linear.pixels) throw std::runtime_error(what + ": texture and linear sources differ");
+            hardware.draw(composite_planes_affine, {layer(true, true)});
+            if (unit_filters) compareHardware(hardware, linear, reference, what, hardware_tally);
+            else if (hardware.pixels != linear.pixels)
+                throw std::runtime_error(what + ": a filtering texture changed a layer that must draw exact texels");
+        }
+        const std::string what = std::string(src.name) + (blend ? " blended" : " opaque") + " -> " + canvas_format.name + " (" +
+                                 (transfer == 2 ? "sdr" : "hlg") + "), affine " + filter.name;
+        std::printf("PASS %s: %zu samples in %zu transforms: %zu on the other side of a rounding tie, largest distance from "
+                    "the reference %.4f codes%s\n",
+                    what.c_str(), tally.samples, std::size(turns), tally.off_tie, tally.worst,
+                    textures ? "; texture identical" : "");
+        reportHardware(hardware_tally, what, canvas_format);
     }
 }
 
@@ -624,15 +782,26 @@ static void verifyPacked(std::mt19937 &rng) {
         px[2] = stroke ? 30 : panel ? 30 : y < 200 ? 255 : static_cast<unsigned char>(y * 255 / 287);
         px[3] = 255;
     });
+    // The texture unit's worst case: every tap straddles a black and a white texel.
+    Packed checker("bgra 1-px checker", 480, 288, 4, false, [](int x, int y, unsigned char *px) {
+        px[0] = px[1] = px[2] = (x + y) % 2 ? 255 : 0;
+        px[3] = 255;
+    });
     struct Run { const Format *canvas; int transfer; };
     // P210: a chroma block is one luma row high, so the interleaved grid alternates the planes' rows.
     for (const Run &run : {Run{&NV12, 2}, Run{&P010, 0}, Run{&P210, 2}}) {
         verifyPackedFilters(page, false, *run.canvas, run.transfer);
+        verifyPackedFilters(checker, false, *run.canvas, run.transfer);
         verifyPackedFilters(rgb24, false, *run.canvas, run.transfer);
         verifyPackedFilters(straight, false, *run.canvas, run.transfer);   // bgr0-like: alpha ignored
         verifyPackedFilters(straight, true, *run.canvas, run.transfer);
         verifyPackedFilters(premultiplied, true, *run.canvas, run.transfer);
         verifyPackedFilters(edge, true, *run.canvas, run.transfer);
+        verifyAffinePacked(page, false, *run.canvas, run.transfer);
+        verifyAffinePacked(checker, false, *run.canvas, run.transfer);
+        verifyAffinePacked(rgb24, false, *run.canvas, run.transfer);
+        verifyAffinePacked(straight, true, *run.canvas, run.transfer);
+        verifyAffinePacked(premultiplied, true, *run.canvas, run.transfer);
     }
     verifyTransparentEdge(edge);
 }

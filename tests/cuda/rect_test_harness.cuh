@@ -1,9 +1,9 @@
 #pragma once
 // Shared by the rect kernel's NVIDIA tests (test_rect_filters.cu, test_rect_affine.cu): semiplanar
 // noise frames held as host bytes, linear device buffers and CUarray plane textures; a canvas the
-// kernel entries draw into; and the CPU reference samplers (bilinear, cubic, multisample) that
-// reproduce the kernel's tap positions in float. Include after the kernel source and
-// cuda_rect_sampler.h.
+// kernel entries draw into; the CPU reference samplers (bilinear, cubic, multisample) that
+// reproduce the kernel's tap positions in float; and the affine entries' coverage and packed-layer
+// reference. Include after the kernel source and cuda_rect_sampler.h.
 #include <cuda.h>
 #include <algorithm>
 #include <array>
@@ -291,4 +291,70 @@ static double multisample(const View &v, float fx, float fy, float xs, float ys,
     double sum = 0;
     for (int k = 0; k < samples; ++k) sum += bilinear(v, fx + dx[k], fy + dy[k], c);
     return sum / samples;
+}
+
+// ---------------------------------------------------------------------------
+// The affine entries (cuda_rect_affine.cuh), shared by test_rect_affine.cu and the packed layers of
+// test_rect_filters.cu.
+// ---------------------------------------------------------------------------
+
+// The kernel's map and coverage (affine_coverage), in the same float operations: the coverage of
+// sample (X, Y) of plane `p` and its centre mapped to (u, v).
+static float affineCoverage(const AvpRectLayer &L, int p, int X, int Y, float &u, float &v) {
+    auto saturate = [](float value) { return std::fmin(std::fmax(value, 0.f), 1.f); };
+    const float *m = L.m[p], *e = L.edge[p];
+    const float x = X + 0.5f, y = Y + 0.5f;
+    u = std::fmaf(m[0], x, std::fmaf(m[1], y, m[2]));
+    v = std::fmaf(m[3], x, std::fmaf(m[4], y, m[5]));
+    const float cu = saturate(std::fmaf(std::fmin(u - e[0], e[2] - u), L.aa[p][0], 0.5f));
+    const float cv = saturate(std::fmaf(std::fmin(v - e[1], e[3] - v), L.aa[p][1], 0.5f));
+    return cu * cv * (1.f - L.transparency);
+}
+
+// The unrounded value an affine packed RGB(A) layer (draw_affine_rgb) gives lane `c` of canvas lane
+// group (X, Y) of `plane` over `below`; false where it leaves the sample alone. `sample(fx, fy, rgb)`
+// returns the alpha at source position (fx, fy), relative to the taps' rect, and puts the straight
+// colour there, converted to the canvas transfer, in `rgb`; an alpha of 0 draws nothing. Each luma
+// position weighs coverage x alpha x the table `mul`; a chroma block averages its positions' colour
+// by that weight, as the kernel does, so a position the quad misses still counts in the block.
+template <class Sample>
+static bool affinePackedReference(const AvpRectLayer &L, const Canvas &canvas, int plane, int X, int Y, int c, double below,
+                                  const Sample &sample, double &value) {
+    if (X < L.dx[plane] || Y < L.dy[plane] || X >= L.dx[plane] + L.dw[plane] || Y >= L.dy[plane] + L.dh[plane]) return false;
+    const float scale = float(1 << (canvas.format.depth - 8));
+    const double maxv = 256. * scale - 1.;
+    auto weight = [&](int lx, int ly, float *rgb) {
+        float u, v;
+        const float cov = affineCoverage(L, 0, lx, ly, u, v);
+        if (!(cov > 0.f)) return 0.f;
+        const float a = sample(u - 0.5f - L.sx[0], v - 0.5f - L.sy[0], rgb);
+        return a > 0.f ? cov * a : 0.f;
+    };
+    if (plane == 0) {
+        float rgb[3];
+        const float w = weight(X, Y, rgb) * L.mul;
+        if (!(w > 0.f)) return false;
+        value = std::min(std::max(double(w * graphic_luma(rgb, canvas.transfer) * scale) + (1. - w) * below, 0.), maxv);
+        return true;
+    }
+    const int bh = 1 << canvas.format.sub_y;
+    float sum[3] = {0.f, 0.f, 0.f}, sum_a = 0.f;
+    int cnt = 0;
+    for (int j = 0; j < bh; ++j)
+        for (int i = 0; i < 2; ++i) {
+            const int lx = 2 * X + i, ly = Y * bh + j;
+            if (lx >= canvas.width || ly >= canvas.height) continue;
+            ++cnt;
+            float rgb[3];
+            const float w = weight(lx, ly, rgb);
+            if (w <= 0.f) continue;
+            for (int k = 0; k < 3; ++k) sum[k] += w * rgb[k];
+            sum_a += w;
+        }
+    if (cnt == 0 || sum_a <= 0.f) return false;
+    float cb, cr;
+    graphic_chroma(sum[0] / sum_a, sum[1] / sum_a, sum[2] / sum_a, canvas.transfer, cb, cr);
+    const float a = sum_a / cnt * L.mul;
+    value = std::min(std::max(double(a * (c ? cr : cb) * scale) + (1. - a) * below, 0.), maxv);
+    return true;
 }
