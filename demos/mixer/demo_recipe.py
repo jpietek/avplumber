@@ -51,8 +51,12 @@ def scenes(sources, width, height, count, weights, seed, alpha_background=None):
     counts = allocate(count, list(weights.values()))
     rng = random.Random(seed)
     ids = [s["id"] for s in sources]
-    browsers = [s["id"] for s in sources if s["kind"] == "browser"]
-    videos = [s["id"] for s in sources if s["kind"] != "browser"]
+    # What an overlay can be: any source with alpha, a browser page or an alpha clip
+    # (config.Source.has_alpha); what it lies over: a source without.
+    def has_alpha(source):
+        return source["kind"] == "browser" or bool(source.get("alpha"))
+    overlays = [s["id"] for s in sources if has_alpha(s)]
+    videos = [s["id"] for s in sources if not has_alpha(s)]
     if alpha_background is not None and alpha_background not in videos:
         raise ValueError("alpha_background must name an allocated video source")
     result = []
@@ -69,8 +73,9 @@ def scenes(sources, width, height, count, weights, seed, alpha_background=None):
                     rng.randrange((height - h) // 2 + 1) * 2, w, h)
 
     for layout, amount in zip(weights, counts):
-        if amount and layout == "alpha_overlay" and not (browsers and videos):
-            raise ValueError("alpha_overlay requires at least one allocated browser and one video source")
+        if amount and layout == "alpha_overlay" and not (overlays and videos):
+            raise ValueError("alpha_overlay requires at least one allocated source with alpha (a browser page "
+                             "or an alpha clip) and one video source")
         for _ in range(amount):
             # Rotation visits the whole source pool even with only small layouts.
             offset = len(result) % len(ids)
@@ -96,7 +101,7 @@ def scenes(sources, width, height, count, weights, seed, alpha_background=None):
                 # Cycle backgrounds so a small test covers SDR and HDR inputs.
                 index = len(result)
                 background = alpha_background or videos[index % len(videos)]
-                items = [item(background), item(browsers[index % len(browsers)], blend=True)]
+                items = [item(background), item(overlays[index % len(overlays)], blend=True)]
             else:
                 # The background is always present; later entries draw on top.
                 rng.shuffle(selected)

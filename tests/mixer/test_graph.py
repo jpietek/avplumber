@@ -1239,7 +1239,9 @@ def test_scene_blend_rejects_non_boolean_values(value):
 
 
 @pytest.mark.parametrize("blend", [False, True])
-def test_browser_alpha_preservation_follows_scene_blending(tmp_path, monkeypatch, blend):
+def test_a_browser_page_keeps_its_alpha_whether_a_scene_blends_it_or_not(tmp_path, monkeypatch, blend):
+    """Every page keeps its premultiplied alpha, so a key or a layer can take it later without a new
+    graph; only an item with blend draws it."""
     from pyplumber.mixer import dmabuf_inputs
     (tmp_path / "page.sock").touch()
     monkeypatch.setattr(dmabuf_inputs, "rest_request", fake_browser_rest)
@@ -1250,8 +1252,8 @@ def test_browser_alpha_preservation_follows_scene_blending(tmp_path, monkeypatch
     app = build_application(GraphOptions(config=str(path), output="p.mp4", dmabuf_socket_dir=str(tmp_path)),
                             api=fake_api())
     nodes = {n.parameters.get("name"): n.parameters for n in app.avp.nodes}
-    assert nodes["input_1_to_cuda"]["drop_alpha"] is not blend
-    assert dict(FakeMixer.instances[-1].sources)["page"]["premultiplied_alpha"] is blend
+    assert nodes["input_1_to_cuda"]["drop_alpha"] is False
+    assert dict(FakeMixer.instances[-1].sources)["page"]["premultiplied_alpha"] is True
     layer = FakeMixer.instances[-1].scenes["overlay"]["sources"]["page"]
     assert layer.get("blend", False) is blend
 
@@ -1404,7 +1406,9 @@ def test_config_builds_one_chain_per_source_with_alias_fanout(tmp_path, monkeypa
         "source_count": 2, "browser_frame_queue": 6,
         "preview_codecs": [],
         "canvas": {"width": 1920, "height": 1080, "fps": 60, "working_format": "nv12"},
-        "source_counts": {"video": 1, "browser": 1, "mxl": 0, "ndi": 0, "v210": 0, "nv12": 0, "p010": 0}, "hdr_video": 0,
+        "source_counts": {"video": 1, "browser": 1, "mxl": 0, "ndi": 0, "v210": 0, "nv12": 0, "p010": 0, "alpha": 1}, "hdr_video": 0,
+        "alpha_sources": [{"id": "page", "kind": "browser", "alpha_label": "web", "layout": "native", "label": "page",
+                           "width": 1920, "height": 1080, "on_demand": False}],
         "inputs": [["cam", "video"], ["cam", "video"], ["page", "browser"]],
         "audio_sources": [],
         "direct": False, "fade_seconds": 0.8, "fade_curve": "linear", "fade_color": None, "move_unmatched": "fade", "transition": "cut",
@@ -2481,7 +2485,7 @@ def test_mixer_fade_rejects_an_unknown_curve():
 
 
 @pytest.mark.parametrize("dsk,message", [
-    ({"keys": [{"id": "k", "source": "cam"}]}, "browser source"),
+    ({"keys": [{"id": "k", "source": "cam"}]}, "source must have alpha"),
     ({"keys": [{"id": f"k{i}", "source": "page"} for i in range(5)]}, "at most 4 keys"),
     ({"keys": [{"id": "k", "source": "page"}, {"id": "k", "source": "page"}]}, "duplicate"),
     ({"keys": [{"id": "k", "source": "page", "on": 1}]}, "on must be a boolean"),
@@ -2505,7 +2509,7 @@ def test_a_source_with_alpha_is_a_dsk_key_and_one_without_is_not(graphics):
         return mixer_config.parse({**CONFIG, "sources": [*CONFIG["sources"], {"id": "gfx", **graphics, "alpha": alpha}],
                                    "dsk": {"keys": [{"id": "k", "source": "gfx"}]}})
     assert keyed(True).dsk_keys[0].source == "gfx"
-    with pytest.raises(mixer_config.ConfigError, match="one with alpha"):
+    with pytest.raises(mixer_config.ConfigError, match="source must have alpha"):
         keyed(False)
 
 

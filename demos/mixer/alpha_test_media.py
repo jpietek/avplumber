@@ -19,6 +19,7 @@ import argparse
 import math
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -132,11 +133,45 @@ FORMATS = {
     "vp8_alpha":     ("libvpx", ".webm", ["-c:v", "libvpx", "-pix_fmt", "yuva420p", "-b:v", "8M", "-auto-alt-ref", "0"]),
     "png_seq":       ("png", "_seq/%04d.png", ["-c:v", "png", "-pix_fmt", "rgba"]),
     "tga_seq":       ("targa", "_seq/%04d.tga", ["-c:v", "targa", "-pix_fmt", "bgra"]),
+    "png_still":     ("png", ".png", ["-frames:v", "1", "-c:v", "png", "-pix_fmt", "rgba"]),
     "png16_still":   ("png", ".png", ["-frames:v", "1", "-c:v", "png", "-pix_fmt", "rgba64be"]),
     "tiff_still":    ("tiff", ".tiff", ["-frames:v", "1", "-c:v", "tiff", "-pix_fmt", "rgba"]),
     "exr_still":     ("exr", ".exr", ["-frames:v", "1", "-c:v", "exr", "-pix_fmt", "gbrapf32le"]),
     "webp_still":    ("libwebp", ".webp", ["-frames:v", "1", "-c:v", "libwebp", "-lossless", "1"]),
 }
+
+
+# A key and fill pair: the fill is the straight colour and the key a grey picture of alpha, both
+# ordinary 4:2:0 video any decoder (NVDEC included) plays; the mixer joins them. The key is limited
+# range like an SDI key signal: luma 16 is transparent, 235 opaque.
+KEY_FILL_FILTERS = {"fill": "format=rgba,format=yuv420p", "key": "format=rgba,alphaextract,format=yuv420p"}
+
+
+def key_fill_codec(have):
+    """(encoder options, file suffix) of a key and fill pair's two files with the encoders in `have`."""
+    codec = "h264_nvenc" if "h264_nvenc" in have else "libx264" if "libx264" in have else "ffv1"
+    return ["-c:v", codec] + (["-cq", "16", "-preset", "p5"] if codec.endswith("nvenc") else []), ".mkv" if codec == "ffv1" else ".mp4"
+
+
+def render_key_fill(ffmpeg, src, path, part, have):
+    """The fill or the key (`part`) of master `src` as the video file `path`."""
+    _run([ffmpeg, "-y", "-v", "error", "-i", str(src), "-vf", KEY_FILL_FILTERS[part], *key_fill_codec(have)[0], str(path)])
+
+
+def render_one(ffmpeg, path, name, pattern, seconds):
+    """One file of format `name` showing `pattern`, written to `path`: for a caller that wants a
+    single clip (the demo's Setup makes its alpha clips with it) and not the whole matrix. An image
+    sequence's `path` is its directory; `name` key_fill:fill and key_fill:key are the two files of
+    a key and fill pair."""
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        src = master(ffmpeg, Path(work), pattern, max(1, round(seconds * FPS)))
+        if name.startswith("key_fill:"):
+            render_key_fill(ffmpeg, src, path, name.split(":")[1], encoders(ffmpeg))
+            return
+        if "%" in FORMATS[name][1]:
+            path.mkdir()
+            path = path / Path(FORMATS[name][1]).name
+        _run([ffmpeg, "-y", "-v", "error", "-i", str(src), *FORMATS[name][2], str(path)])
 
 
 def encoders(ffmpeg):
@@ -162,18 +197,10 @@ def main():
             dst = args.out / name / f"{pattern}{suffix}"
             dst.parent.mkdir(parents=True, exist_ok=True)
             _run([args.ffmpeg, "-y", "-v", "error", "-i", str(src), *opts, str(dst)])
-        # Key+fill pair: the fill is the straight colour and the key a grey picture of alpha, both
-        # ordinary 4:2:0 video any decoder (NVDEC included) plays; the mixer joins them. The key is
-        # limited range like an SDI key signal: luma 16 is transparent, 235 opaque.
         kf = args.out / "keyfill"
         kf.mkdir(exist_ok=True)
-        codec = "h264_nvenc" if "h264_nvenc" in have else "libx264" if "libx264" in have else "ffv1"
-        ext = ".mkv" if codec == "ffv1" else ".mp4"
-        q = ["-c:v", codec] + (["-cq", "16", "-preset", "p5"] if codec.endswith("nvenc") else [])
-        _run([args.ffmpeg, "-y", "-v", "error", "-i", str(src), "-filter_complex",
-              "[0:v]format=rgba,split[c][a];[c]format=yuv420p[fill];[a]alphaextract,format=yuv420p[key]",
-              "-map", "[fill]", *q, str(kf / f"{pattern}_fill{ext}"),
-              "-map", "[key]", *q, str(kf / f"{pattern}_key{ext}")])
+        for part in KEY_FILL_FILTERS:
+            render_key_fill(args.ffmpeg, src, kf / f"{pattern}_{part}{key_fill_codec(have)[1]}", part, have)
         print(f"{pattern}: done")
     if skipped:
         print("skipped (encoder missing in this ffmpeg):", ", ".join(skipped))

@@ -49,12 +49,35 @@ class SetupSettings(TypedDict):
     browser_motion: str
     decode_mix: str
     source_thumbnails: bool
+    alpha_format: str
 
 
 DEFAULT_SETTINGS = SetupSettings(orientation="portrait", fps=60, bit_depth=10, chroma="422",
-                                 source_count=16, scene_count=32, layout="balanced", weights=[8, 4, 2, 0, 2, 0, 0, 0, 0],
+                                 source_count=16, scene_count=32, layout="balanced", weights=[8, 4, 2, 0, 2, 0, 0, 0, 0, 0],
                                  encodes={}, dsk=[], clean_feed=False, extra_aux=0, browser_motion="static",
-                                 decode_mix="profile", source_thumbnails=False)
+                                 decode_mix="profile", source_thumbnails=False, alpha_format="prores4444")
+# The source types a show is mixed of, by their index in "weights". The table is fixed: a new type
+# is appended, and saved settings with fewer weights have none of the later types.
+SOURCE_TYPES = ("sdr420", "hlg420", "hlg422", "sdr422", "browser", "sdr420_raw", "hlg420_raw", "sdr_mxl", "sdr_ndi",
+                "alpha")
+ALPHA_WEIGHT = SOURCE_TYPES.index("alpha")
+# What an "Alpha clip" source is: prepare_demo.ALPHA_FORMATS, one format for all of a show's clips.
+ALPHA_FORMATS = tuple(prepare_demo.ALPHA_FORMATS)
+
+
+def alpha_ref(index: int) -> str:
+    """How a Setup row (a key, a keyed scene) names the show's alpha clip *index*: ``alpha:<n>``."""
+    return f"alpha:{index}"
+
+
+def resolve_alpha_ref(ref: str, source_ids) -> str:
+    """The source id ``alpha:<n>`` stands for among the show's *source_ids*: its n-th alpha clip."""
+    kind, _, number = ref.partition(":")
+    clips = [sid for sid in source_ids if sid.startswith(f"{SOURCE_TYPES[ALPHA_WEIGHT]}_")]
+    if kind != "alpha" or not number.isdecimal() or int(number) >= len(clips):
+        raise ValueError(f"{ref!r} is not one of the show's {len(clips)} alpha clips (alpha:0 to alpha:{len(clips) - 1})"
+                         if clips else f"{ref!r}: the show has no alpha clips")
+    return clips[int(number)]
 # What the SDR 4:2:0 group's clips are coded as: the profile's choice (the qualified show; HLG clips
 # are always HEVC), H.264 with the same low-delay references, or a mix of both codecs and reference
 # structures, cycled per source by prepare_demo (hevc and h264 low delay, then hevc and h264 with
@@ -77,7 +100,7 @@ def desktop_preset(total: int | Literal["low", "high"], profile=None):
     pages = total - decoded - raw - len(DSK_PAGES)
     return {**DEFAULT_SETTINGS, "orientation": "landscape", "fps": 25, "bit_depth": 8, "chroma": "420",
             "scene_count": min(256, (profile or {"max_scenes": 256}).get("max_scenes", 192)),
-            "source_count": total - len(DSK_PAGES), "weights": [decoded, 0, 0, 0, pages, raw, 0, 0, 0],
+            "source_count": total - len(DSK_PAGES), "weights": [decoded, 0, 0, 0, pages, raw, 0, 0, 0, 0],
             "dsk": list(DSK_PAGES), "clean_feed": True}
 
 
@@ -108,8 +131,8 @@ def current_settings(profile, settings):
     """Saved *settings* in the current shape, every program encode filled in. Saved before extra
     aux outputs, they had none; the browser frames in flight the page no longer sets go, and the show
     takes the frame rate's default (config.default_browser_frame_queue); one program bitrate_kbps
-    sets the SDR program and its clean copy, the HLG program in the defaults' ratio to it; seven or
-    eight weights, saved before MXL or NDI sources, have none of them."""
+    sets the SDR program and its clean copy, the HLG program in the defaults' ratio to it; seven to
+    nine weights, saved before MXL, NDI or alpha clip sources, have none of them."""
     if not isinstance(settings, dict):
         return settings
     weights = settings.get("weights")
@@ -126,9 +149,10 @@ def current_settings(profile, settings):
     encodes = {o: {"codec": "hevc_nvenc" if o == "hdr" else "h264_nvenc", **e} if isinstance(e, dict) else e
                for o, e in encodes.items()}
     return {"extra_aux": 0, "browser_motion": "static", "decode_mix": "profile", "source_thumbnails": False,
+            "alpha_format": DEFAULT_SETTINGS["alpha_format"],
             **{k: v for k, v in settings.items() if k not in ("browser_frame_queue", "browser_ring_size", "bitrate_kbps")},
-            "encodes": encodes, **({"weights": [*weights, *[0] * (9 - len(weights))]}
-                                   if isinstance(weights, list) and len(weights) in (7, 8) else {})}
+            "encodes": encodes, **({"weights": [*weights, *[0] * (len(SOURCE_TYPES) - len(weights))]}
+                                   if isinstance(weights, list) and 7 <= len(weights) < len(SOURCE_TYPES) else {})}
 
 
 def extra_aux_limit(profile, cfg, encodes):
@@ -161,6 +185,8 @@ def source_counts(profile, total, weights, fps=25, reserved_browsers=0):
             ((4,), (1,), browser_limit(profile, fps) - reserved_browsers, "Browser"),
             ((0, 1), (1, 1), profile["nvdec_decodes"][fps], "Combined NVDEC"),
             ((8,), (1,), profile.get("ndi_sources", {}).get(fps, 0), "NDI"),
+            # CPU-decoded: what the host's cores decode beside the show (instance_profiles.py).
+            ((ALPHA_WEIGHT,), (1,), profile.get("alpha_clips", {}).get(fps, 0), "Alpha clips"),
             ((5, 6, 7), (1, 2, 1), profile["raw_upload_units"][fps], "Raw 4:2:0 upload units")):
         group = [(i, cost) for i, cost in zip(indices, costs) if i < len(weights)]
         if sum(counts[i] * cost for i, cost in group) > limit:
@@ -231,8 +257,11 @@ def recipe_for(profile, settings):
     # a desktop preset its show's own counts (60 decoded of 96, before the show is sized to the GPU),
     # so only the mixer's input limit bounds one. The decode and session checks below bound what runs.
     most = MAX_INPUTS
-    if not isinstance(weights, list) or len(weights) != 9 or any(type(w) is not int or not 0 <= w <= most for w in weights):
-        raise ValueError(f"Provide nine integer source weights from 0 to {most}")
+    if (not isinstance(weights, list) or len(weights) != len(SOURCE_TYPES)
+            or any(type(w) is not int or not 0 <= w <= most for w in weights)):
+        raise ValueError(f"Provide {len(SOURCE_TYPES)} integer source weights from 0 to {most}")
+    if settings["alpha_format"] not in ALPHA_FORMATS:
+        raise ValueError(f"alpha_format must be one of {', '.join(ALPHA_FORMATS)}")
     if settings["bit_depth"] == 8 and (any(weights[1:3]) or weights[6]):
         raise ValueError("8-bit mode supports SDR sources only")
     if settings["chroma"] == "420" and any(weights[2:4]):
@@ -278,6 +307,10 @@ def recipe_for(profile, settings):
     recipe["inputs"].append({"id": "sdr_mxl", "kind": "generated", "color": "sdr", "chroma": "420", "mxl": True})
     # Packed UYVY loops, which the same writers process sends as NDI sources.
     recipe["inputs"].append({"id": "sdr_ndi", "kind": "generated", "color": "sdr", "chroma": "420", "ndi": True})
+    # Clips with their own alpha, decoded on the CPUs: sources a key or a blended layer can take.
+    recipe["inputs"].append({"id": SOURCE_TYPES[ALPHA_WEIGHT], "kind": "generated", "color": "sdr", "chroma": "444",
+                             "alpha": settings["alpha_format"]})
+    assert [source["id"] for source in recipe["inputs"]] == list(SOURCE_TYPES)
     for source, count in zip(recipe["inputs"], counts):
         source["weight"] = count
         if source["kind"] == "browser":
@@ -289,7 +322,8 @@ def recipe_for(profile, settings):
                         for n in (2, 4, 8, 16, 32, 64) if n <= settings["source_count"]})
         if mode == "balanced":
             layouts.update(pip=3, random=3)
-            if counts[4] and sum(counts[:4]) + sum(counts[5:]):
+            # An overlay is any source with alpha (a page or an alpha clip) over one without.
+            if counts[4] + counts[ALPHA_WEIGHT] and sum(counts[:4]) + sum(counts[5:ALPHA_WEIGHT]):
                 layouts["alpha_overlay"] = 2
                 for index in (0, 5, 1, 6, 2, 3, 7, 8):
                     if counts[index]:

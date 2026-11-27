@@ -151,16 +151,94 @@ find the sender at besides mDNS, e.g. `"127.0.0.1"` for one on the same host. ND
 4:2:2 (UYVY), no codec NVDEC has: after pacing `packed_to_cuda` copies each packed picture once into
 page-locked memory and the device unpacks it into NV12 with the declared colour tags (a `HAVE_NVCC=1`
 build, as the mixer's are); no CPU converts it. A sender with alpha delivers BGRA instead, which the
-device converts to NV12 the same way, without its alpha. `"alpha": true` keeps it: the source's frames
-are then BGRA with straight alpha on the GPU (NDI's alpha is not premultiplied), composited as packed
-RGB like a browser page, so a scene item with `blend` or a downstream key draws the graphics over what
-is beneath; frames such a sender delivers without alpha become opaque. A sender that changes between
-the two restarts the source. Pictures that queue up in front of pacing (a show's slow
+device converts to NV12 the same way, without its alpha. `"alpha": true` keeps it (see
+[Alpha inputs](#alpha-inputs)): the receiver is then asked for BGRA whatever the sender delivers
+(`color_format=bgra`), so a sender that changes between frames with and without alpha no longer
+restarts the source, and the device premultiplies the frames (NDI's alpha is straight); frames such a
+sender delivers without alpha become opaque. Pictures that queue up in front of pacing (a show's slow
 start) are dropped, not kept: the source would stay that far behind, and its receiver lose pictures
 (not yet for a source with `has_audio`, whose audio node would share the rule). `has_audio` takes its audio into
 the show like a video file's. The source never loops; when the sender is lost the chain restarts, and an
 `assume_video_format` with `ignore_eof` at the declared size before its fan-out, as for MXL, keeps that
 restart's EOF from ending a program that shows only NDI sources.
+
+## Alpha inputs
+
+A source with `"alpha": true` (or an `alpha` object, see `demos/mixer/docs/config.md`) keeps its own
+alpha: a scene item with `blend` draws it over what is beneath, and a downstream key can take it.
+`settings.alpha_sources` lists every such source, browser pages included, and
+`Source.has_alpha` is the one predicate for it; nothing infers alpha from a source's kind.
+
+```
+video     input -> [demux] -> dec_video (CPU, N threads) -> realtime -> host_to_cuda{storage: bgra}
+sequence  input{image2, framerate: fps} -> as video
+still     input (read once) -> dec_video -> realtime -> host_to_cuda -> assume_video_format{ignore_eof} -> repeat_last_frame
+ndi       input{libndi_newtek, color_format: bgra} -> ... -> realtime -> host_to_cuda{storage: bgra}
+fallback  input -> [demux] -> dec_video (CPU, N threads) -> realtime -> filter_video{format=rgba,hwupload_cuda}
+```
+
+NVDEC decodes no alpha, so libavcodec decodes the file, on `alpha.decode_threads` frame and slice
+threads (4 unless the show's alpha clips would want more than the host's CPUs). The decoder's
+frames are not converted on the CPU: `host_to_cuda` copies their planes once, as they are, into
+page-locked memory, the device takes the block in one transfer, and one kernel
+(`src/nodes/hwaccel/alpha_convert.cu`) converts and premultiplies it there. No `format=`, swscale or
+`hwupload` filter is in that chain. The upload sits behind pacing, so frames that wait are host
+memory and a seek still reaches the decoder. Measured on an RTX 5080 for 1080p ProRes 4444
+(`yuva444p12le`, 16.6 MB a frame): the copy 2 to 3 ms of one core, the transfer 0.7 ms, the
+conversion 0.03 ms of GPU time.
+
+The kernel reads any layout that libavutil's pixel format descriptor expresses as "component c of
+pixel x is `depth` bits at byte `offset + x * step` of a plane": the host fills the reader from
+`av_pix_fmt_desc_get()`, so a format is a row in a family table (`alpha_convert_table.h`) and not a
+code path. Families so far:
+
+| family | formats | from |
+| --- | --- | --- |
+| packed 8-bit RGB(A) | `rgba`, `bgra`, `argb`, `abgr`, and `rgb0`, `bgr0`, `0rgb`, `0bgr` (opaque) | QuickTime Animation (`qtrle`), PNG, TGA, NDI |
+| planar Y'CbCr with alpha | `yuva420p`, `yuva422p`, `yuva444p` at 8 to 16 bits, either byte order | ProRes 4444 and 4444 XQ (`yuva444p12le`), FFV1, libvpx |
+| packed 8-bit 4:2:2 | `uyvy422`, `yuyv422` (opaque) | an NDI sender without alpha |
+
+A file in a layout outside them still plays, through the fallback chain: swscale converts each
+frame to RGBA on the CPU and FFmpeg's `hwupload_cuda` sends it, which is what every alpha source went
+through before the native path (and the one place the mixer uses `hwupload`: only for CPU-decoded
+alpha sources the kernel cannot read). That is today: 16-bit RGBA (16-bit PNG), gray with alpha,
+planar GBRA (CineForm, UT Video), float (EXR, clamped to 0..1 as SDR) and paletted PNG. The chain is
+chosen when the show is built, from the file's pixel format as `ffprobe` tells it; a file no probe
+can read then (not there yet, no `ffprobe`) takes the fallback too. Such a source's frames are
+straight RGBA (`alpha.mode: "premultiplied"` declares them premultiplied), they are never stored as
+`yuva`, the build logs `alpha input <id>: pixel format <name> has no GPU conversion`, and
+`mixer.alpha_status` reports it with `layout: "fallback"`. `host_to_cuda` itself never converts
+on the CPU: given a layout it cannot read it stops with `alpha input <id>: pixel format <name> has no
+alpha reader (supported families: ...)`, when the node is created if the decoder knows the format
+by then.
+
+An image sequence is a `path` with a printf pattern (`lower_%04d.png`, `bug_%d.tga`): FFmpeg's
+`image2` demuxer reads the numbered pictures at the source's `fps` (the canvas rate by default),
+and the source loops and is paced like a clip. Every picture is decoded, so a long full-frame PNG
+sequence costs CPU like a clip does; a single picture is a still.
+
+What the frames become is `canvas.alpha_layer`:
+
+* `bgra` (the default): 8-bit premultiplied BGRA, SDR graphics, which the compositors' packed path
+  draws like a browser page. Alpha 0 stores zeros whatever colour the file keeps under it, so a
+  filter that reads a transparent neighbour adds no fringe.
+* `yuva`: the canvas's own storage and colour (NV12, NV16, P010 or P210; SDR, HLG or PQ) premultiplied
+  over video black, with an alpha plane and a chroma alpha plane (`yuva_frame.hpp`). 4:4:4 graphics
+  (ProRes 4444, PNG, TGA) are chroma-subsampled once, at source resolution, into the canvas's 4:2:x;
+  an upscaled YUVA graphic is therefore softer in chroma than the same graphic drawn through `bgra`.
+  The compositors of this build draw such a layer without its alpha.
+
+Every alpha frame leaves its producer tagged premultiplied. A file whose colour is already
+premultiplied (`alpha.mode: "premultiplied"`, or a frame tagged so) is not multiplied again;
+untagged frames and NDI are taken as straight. `mixer.alpha {"source": id, "mode": "straight" |
+"premultiplied" | "auto"}` switches that live, from the next frame, for a graphic whose edges look
+wrong; it is not saved, and a source on the fallback chain has only its declared mode. `mixer.alpha_status` lists the alpha sources with their decoder's pixel
+format, storage, mode and the last frame's copy, upload and conversion times.
+
+A still (`alpha.still`, by default any `.png`, `.tga`, `.tif`, `.webp`... file) is read, decoded
+and uploaded once; `repeat_last_frame` then sends the same GPU buffer at the canvas rate, so a
+consumer sees an unchanged frame. Every browser page keeps its alpha as well, whether or not a scene
+blends it when the show is built; drawn without `blend` it is opaque as before.
 
 ## MXL sources and outputs
 

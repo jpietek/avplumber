@@ -34,6 +34,20 @@ from pyplumber.mixer.config import (MAX_SOURCES, default_browser_frame_queue, ea
 
 DEMO_DIR = Path(__file__).resolve().parent
 BROWSER_MOTIONS = ("static", "dynamic", "half")
+# A generated input's "alpha": a clip with its own alpha, as alpha_test_media.py writes that format
+# (Setup's "Alpha clip" sources). Each is 1920x1080 at 25 fps, or one picture.
+# A sequence is a directory of numbered pictures; key_fill is two video files a GPU decodes, a fill
+# and a key whose luma is its alpha.
+ALPHA_FORMATS = {"prores4444": ".mov", "qtrle": ".mov", "png_still": ".png", "png_seq": "/%04d.png", "tga_seq": "/%04d.tga",
+                 "key_fill": ".mp4"}
+# What the clips show, source after source: graphics a key or an overlay would carry.
+ALPHA_PATTERNS = ("lower3rd", "shapes", "ramp")
+
+
+def render_alpha(path, fmt, pattern, seconds, ffmpeg):
+    # Imported here: only a show with alpha clips needs Pillow, which draws their patterns.
+    from demos.mixer import alpha_test_media
+    alpha_test_media.render_one(ffmpeg, path, fmt, pattern, seconds)
 
 # Janus RTP port of the clean SDR program; 5004/5006 carry the keyed program and
 # 5008 the multiview. The clean feed is SDR, with an independent codec.
@@ -68,7 +82,10 @@ def dsk_rects(width: int, height: int) -> dict:
 
 def ensure_asset(path: Path, writer) -> None:
     """Publish complete files only, retaining cached assets across retries."""
-    if path.is_file() and path.stat().st_size:
+    # A file, or a directory of numbered pictures (an image sequence).
+    def ready(asset):
+        return asset.is_file() and asset.stat().st_size or asset.is_dir() and any(asset.iterdir())
+    if ready(path):
         print(f"Using {path}", flush=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +93,7 @@ def ensure_asset(path: Path, writer) -> None:
     with tempfile.TemporaryDirectory(prefix=".prepare-", dir=path.parent) as temporary:
         staged = Path(temporary) / path.name
         writer(staged)
-        if not staged.is_file() or not staged.stat().st_size:
+        if not ready(staged):
             raise ValueError(f"preparation produced no media for {path}")
         staged.replace(path)
 
@@ -256,7 +273,25 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
             source = {"id": f"{name}_{index:03d}", "independent": True}
             if color is not None:
                 source["color"] = color
-            if kind == "generated":
+            if kind == "generated" and "alpha" in spec:
+                fmt, pattern = spec["alpha"], ALPHA_PATTERNS[index % len(ALPHA_PATTERNS)]
+                if fmt not in ALPHA_FORMATS:
+                    raise ValueError(f"{name}: alpha must be one of {', '.join(ALPHA_FORMATS)}")
+                stem, suffix = media_dir / "assets" / f"alpha_v1_{seconds}s" / f"{source['id']}_{pattern}_{fmt}", ALPHA_FORMATS[fmt]
+                source.update(kind="video", width=1920, height=1080, alpha=True)
+                if fmt == "key_fill":
+                    # Two files, a job each; the GPU decodes both and the mixer pairs their frames.
+                    parts = {part: stem.with_name(f"{stem.name}_{part}{suffix}") for part in ("fill", "key")}
+                    for part, path in parts.items():
+                        jobs[path] = lambda out, part=part, pattern=pattern: render_alpha(out, f"key_fill:{part}", pattern, seconds, ffmpeg)
+                    source.update(path=runtime_path(parts["fill"]), alpha={"layout": "key_fill", "key": runtime_path(parts["key"])})
+                else:
+                    # The mixer decodes it on the CPU and keeps its alpha (pyplumber/mixer/alpha.py). A
+                    # sequence's asset is its directory, which the source names with the pictures' pattern.
+                    path = stem if suffix.startswith("/") else stem.with_name(stem.name + suffix)
+                    jobs[path] = lambda out, fmt=fmt, pattern=pattern: render_alpha(out, fmt, pattern, seconds, ffmpeg)
+                    source.update(path=runtime_path(path) + (suffix if suffix.startswith("/") else ""))
+            elif kind == "generated":
                 chroma = spec.get("chroma")
                 if color not in ("sdr", "hlg") or chroma not in ("420", "422"):
                     raise ValueError(f"{name}: generated inputs need color sdr/hlg and chroma 420/422")

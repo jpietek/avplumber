@@ -246,6 +246,115 @@ class SourceTransform(NamedTuple):
 # combo of alpha layers). Other kinds have alpha only when declared (Source.alpha).
 ALPHA_KINDS = ("browser", "scene")
 
+ALPHA_MODES = ("auto", "straight", "premultiplied")
+ALPHA_LAYOUTS = ("native", "key_fill")
+ALPHA_KEY_RANGES = ("auto", "full", "limited")
+ALPHA_PAIRINGS = ("auto", "pts", "latest")
+ALPHA_LAYERS = ("bgra", "yuva")    # canvas.alpha_layer: what alpha inputs are stored as on the GPU
+MAX_ALPHA_DECODE_THREADS = 16
+ALPHA_DECODE_THREADS = 4           # decode_threads 0: this many, fewer on a host whose CPUs the alpha sources share
+# One picture, by its file name: decoded and sent to the GPU once, then held (alpha.still "auto").
+STILL_SUFFIXES = (".png", ".tga", ".tif", ".tiff", ".webp", ".bmp", ".jpg", ".jpeg", ".avif", ".exr", ".dpx")
+
+
+@dataclass(frozen=True)
+class AlphaSpec:
+    """A source's "alpha" object: how its alpha reaches the mixer. ``"alpha": true`` is every default."""
+    # How the frames' colour relates to their alpha. auto: as each frame's own tag says, straight
+    # without one (what decoders and NDI deliver).
+    mode: str = "auto"
+    # native: the decoder's or sender's own alpha. key_fill: this source is the fill and `key` the
+    # key, a second input of the same kind.
+    layout: str = "native"
+    key: Any = None
+    key_range: str = "auto"         # key_fill: how the key's luma maps to alpha
+    pairing: str = "auto"           # key_fill: fill and key frames matched by pts (files) or latest (live feeds)
+    decoder: str = "auto"           # an FFmpeg decoder by name, for a codec whose default one drops alpha
+    decode_threads: int = 0         # libavcodec threads of a CPU decoder; 0 = alpha_decode_threads()
+    still: bool = False             # one picture: decoded and uploaded once, then the same GPU frame is repeated
+    # The Y'CbCr matrix and range the source declares (FFmpeg's names), for the GPU conversion of a
+    # file that carries no tags of its own. The Source's own colour stays SDR graphics.
+    colorspace: str = ""
+    color_range: str = ""
+
+
+_ALPHA_KEYS = ("mode", "layout", "key", "key_range", "pairing", "decoder", "decode_threads", "still")
+# Y'CbCr matrices and ranges an alpha source may declare, as FFmpeg names them.
+_ALPHA_MATRICES = ("bt709", "smpte170m", "bt470bg", "smpte240m", "bt2020nc")
+_ALPHA_RANGES = {"tv": "tv", "limited": "tv", "mpeg": "tv", "pc": "pc", "full": "pc", "jpeg": "pc"}
+
+
+def is_sequence_path(path: str) -> bool:
+    """Whether *path* names numbered pictures by a printf pattern (FFmpeg's image2: ``logo_%04d.png``)."""
+    return bool(re.search(r"%0?\d*d", path))
+
+
+def _parse_alpha(s: Dict[str, Any], kind: str) -> Optional[AlphaSpec]:
+    """A source's ``alpha`` (true, or an object of AlphaSpec's fields) and the matrix and range it
+    declares; None without alpha. Raises ValueError, as the colour checks beside it do."""
+    alpha = s.get("alpha", False)
+    if alpha is False:
+        return None
+    if alpha is not True and not isinstance(alpha, dict) or kind not in ("video", "ndi", "mxl"):
+        raise ValueError("alpha must be true or an object, and only applies to kinds video, ndi and mxl "
+                         "(a browser page has alpha as it is)")
+    a = {} if alpha is True else alpha
+    unknown = sorted(set(a) - set(_ALPHA_KEYS))
+    if unknown:
+        raise ValueError(f"alpha: unknown keys {', '.join(unknown)}")
+    for key, allowed in (("mode", ALPHA_MODES), ("layout", ALPHA_LAYOUTS), ("key_range", ALPHA_KEY_RANGES),
+                         ("pairing", ALPHA_PAIRINGS)):
+        if a.get(key, allowed[0]) not in allowed:
+            raise ValueError(f"alpha.{key} must be one of {', '.join(allowed)}")
+    layout = a.get("layout", "native")
+    if ("key" in a) != (layout == "key_fill"):
+        raise ValueError("alpha.key (the key input, of the fill's kind) goes with alpha.layout key_fill, and only with it")
+    if kind == "mxl":
+        raise ValueError("an mxl flow carries no alpha, and a key and fill pair of mxl flows is not supported")
+    path = str(s.get("path", ""))
+    if layout == "key_fill":
+        # Two files a GPU decodes; a pair of live feeds (NDI, MXL) has no graph yet.
+        if kind != "video":
+            raise ValueError(f"alpha.layout key_fill takes two video files; a key and fill pair of {kind} feeds is not supported")
+        if not isinstance(a["key"], str) or not a["key"]:
+            raise ValueError("alpha.key must be the path of the key's file")
+        if is_sequence_path(path) or is_sequence_path(a["key"]) or s.get("decode_storage", "cuda") != "cuda":
+            raise ValueError("a key and fill pair is two video files decoded with decode_storage cuda (no image sequences)")
+        if any(a.get(key, default) != default for key, default in (("decoder", "auto"), ("decode_threads", 0), ("still", "auto"))):
+            raise ValueError("alpha.decoder, alpha.decode_threads and alpha.still do not apply to a key and fill pair: a GPU decodes both")
+    decoder, threads, still = a.get("decoder", "auto"), a.get("decode_threads", 0), a.get("still", "auto")
+    if not isinstance(decoder, str) or not re.fullmatch(r"[a-z0-9_-]+", decoder) or decoder != "auto" and kind != "video":
+        raise ValueError("alpha.decoder must be auto or an FFmpeg decoder name, on a video source")
+    if type(threads) is not int or not 0 <= threads <= MAX_ALPHA_DECODE_THREADS or threads and kind != "video":
+        raise ValueError(f"alpha.decode_threads must be 0 (automatic) to {MAX_ALPHA_DECODE_THREADS}, on a video source")
+    if still not in ("auto", True, False) or still is True and kind != "video":
+        raise ValueError("alpha.still must be auto, true or false, and true only on a video source")
+    sequence = kind == "video" and is_sequence_path(path)
+    if still is True and sequence:
+        raise ValueError(f"alpha.still does not go with an image sequence ({path}): name one picture")
+    if still == "auto":
+        still = kind == "video" and not sequence and path.lower().endswith(STILL_SUFFIXES)
+    # An alpha source is SDR graphics; what it may declare is how its Y'CbCr is to be read.
+    if s.get("color", "sdr") != "sdr" or s.get("color_trc", "bt709") != "bt709" or s.get("color_primaries", "bt709") != "bt709":
+        raise ValueError("alpha input supports SDR only")
+    matrix, color_range = s.get("colorspace", ""), s.get("color_range", "")
+    if matrix and matrix not in _ALPHA_MATRICES or color_range and color_range not in _ALPHA_RANGES:
+        raise ValueError(f"an alpha source's colorspace is one of {', '.join(_ALPHA_MATRICES)} and its color_range "
+                         f"one of {', '.join(_ALPHA_RANGES)}")
+    return AlphaSpec(mode=a.get("mode", "auto"), layout=layout, key=a.get("key"), key_range=a.get("key_range", "auto"),
+                     pairing=a.get("pairing", "auto"), decoder=decoder, decode_threads=threads, still=bool(still),
+                     colorspace=matrix, color_range=_ALPHA_RANGES.get(color_range, ""))
+
+
+def alpha_decode_threads(source: "Source", sources, cpus: int) -> int:
+    """libavcodec threads for a CPU-decoded alpha *source* of a show with *sources* on *cpus* CPUs:
+    as declared, else ALPHA_DECODE_THREADS, fewer when the show's CPU decoders would together want
+    more than the host has."""
+    if source.alpha_spec.decode_threads:
+        return source.alpha_spec.decode_threads
+    decoders = sum(s.cpu_decoded and not s.alpha_spec.still for s in sources) or 1
+    return max(1, min(ALPHA_DECODE_THREADS, cpus // decoders))
+
 
 @dataclass(frozen=True)
 class Source:
@@ -287,6 +396,7 @@ class Source:
     # NDI from a sender with alpha (graphics): its BGRA frames go to the GPU as they are and are
     # composited the same way, also as a downstream key.
     alpha: bool = False
+    alpha_spec: Optional[AlphaSpec] = None   # set exactly when alpha
     # Layer zoom (avplumber layer_zoom.hpp): where the source's picture is 1:1 on its frames, the
     # metadata key of its per-frame framings and which framing layers (by input) map it.
     picture: Optional[Dict[str, Any]] = None
@@ -310,6 +420,29 @@ class Source:
         """Whether the source can be drawn with its alpha: a key, a blended item, a combo member.
         The one predicate for that; nothing else infers alpha from the kind."""
         return self.kind in ALPHA_KINDS or self.alpha
+
+    @property
+    def alpha_label(self) -> str:
+        """What kind of alpha input this is, for badges and pickers; "" without alpha."""
+        if not self.has_alpha:
+            return ""
+        if self.kind in ("browser", "scene", "ndi"):
+            return {"browser": "web"}.get(self.kind, self.kind)
+        spec = self.alpha_spec or AlphaSpec()
+        return "k+f" if spec.layout == "key_fill" else "still" if spec.still else "seq" if is_sequence_path(self.location) else "clip"
+
+    @property
+    def alpha_layout(self) -> str:
+        """settings.alpha_sources "layout": flattened, key_fill, still, seq or native; "" without alpha."""
+        if not self.has_alpha:
+            return ""
+        label = self.alpha_label
+        return {"scene": "flattened", "k+f": "key_fill", "still": "still", "seq": "seq"}.get(label, "native")
+
+    @property
+    def cpu_decoded(self) -> bool:
+        """A video file whose alpha no GPU decoder keeps: libavcodec decodes it on the CPU."""
+        return self.kind == "video" and self.alpha and self.alpha_spec.layout == "native"
 
 
 @dataclass(frozen=True)
@@ -440,6 +573,7 @@ class MixerConfig:
     working_format: str = "nv12"   # canvas.working_format: compositor/transition sw_format
     raw_upload: str = "hwupload"   # canvas.raw_upload: one of RAW_UPLOADS
     mxl_reader: str = "native"     # canvas.mxl_reader: one of MXL_READERS
+    alpha_layer: str = "bgra"      # canvas.alpha_layer: one of ALPHA_LAYERS
     input_routing: str = "input"   # canvas.input_routing: one of INPUT_ROUTINGS
     latency_ms: Optional[float] = None   # canvas.latency_ms: playout buffer, default default_latency_ms(fps)
     input_poll_ms: Optional[int] = None  # canvas.input_poll_ms: how often a program compositor looks for frames
@@ -522,7 +656,14 @@ class MixerConfig:
                 "preview_codecs": preview_codecs, **({"program_outputs": programs} if programs else {}),
                 "canvas": {"width": self.canvas_w, "height": self.canvas_h, "fps": rate_number(self.fps),
                            "working_format": self.working_format},
-                "source_counts": {kind: sum(s.kind == kind for s in self.sources) for kind in _SOURCE_KEYS},
+                # "alpha" counts across the kinds: every source that can be keyed or blended.
+                "source_counts": {**{kind: sum(s.kind == kind for s in self.sources) for kind in _SOURCE_KEYS},
+                                  "alpha": sum(s.has_alpha for s in self.sources)},
+                # Every source with alpha, in config order: what key and layer pickers offer and
+                # badges mark. A source's pixel format is known only once it runs (mixer.alpha_status).
+                "alpha_sources": [{"id": s.id, "kind": s.kind, "alpha_label": s.alpha_label, "layout": s.alpha_layout,
+                                   "label": s.id, "width": s.width, "height": s.height, "on_demand": False}
+                                  for s in self.sources if s.has_alpha],
                 # [source id, kind] per compositor input, in the order of the inputs: each source once
                 # per alias (application.py builds them so); telemetry deduplicates physical source IDs.
                 "inputs": [[s.id, s.kind] for s in self.sources for _ in range(aliases[s.id])],
@@ -700,18 +841,19 @@ def _parse_source(s: Dict[str, Any], where: str, fps: int) -> Source:
     extra_ips = s.get("extra_ips", "")
     if not isinstance(extra_ips, str) or extra_ips and kind != "ndi":
         raise ConfigError(f"{where}: extra_ips must be a string of comma-separated addresses on an ndi source")
-    alpha = s.get("alpha", False)
-    if not isinstance(alpha, bool) or alpha and kind not in ("video", "ndi"):
-        raise ConfigError(f"{where}: alpha must be a boolean, and only applies to kinds video and ndi")
-    if alpha and (source_filter or "transform" in s or storage != "cuda" or decoded_format or deinterlace):
-        raise ConfigError(f"{where}: an alpha source is packed RGB from the CPU: no filter, transform, "
-                          "cuarray storage, decoded_format or deinterlace")
     try:
-        color = declared_color(s)
-        if alpha and color not in (None, Color()):
-            raise ValueError("alpha input supports SDR only")
-        if alpha:
-            color = Color()     # RGB frames carry no colour tags for the packed-RGB stage to read
+        alpha_spec = _parse_alpha(s, kind)
+    except ValueError as e:
+        raise ConfigError(f"{where}: {e}") from e
+    alpha = alpha_spec is not None
+    if alpha and (source_filter or "transform" in s or storage != "cuda" or decoded_format or deinterlace):
+        raise ConfigError(f"{where}: an alpha source goes to the GPU as its decoder made it and is converted "
+                          "there: no filter, transform, cuarray storage, decoded_format or deinterlace "
+                          "(any of them would drop its alpha)")
+    try:
+        # An alpha source's frames are SDR graphics once converted; its declared matrix and range
+        # are the conversion's (alpha_spec), not tags of the frames the compositor reads.
+        color = Color() if alpha else declared_color(s)
         if kind != "video" and color is None:
             raise ValueError("raw input has no color metadata; declare an explicit color setting")
         if kind == "browser" and color != Color():
@@ -727,13 +869,15 @@ def _parse_source(s: Dict[str, Any], where: str, fps: int) -> Source:
         raise ConfigError(f"{where}: {e}") from e
     picture = _parse_picture(s["picture"], s, where) if "picture" in s else None
     location = _mxl_flow(s, where) if kind == "mxl" else str(s["name"]) if kind == "ndi" else str(s.get("url", s.get("path")))
+    # Numbered pictures carry no rate: an image sequence plays at its declared fps, the canvas's by default.
+    timed = kind == "browser" or alpha and kind == "video" and is_sequence_path(location)
     return Source(sid, kind, location, width=int(s.get("width", 0)), picture=picture,
-                  height=int(s.get("height", 0)), fps=parse_rate(s.get("fps", fps), f"{where}.fps") if kind == "browser" else 0,
+                  height=int(s.get("height", 0)), fps=parse_rate(s.get("fps", fps), f"{where}.fps") if timed else 0,
                   # A live flow or NDI source never ends: it restarts its group when it stalls instead (inputs.py).
                   loop=bool(s.get("loop", True)) and kind not in ("mxl", "ndi"),
                   capture_cadence=cadence, hold_last_frame=hold_last_frame, filter_graph=source_filter,
                   filter_output_format=filter_format, decode_storage=storage, extra_hw_frames=extra,
-                  has_audio=has_audio, deinterlace=deinterlace, alpha=alpha, extra_ips=extra_ips,
+                  has_audio=has_audio, deinterlace=deinterlace, alpha=alpha, alpha_spec=alpha_spec, extra_ips=extra_ips,
                   decoded_format=decoded_format,
                   transform=_parse_source_transform(s["transform"], kind, where) if "transform" in s else None,
                   **(color.tags if color else {}))
@@ -870,6 +1014,9 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
     mxl_reader = canvas.get("mxl_reader", "native")
     if mxl_reader not in MXL_READERS:
         raise ConfigError(f"canvas.mxl_reader must be one of {', '.join(MXL_READERS)}")
+    alpha_layer = canvas.get("alpha_layer", "bgra")
+    if alpha_layer not in ALPHA_LAYERS:
+        raise ConfigError(f"canvas.alpha_layer must be one of {', '.join(ALPHA_LAYERS)}")
     input_routing = canvas.get("input_routing", "input")
     if input_routing not in INPUT_ROUTINGS:
         raise ConfigError(f"canvas.input_routing must be one of {', '.join(INPUT_ROUTINGS)}")
@@ -983,7 +1130,7 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
                        browser_frame_queue=doc.get("browser_frame_queue", earlier_browser_ring_size(doc.get("browser_ring_size"))),
                        max_compositor_layers=doc.get("max_compositor_layers", DEFAULT_MAX_COMPOSITOR_LAYERS),
                        initial_scene=initial, working_format=working_format, raw_upload=raw_upload, mxl_reader=mxl_reader,
-                       input_routing=input_routing,
+                       alpha_layer=alpha_layer, input_routing=input_routing,
                        latency_ms=latency_ms, input_poll_ms=input_poll_ms, aux_input_poll_ms=aux_input_poll_ms,
                        source_fan_out=source_fan_out, decoded_frames_ahead=decoded_frames_ahead,
                        raw_pool_frames=raw_pool_frames, decoder_pool_budget_mib=decoder_pool_budget_mib,
@@ -1218,13 +1365,29 @@ def decode_load(sources, probe=None) -> Dict[str, Any]:
     """What the GPU decoders do for a show: each "video" source decodes every frame of its file at the
     file's own rate (raw and browser sources decode nothing). {"count", "fps", "mpix_s", "by_codec":
     [{"codec", "sources", "fps"}, most sources first]}, from one probe of each source's stream (*probe*,
-    probe_video_stream by default); one that fails raises, so no total ever leaves a source out."""
+    probe_video_stream by default); one that fails raises, so no total ever leaves a source out.
+    Alpha files, which libavcodec decodes on the CPU, are not in it: they are "cpu_decode", the same
+    four keys, when the show has any."""
     probe = probe or probe_video_stream
+    # A still is decoded once, when the show starts: no load.
+    files = [s for s in sources if s.kind == "video" and not (s.alpha and s.alpha_spec.still)]
+    paths = [s.location for s in files]
+    # A key and fill pair is two files, each with a GPU decoder of its own.
+    keyed = [s for s in files if s.alpha and s.alpha_spec.layout == "key_fill"]
+    files, paths = files + keyed, paths + [s.alpha_spec.key for s in keyed]
     with ThreadPoolExecutor(PROBE_WORKERS) as pool:
-        streams = list(pool.map(probe, [s.location for s in sources if s.kind == "video"]))
-    return {"count": len(streams), "fps": round(sum(s["fps"] for s in streams), 2),
-            "mpix_s": round(sum(s["width"] * s["height"] * s["fps"] for s in streams) / 1e6, 2),
-            "by_codec": _by_codec(((s["codec"], s["fps"]) for s in streams), "sources")}
+        probed = list(pool.map(probe, paths))
+    # An image sequence plays at its source's rate, not at the one a probe assumes for pictures.
+    probed = [{**stream, "fps": float(s.fps)} if s.fps else stream for s, stream in zip(files, probed)]
+
+    def load(cpu: bool) -> Dict[str, Any]:
+        streams = [stream for s, stream in zip(files, probed) if s.cpu_decoded == cpu]
+        return {"count": len(streams), "fps": round(sum(s["fps"] for s in streams), 2),
+                "mpix_s": round(sum(s["width"] * s["height"] * s["fps"] for s in streams) / 1e6, 2),
+                "by_codec": _by_codec(((s["codec"], s["fps"]) for s in streams), "sources")}
+    # Alpha files are decoded by libavcodec on the CPU (no NVDEC session, no decode surface): a
+    # load of its own, present when the show has any.
+    return {**load(False), **({"cpu_decode": load(True)} if any(s.cpu_decoded for s in files) else {})}
 
 
 def encode_by_codec(renditions, working_format: str) -> List[Dict[str, Any]]:

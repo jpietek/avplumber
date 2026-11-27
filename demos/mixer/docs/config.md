@@ -87,6 +87,8 @@ One source ID opens one decoder or browser window; scenes and aliases reuse it. 
 | `deinterlace` | video | default `false`: a field-coded or MBAFF (interlaced) stream. It is decoded on linear CUDA (`decode_storage` must be `cuda`: the CUDA deinterlacers read no CUarray) and `bwdif_cuda=mode=send_frame:parity=auto:deint=interlaced` runs as its source filter, so `decoded_format` is required and `filter` excluded. Frames the decoder does not flag interlaced pass unchanged. HEVC field-coded streams (half-height field pictures) are not handled |
 | `transform` | video/v210/nv12/p010 | optional geometry applied once before the source filter, color and fan-out: `{"width", "height", "fit", "crop", "sw_format"}`. The frame, or its `crop` `[x, y, w, h]`, is scaled onto a canvas of that even size by `cuda_transform`; `fit` is `contain` (default, black bars) or `stretch`. `sw_format` (`nv12`, `nv16`, `p010le`, `p210le`) is the source's own storage: raw kinds supply it, a `video` source must state it. A frame that already has the size and storage is passed on undrawn; one of lower depth is promoted, one of higher depth is an error |
 | `filter` | video/v210/nv12/p010 | optional CUDA source graph, before automatic normalization; preserve dimensions and correct output metadata |
+| `alpha` | video, ndi | `true`, or an object: the source's own alpha is kept, so a scene item with `blend` or a downstream key draws it over what is beneath. See [Alpha inputs](../../../doc/mixer.md#alpha-inputs) for the formats. A `video` source is decoded on the CPU in its codec's own layout (NVDEC drops alpha), copied once to the GPU and converted and premultiplied there; an `ndi` source's receiver is asked for BGRA. SDR only; no `filter`, `transform`, `decode_storage`, `decoded_format` or `deinterlace` (each would drop the alpha). A browser page has alpha as it is and takes no `alpha`. Object fields, all optional: `mode` (`auto`, `straight`, `premultiplied`: how the colour relates to the alpha; `auto` follows the file's tag and takes untagged frames, and NDI, as straight); `decode_threads` (`0` to `16` libavcodec threads, `0` = 4, fewer when the show's alpha clips would want more than the host's CPUs); `still` (`auto`, `true`, `false`: one picture, decoded and uploaded once and held; `auto` goes by the file name: `.png`, `.tga`, `.tif`, `.webp`...); `decoder` (`auto` or an FFmpeg decoder name). A `path` with a printf pattern (`lower_%04d.png`) is an image sequence, played and looped at the source's `fps` (the canvas rate by default). `layout`, `key`, `key_range` and `pairing` belong to key and fill pairs, which are not available yet and are refused by name |
+| `colorspace`, `color_range` | alpha video | optional: the Y'CbCr matrix (`bt709`, `smpte170m`, `bt470bg`, `smpte240m`, `bt2020nc`) and range (`tv`, `pc`) an alpha file is read with, for one that carries no tags of its own or wrong ones. Untagged files are read as BT.709 from 720 rows up and BT.601 below, limited range |
 | `filter_output_format` | custom filters | required CUDA YUV output storage, e.g. `p010le` or `p210le` |
 
 ## wipes
@@ -221,6 +223,14 @@ Each bus has an `id`, layouts, scene assignments and Janus renditions (`port`, o
   frame rate, and it does not take `v210` or browser sources.
 - **The mixer sends 4:2:0 to NVENC.** The `nv16` and `p210le` canvases preserve 4:2:2 through compositing. Each H.264 or HEVC rendition converts to 4:2:0 on the GPU.
 - **HLG and PQ need a 10-bit canvas.** Browser pages are SDR only.
+- **Alpha sources are SDR graphics, decoded on the CPU.** Their layouts are packed 8-bit RGB(A) (`rgba`, `bgra`,
+  `argb`, `abgr`) and planar Y'CbCr with alpha (`yuva420p`, `yuva422p`, `yuva444p` at 8 to 16 bits); 16-bit RGBA,
+  gray with alpha, planar GBRA and float (16-bit PNG, CineForm, UT Video, EXR) and paletted PNG play through
+  a fallback that converts each frame to RGBA on the CPU first (more CPU per source; `mixer.alpha_status`
+  shows `layout: "fallback"`). Key and fill pairs are not available yet, and WebM VP8/VP9 alpha needs an
+  FFmpeg with libvpx (`alpha.decoder: "libvpx-vp9"`). Converted sources are stored as 8-bit premultiplied BGRA
+  (`canvas.alpha_layer`, default `bgra`), so a 10- or 12-bit ProRes 4444 loses its extra bits; `yuva` stores them
+  in the canvas's own format with alpha planes, which this build's compositors draw without their alpha.
 
 More than 256 pads and runtime source addition are not supported.
 
