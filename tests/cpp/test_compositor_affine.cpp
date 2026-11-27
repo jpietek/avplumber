@@ -281,7 +281,7 @@ static void source_boundary_keeps_the_mapping(const av::VideoFrame &frame) {
 // Today's chain (cuda_rect_draw.cpp launch()), verbatim: tables without an affine layer keep it.
 static CompositeEntry before(const TableKinds &k, int planes) {
     return planes == 1 ? CompositeEntry::Packed4
-        : k.filter ? (k.rgb || k.wide ? CompositeEntry::Filter
+        : k.filter ? (k.rgb ? CompositeEntry::Filter : k.wide ? CompositeEntry::YuvWideFilter
                       : k.array ? CompositeEntry::YuvArrayFilter : CompositeEntry::YuvFilter)
         : k.fade ? (k.array ? CompositeEntry::OpacityArray : CompositeEntry::Opacity)
         : k.rgb ? (k.array ? CompositeEntry::Array : CompositeEntry::Full)

@@ -114,6 +114,7 @@ private:
     // The first two hold what the scaler's defaults use (demotion, the cubic at A = 0, 4 samples).
     CUfunction composite_yuv_filter_kernel_ = nullptr;        // no packed-RGB layers, linear sources
     CUfunction composite_yuv_array_filter_kernel_ = nullptr;  // no packed-RGB layers, some arrays
+    CUfunction composite_yuv_wide_filter_kernel_ = nullptr;   // no packed-RGB layers, any storage and filter
     CUfunction composite_filter_kernel_ = nullptr;            // any layer kind, fade, storage and filter
     // Tables with a transformed layer (sub-pixel crop, rotation): YUV from linear buffers, and everything.
     CUfunction composite_yuv_affine_kernel_ = nullptr;

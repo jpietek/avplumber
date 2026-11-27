@@ -1,5 +1,6 @@
-// NVIDIA integration test of the rect kernel's layer filters (bicubic, multisample 4 and 8) and
-// of sources deeper than the canvas (P010 and P210 on NV12).
+// NVIDIA integration test of the rect kernel's layer filters (bicubic, multisample 4 and 8, area) and
+// of sources deeper than the canvas (P010 and P210 on NV12); packed RGB(A) layers under those
+// filters too, from linear buffers, exact textures and the texture the texture unit filters.
 // Every sample a filtered or demoted layer draws is compared with a CPU reference of the same
 // formulas, for 2x enlarging, 3:1 and 1.5:1 shrinking, crops, rects partly off the canvas,
 // NV12/P010/P210 and the depth promotions and demotions; linear buffers and CUarray planes must
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -105,10 +107,11 @@ static const Filter filters[] = {
 };
 
 // The entry CudaRectDraw::draw launches for a table of YUV layers holding this filter: the lean
-// pair has the filters the scaler's defaults use, the full entry also the 4x4 cubic and 8 samples.
+// pair has the filters the scaler's defaults use, the wide entry also the 4x4 cubic, 8 samples and
+// the area. (The full entry, which draws all of it too, is the one for tables with packed layers.)
 static Kernel filterKernel(const Filter &filter, bool arrays) {
     if (filter.code == AVP_RECT_FILTER_BICUBIC || filter.code == AVP_RECT_FILTER_MULTISAMPLE8 || filter.code == AVP_RECT_FILTER_AREA)
-        return composite_planes_filter;
+        return composite_planes_yuv_wide_filter;
     return arrays ? composite_planes_yuv_array_filter : composite_planes_yuv_filter;
 }
 
@@ -174,6 +177,7 @@ static void verifyEntries(const Frame &left_source, const Frame &right_source, c
                  arrays ? composite_planes_yuv_array : composite_planes_yuv, yuv, "yuv filter entry");
             auto keyed = yuv;
             keyed.push_back(key(1.f));
+            same(composite_planes_yuv_wide_filter, arrays ? composite_planes_yuv_array : composite_planes_yuv, yuv, "wide yuv filter entry");
             same(composite_planes_filter, arrays ? composite_planes_yuv_array : composite_planes_yuv, yuv, "full filter entry, yuv only");
             same(composite_planes_filter, arrays ? composite_planes_array : composite_planes, keyed, "full filter entry with a key");
         }
@@ -226,6 +230,8 @@ static void verifyDemoteCopy(const Frame &source, const Format &canvas_format) {
     const struct { Kernel kernel; bool arrays; const char *name; } runs[] = {
         {composite_planes_yuv_filter, false, "linear"},
         {composite_planes_yuv_array_filter, true, "array"},
+        {composite_planes_yuv_wide_filter, false, "linear, wide entry"},
+        {composite_planes_yuv_wide_filter, true, "array, wide entry"},
         {composite_planes_filter, false, "linear, full entry"},
         {composite_planes_filter, true, "array, full entry"},
     };
@@ -258,6 +264,377 @@ static void verifyDemoteCopy(const Frame &source, const Format &canvas_format) {
                 "linear and array sources, lean and full filter entries\n", source.format.name, canvas_format.name,
                 max_code, ratio / 2, source.format.depth - canvas_format.depth,
                 halves_rows ? " (chroma: of the mean of its two source rows)" : "", seen.size());
+}
+
+// ---------------------------------------------------------------------------
+// Packed RGB(A) layers on a YUV canvas under a filter. The kernel filters alpha-premultiplied colour
+// (straight sources weighted by their alpha) and divides the alpha back out before the conversion;
+// the reference does the same in double through the samplers above, then converts as the kernel
+// does (graphic_color.h) and blends over the clear value.
+// ---------------------------------------------------------------------------
+
+// A packed 8-bit image (step 3 or 4 bytes, channel offsets as BGRA or RGB24) held as host bytes, a
+// linear device buffer (padded pitch) and, for 4-byte pixels, a uchar4 CUDA array behind the
+// production texture descriptors (exact texels, and the one the texture unit filters), as a
+// DMA-BUF import presents it.
+struct Packed {
+    const char *name;
+    int width, height, step, pitch, r_off, g_off, b_off, a_off;
+    bool premultiplied;
+    std::vector<unsigned char> host;
+    CUdeviceptr linear = 0;
+    CUarray array = nullptr;
+    CUtexObject texture = 0, filtered = 0;
+
+    Packed(const char *n, int w, int h, int step_, bool premul, const std::function<void(int, int, unsigned char *)> &fill)
+        : name(n), width(w), height(h), step(step_), pitch((w * step_ + 63) / 64 * 64 + 64),
+          r_off(step_ == 4 ? 2 : 0), g_off(1), b_off(step_ == 4 ? 0 : 2), a_off(step_ == 4 ? 3 : -1),
+          premultiplied(premul), host(size_t(pitch) * h, 0xee) {
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) fill(x, y, &host[size_t(y) * pitch + x * step]);
+        check(cuMemAlloc(&linear, host.size()), "allocate packed");
+        check(cuMemcpyHtoD(linear, host.data(), host.size()), "upload packed");
+        if (step != 4) return;
+        CUDA_ARRAY_DESCRIPTOR desc{};
+        desc.Width = w; desc.Height = h; desc.Format = CU_AD_FORMAT_UNSIGNED_INT8; desc.NumChannels = 4;
+        check(cuArrayCreate(&array, &desc), "create packed array");
+        CUDA_MEMCPY2D copy{};
+        copy.srcMemoryType = CU_MEMORYTYPE_HOST; copy.srcHost = host.data(); copy.srcPitch = pitch;
+        copy.dstMemoryType = CU_MEMORYTYPE_ARRAY; copy.dstArray = array;
+        copy.WidthInBytes = size_t(w) * 4; copy.Height = h;
+        check(cuMemcpy2D(&copy), "upload packed array");
+        CUDA_RESOURCE_DESC resource;
+        CUDA_TEXTURE_DESC sampler;
+        avp::mixer::rectTextureDesc(array, resource, sampler);
+        check(cuTexObjectCreate(&texture, &resource, &sampler, nullptr), "create packed texture");
+        avp::mixer::rectFilteredTextureDesc(array, resource, sampler);
+        check(cuTexObjectCreate(&filtered, &resource, &sampler, nullptr), "create filtered packed texture");
+    }
+    ~Packed() {
+        if (filtered) cuTexObjectDestroy(filtered);
+        if (texture) cuTexObjectDestroy(texture);
+        if (array) cuArrayDestroy(array);
+        if (linear) cuMemFree(linear);
+    }
+    Packed(const Packed &) = delete;
+    Packed &operator=(const Packed &) = delete;
+    int at(int x, int y, int off) const { return host[size_t(y) * pitch + x * step + off]; }
+};
+
+// A packed layer's table entry, as CudaRectDraw::fillTableEntry builds it on a semiplanar canvas.
+// `hardware` adds the filtering texture whatever the kind and filter, which is more than the host
+// does (it only gives one to opaque layers under multisample or area): the kernel must ignore it elsewhere.
+static AvpRectLayer packedEntry(const Packed &src, bool blend, bool textured, const Geometry &g, const Format &canvas,
+                                int filter, float param, bool hardware = false) {
+    AvpRectLayer out{};
+    out.kind = textured ? (blend ? AVP_RECT_KIND_RGBA_TEX : AVP_RECT_KIND_RGB_TEX) : (blend ? AVP_RECT_KIND_RGBA : AVP_RECT_KIND_RGB);
+    out.src[0] = textured ? src.texture : src.linear;
+    if (hardware) out.src[1] = src.filtered;
+    out.src_pitch[0] = textured ? 0 : src.pitch;
+    out.step = src.step; out.r_off = src.r_off; out.g_off = src.g_off; out.b_off = src.b_off; out.a_off = src.a_off;
+    out.premultiplied = src.premultiplied;
+    out.mul = 1.f;
+    out.filter = filter;
+    out.filter_param = param;
+    out.sx[0] = g.cx; out.sy[0] = g.cy; out.sw[0] = g.cw; out.sh[0] = g.ch;
+    out.dx[0] = g.dx; out.dy[0] = g.dy; out.dw[0] = g.dw; out.dh[0] = g.dh;
+    const int bh = 1 << canvas.sub_y;
+    out.dx[1] = g.dx >> 1; out.dy[1] = g.dy >> canvas.sub_y;
+    out.dw[1] = (g.dx + g.dw + 1) / 2 - out.dx[1]; out.dh[1] = (g.dy + g.dh + bh - 1) / bh - out.dy[1];
+    if (g.dx + g.dw <= 0) out.dw[1] = 0;
+    if (g.dy + g.dh <= 0) out.dh[1] = 0;
+    return out;
+}
+
+// The kernel's PackedPlane in double: channel c of texel (x, y) of the source rect (clamped), colour
+// premultiplied by alpha (0..1) and alpha as channel 3; without `alpha`, colour and 1.
+struct PackedView {
+    const Packed &src;
+    bool alpha;
+    int sx, sy, sw, sh;
+    double tap(int x, int y, int c) const {
+        x = sx + std::max(0, std::min(x, sw - 1));
+        y = sy + std::max(0, std::min(y, sh - 1));
+        const double a = alpha ? src.at(x, y, src.a_off) / 255. : 1.;
+        if (c == 3) return a;
+        const double v = src.at(x, y, c == 0 ? src.r_off : c == 1 ? src.g_off : src.b_off);
+        return !alpha || src.premultiplied ? v : v * a;
+    }
+};
+
+// Straight colour and alpha of the layer at source position (fx, fy) under its filter, as
+// sample_packed_filtered; `naive` instead averages straight colour unweighted (what the filter must
+// not do), for the transparent-edge fixture.
+static double packedSample(const AvpRectLayer &L, const Packed &src, bool blend, float fx, float fy, float xs, float ys,
+                           double *rgb, bool naive = false, int area_taps = 16) {
+    const PackedView view{src, blend && !naive, L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
+    double v[4];
+    for (int c = 0; c < 4; ++c) {
+        switch (L.filter) {
+        case AVP_RECT_FILTER_BICUBIC: v[c] = bicubic(view, fx, fy, L.filter_param, c); break;
+        case AVP_RECT_FILTER_BICUBIC_A0: v[c] = bicubic(view, fx, fy, 0., c); break;
+        case AVP_RECT_FILTER_MULTISAMPLE4: v[c] = multisample(view, fx, fy, xs, ys, 4, c); break;
+        case AVP_RECT_FILTER_MULTISAMPLE8: v[c] = multisample(view, fx, fy, xs, ys, 8, c); break;
+        default: v[c] = area(view, fx, fy, xs, ys, c, area_taps);
+        }
+    }
+    if (naive && blend) {   // alpha of its own, colour unweighted
+        const PackedView alpha_view{src, true, L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
+        v[3] = L.filter == AVP_RECT_FILTER_AREA ? area(alpha_view, fx, fy, xs, ys, 3) : multisample(alpha_view, fx, fy, xs, ys, 4, 3);
+        for (int c = 0; c < 3; ++c) v[c] *= v[3];
+    }
+    const double a = blend ? std::min(std::max(v[3], 0.), 1.) : 1.;
+    if (a <= 0) return 0;
+    for (int c = 0; c < 3; ++c) rgb[c] = std::min(std::max(v[c] / a, 0.), 255.);
+    return a;
+}
+
+// The unrounded value the layer gives lane `c` of canvas lane group (X, Y) of `plane` over the clear
+// value; false where it draws nothing.
+static bool packedReference(const AvpRectLayer &L, const Packed &src, bool blend, const Canvas &canvas, int plane, int X,
+                            int Y, int c, double &value, bool naive = false) {
+    const int dx = L.dx[0], dy = L.dy[0], dw = L.dw[0], dh = L.dh[0];
+    const float xs = float(L.sw[0]) / dw, ys = float(L.sh[0]) / dh;
+    const double scale = 1 << (canvas.format.depth - 8), maxv = 256 * scale - 1, clear = canvas.clearCode(plane);
+    const int transfer = canvas.transfer;
+    // Straight colour converted to the canvas transfer, and alpha, of the span_x x span_y layer
+    // positions whose joint centre is (cx, cy): one position, or a chroma block's.
+    auto sample = [&](float cx, float cy, int span_x, int span_y, float *rgb) {
+        double straight[3];
+        const double a = packedSample(L, src, blend, sourceCoordAt(cx, L.sw[0], dw), sourceCoordAt(cy, L.sh[0], dh),
+                                      xs * float(span_x), ys * float(span_y), straight, naive, span_x * span_y > 1 ? 32 : 16);
+        for (int k = 0; k < 3; ++k) rgb[k] = float(straight[k]);
+        if (a > 0) convert_graphic_rgb(rgb, transfer, 100.f, 1000.f);
+        return a;
+    };
+    if (plane == 0) {
+        const int ox = X - dx, oy = Y - dy;
+        if (ox < 0 || oy < 0 || ox >= dw || oy >= dh) return false;
+        float rgb[3];
+        const double a = sample(ox + 0.5f, oy + 0.5f, 1, 1, rgb);
+        if (a <= 0) return false;
+        const double luma = double(graphic_luma(rgb, transfer)) * scale;
+        value = std::min(std::max(a * luma + (1 - a) * clear, 0.), maxv);
+        return true;
+    }
+    if (X < L.dx[1] || Y < L.dy[1] || X >= L.dx[1] + L.dw[1] || Y >= L.dy[1] + L.dh[1]) return false;
+    const int bh = 1 << canvas.format.sub_y, box = 2 * X - dx, boy = Y * bh - dy;
+    // The block's positions inside the rect and the canvas. Area and 8 samples take them in one
+    // sample over their joint area (twice the area taps at most); the others one sample each.
+    const int nbx = std::min(2, std::min(dw - box, canvas.width - (dx + box)));
+    const int nby = std::min(bh, std::min(dh - boy, canvas.height - (dy + boy)));
+    if (nbx <= 0 || nby <= 0) return false;
+    const bool joint = L.filter == AVP_RECT_FILTER_AREA || L.filter == AVP_RECT_FILTER_MULTISAMPLE8;
+    const int nsx = joint ? 1 : nbx, nsy = joint ? 1 : nby, span_x = joint ? nbx : 1, span_y = joint ? nby : 1;
+    double sum[3] = {0, 0, 0}, sum_a = 0;
+    const int cnt = nsx * nsy;
+    for (int j = 0; j < nsy; ++j)
+        for (int i = 0; i < nsx; ++i) {
+            float rgb[3];
+            const double a = sample(box + i + 0.5f * float(span_x), boy + j + 0.5f * float(span_y), span_x, span_y, rgb);
+            if (a <= 0) continue;
+            for (int k = 0; k < 3; ++k) sum[k] += a * rgb[k];
+            sum_a += a;
+        }
+    if (sum_a <= 0) return false;
+    float cb, cr;
+    graphic_chroma(float(sum[0] / sum_a), float(sum[1] / sum_a), float(sum[2] / sum_a), transfer, cb, cr);
+    const double a = blend ? sum_a / cnt : 1.;
+    value = std::min(std::max(a * (c ? cr : cb) * scale + (1 - a) * clear, 0.), maxv);
+    return true;
+}
+
+// Sources are 480x288, the canvas 512x288.
+static const Geometry packed_geometries[] = {
+    {"8:1 shrink", 0, 0, 480, 288, 10, 10, 60, 36},
+    {"15:1 shrink", 0, 0, 480, 288, 100, 40, 32, 20},
+    {"crop, 8:1 shrink, off the top left", 40, 24, 400, 240, -20, -12, 50, 30},
+    {"3:1 shrink", 0, 0, 480, 288, 100, 40, 160, 96},
+    {"crop, 3:1 shrink, off the bottom right", 40, 24, 240, 144, 460, 250, 80, 48},
+    {"crop, 2x enlarge", 100, 60, 128, 72, 16, 0, 256, 144},
+    {"crop, 2x enlarge, off the bottom right", 0, 0, 240, 144, 300, 200, 480, 288},
+    // An odd size: the last chroma column and row hold one luma position, not two.
+    {"7.9:1 shrink, odd size", 0, 0, 480, 288, 200, 150, 61, 37},
+    // An odd origin: the first chroma column and row lie half outside the rect (the kernel reads the
+    // rect's edge texels for that half), as every other row of a bank of 135-row cells does.
+    {"8:1 shrink, odd origin", 0, 0, 480, 288, 135, 67, 60, 36},
+};
+// Which filter each geometry is meant for; every filter also runs on the others.
+static const Filter packed_filters[] = {
+    {"area", AVP_RECT_FILTER_AREA, 0.f},
+    {"multisample 4", AVP_RECT_FILTER_MULTISAMPLE4, 0.f},
+    {"multisample 8", AVP_RECT_FILTER_MULTISAMPLE8, 0.f},
+    {"bicubic A=0", AVP_RECT_FILTER_BICUBIC, 0.f},
+    {"bicubic A=0 2x2", AVP_RECT_FILTER_BICUBIC_A0, 0.f},
+    {"bicubic A=-0.5", AVP_RECT_FILTER_BICUBIC, -0.5f},
+};
+
+// An opaque texture layer whose multisample or area taps the texture unit filtered (`hardware`),
+// against the reference and against the same layer drawn from exact texels (`exact`). The unit
+// places each tap with 8 fractional bits, so its codes are near the exact ones, not equal.
+struct HardwareTally {
+    size_t samples = 0, differing = 0;
+    double from_reference = 0, worst_reference = 0;   // sum and largest distance to the unrounded reference
+    long from_exact = 0;                              // sum of code differences to the exact taps
+    int worst_exact = 0;
+};
+static void compareHardware(const Canvas &hardware, const Canvas &exact, const AvpRectLayer &layer, const Packed &src,
+                            const std::string &what, HardwareTally &tally) {
+    for (int p = 0; p < 2; ++p)
+        for (int y = 0; y < (p ? exact.uv_rows : exact.height); ++y)
+            for (int x = 0; x < (p ? exact.width / 2 : exact.width); ++x)
+                for (int c = 0; c < (p ? 2 : 1); ++c) {
+                    const int got = hardware.code(p, x, y, c), was = exact.code(p, x, y, c);
+                    double want;
+                    if (!packedReference(layer, src, false, exact, p, x, y, c, want)) {
+                        if (got != exact.clearCode(p))
+                            throw std::runtime_error(what + ": the filtering texture drew where the layer draws nothing");
+                        continue;
+                    }
+                    ++tally.samples;
+                    tally.from_reference += std::abs(got - want);
+                    tally.worst_reference = std::max(tally.worst_reference, std::abs(got - want));
+                    tally.from_exact += std::abs(got - was);
+                    tally.worst_exact = std::max(tally.worst_exact, std::abs(got - was));
+                    if (got != was) ++tally.differing;
+                }
+}
+
+// Every sample a filtered packed layer draws against packedReference (within half a code plus the
+// tie slack), outside the layer the clear value, and the texture-backed source byte for byte equal
+// to the linear one. With its filtering texture, a layer the texture unit may not filter (blended,
+// or under a cubic) is still byte for byte equal; an opaque one under multisample or area is within
+// kHardwareMean codes of the exact taps on average and kHardwareWorst at most, in the canvas's own
+// codes: 8-bit ones on NV12, and the same numbers in the finer 10-bit codes of P010 and P210 (where
+// HLG also stretches the dark codes).
+static constexpr double kHardwareMean = 1.;
+static constexpr int kHardwareWorst = 3;
+static void verifyPackedFilters(const Packed &src, bool blend, const Format &canvas_format, int transfer) {
+    const bool textures = src.step == 4;
+    for (const Filter &filter : packed_filters) {
+        Tally tally;
+        HardwareTally hardware_tally;
+        const bool unit_filters = !blend && (filter.code == AVP_RECT_FILTER_MULTISAMPLE4 ||
+                                             filter.code == AVP_RECT_FILTER_MULTISAMPLE8 || filter.code == AVP_RECT_FILTER_AREA);
+        for (const Geometry &g : packed_geometries) {
+            const std::string what = std::string(src.name) + (blend ? " blended" : " opaque") + " -> " + canvas_format.name +
+                                     ", " + filter.name + ", " + g.name;
+            Canvas linear(canvas_format, 512, 288), texture(canvas_format, 512, 288);
+            linear.transfer = texture.transfer = transfer;
+            const AvpRectLayer layer = packedEntry(src, blend, false, g, canvas_format, filter.code, filter.param);
+            linear.draw(composite_planes_filter, {layer});
+            for (int p = 0; p < 2; ++p)
+                for (int y = 0; y < (p ? linear.uv_rows : linear.height); ++y)
+                    for (int x = 0; x < (p ? linear.width / 2 : linear.width); ++x)
+                        for (int c = 0; c < (p ? 2 : 1); ++c) {
+                            const int got = linear.code(p, x, y, c);
+                            double want;
+                            if (!packedReference(layer, src, blend, linear, p, x, y, c, want)) {
+                                if (got != linear.clearCode(p))
+                                    throw std::runtime_error(what + ": drew where the layer draws nothing at plane " +
+                                                             std::to_string(p) + " " + std::to_string(x) + "," + std::to_string(y));
+                                continue;
+                            }
+                            ++tally.samples;
+                            const double distance = std::abs(got - want);
+                            tally.worst = std::max(tally.worst, distance);
+                            if (distance > 0.5 + kTieSlack)
+                                throw std::runtime_error(what + ": plane " + std::to_string(p) + " " + std::to_string(x) + "," +
+                                                         std::to_string(y) + " lane " + std::to_string(c) + " is " +
+                                                         std::to_string(got) + ", reference " + std::to_string(want));
+                            if (got != int(want + 0.5)) ++tally.off_tie;
+                        }
+            if (textures) {
+                texture.draw(composite_planes_filter, {packedEntry(src, blend, true, g, canvas_format, filter.code, filter.param)});
+                if (texture.pixels != linear.pixels) throw std::runtime_error(what + ": texture and linear sources differ");
+                Canvas hardware(canvas_format, 512, 288);
+                hardware.transfer = transfer;
+                hardware.draw(composite_planes_filter,
+                              {packedEntry(src, blend, true, g, canvas_format, filter.code, filter.param, true)});
+                if (unit_filters)
+                    compareHardware(hardware, linear, layer, src, what, hardware_tally);
+                else if (hardware.pixels != linear.pixels)
+                    throw std::runtime_error(what + ": a filtering texture changed a layer that must draw exact texels");
+            }
+        }
+        std::printf("PASS %s %s -> %s (%s), %-16s %zu samples in %zu geometries: %zu on the other side of a rounding tie, "
+                    "largest distance from the reference %.4f codes%s\n",
+                    src.name, blend ? "blended" : "opaque", canvas_format.name, transfer == 2 ? "sdr" : "hlg", filter.name,
+                    tally.samples, std::size(packed_geometries), tally.off_tie, tally.worst,
+                    textures ? "; texture identical" : "");
+        if (!hardware_tally.samples) continue;
+        const HardwareTally &h = hardware_tally;
+        const double mean_exact = double(h.from_exact) / h.samples;
+        std::printf("PASS %s opaque -> %s (%s), %-16s texture unit's taps: %.2f%% of %zu samples differ from the exact taps, by "
+                    "%.4f codes on average and %d at most; from the reference %.4f on average, %.4f at most\n",
+                    src.name, canvas_format.name, transfer == 2 ? "sdr" : "hlg", filter.name, 100. * h.differing / h.samples,
+                    h.samples, mean_exact, h.worst_exact, h.from_reference / h.samples, h.worst_reference);
+        if (mean_exact > kHardwareMean || h.worst_exact > kHardwareWorst)
+            throw std::runtime_error(std::string(src.name) + ", " + filter.name + ": the texture unit's taps are further from the "
+                                     "exact ones than its 8-bit tap weights explain");
+    }
+}
+
+// A straight-alpha source whose transparent texels are black: filtering must not pull the colour of
+// a partly covered sample towards black. The reference above weights colour by alpha; this checks
+// that the unweighted mean would differ by more than a code there, so the fixture can tell them apart.
+static void verifyTransparentEdge(const Packed &src) {
+    Canvas canvas(NV12, 512, 288);
+    canvas.transfer = 2;
+    for (const Filter &filter : {packed_filters[0], packed_filters[1]}) {
+        const AvpRectLayer layer = packedEntry(src, true, false, packed_geometries[0], NV12, filter.code, filter.param);
+        size_t telling = 0;
+        for (int y = 0; y < canvas.height; ++y)
+            for (int x = 0; x < canvas.width; ++x) {
+                double want, naive;
+                if (!packedReference(layer, src, true, canvas, 0, x, y, 0, want)) continue;
+                packedReference(layer, src, true, canvas, 0, x, y, 0, naive, true);
+                if (std::abs(want - naive) > 1.) ++telling;
+            }
+        if (!telling) throw std::runtime_error(std::string("transparent edge, ") + filter.name + ": the fixture cannot tell "
+                                               "alpha-weighted from unweighted colour");
+        std::printf("PASS transparent edge, %-14s %zu luma samples where unweighted colour would be off by more than a code "
+                    "(compared with the reference above)\n", filter.name, telling);
+    }
+}
+
+static void verifyPacked(std::mt19937 &rng) {
+    auto noise = [&](bool premultiplied, int step) {
+        return [&rng, premultiplied, step](int, int, unsigned char *px) {
+            for (int k = 0; k < step; ++k) px[k] = static_cast<unsigned char>(rng());
+            if (step == 4 && premultiplied)   // valid premultiplied: no colour above its alpha
+                for (int k : {0, 1, 2}) px[k] = static_cast<unsigned char>(px[k] % (px[3] + 1));
+        };
+    };
+    Packed rgb24("rgb24", 480, 288, 3, false, noise(false, 3)), straight("bgra", 480, 288, 4, false, noise(false, 4)),
+        premultiplied("bgra premultiplied", 480, 288, 4, true, noise(true, 4));
+    // Red glyph-like strokes on transparent black, with fully transparent and fully opaque areas.
+    Packed edge("bgra red strokes on transparent black", 480, 288, 4, false, [](int x, int y, unsigned char *px) {
+        const bool on = (x / 3 + y / 5) % 4 == 0 || (x > 300 && y < 100);
+        px[0] = px[1] = 0;
+        px[2] = on ? 230 : 0;
+        px[3] = on ? 255 : (x < 40 ? 0 : (x * 7 + y) % 64 == 0 ? 128 : 0);
+    });
+    // An opaque page: dark one- and two-pixel strokes on white, a colour ramp and a flat panel.
+    Packed page("bgra page", 480, 288, 4, false, [](int x, int y, unsigned char *px) {
+        const bool stroke = y < 200 && ((x % 7 == 0 && (y / 9) % 2 == 0) || (y % 11 < 2 && (x / 13) % 3 == 0));
+        const bool panel = x > 320 && y > 220;
+        px[0] = stroke ? 20 : panel ? 180 : y < 200 ? 255 : static_cast<unsigned char>(x * 255 / 479);
+        px[1] = stroke ? 20 : panel ? 60 : y < 200 ? 255 : static_cast<unsigned char>(255 - x * 255 / 479);
+        px[2] = stroke ? 30 : panel ? 30 : y < 200 ? 255 : static_cast<unsigned char>(y * 255 / 287);
+        px[3] = 255;
+    });
+    struct Run { const Format *canvas; int transfer; };
+    // P210: a chroma block is one luma row high, so the interleaved grid alternates the planes' rows.
+    for (const Run &run : {Run{&NV12, 2}, Run{&P010, 0}, Run{&P210, 2}}) {
+        verifyPackedFilters(page, false, *run.canvas, run.transfer);
+        verifyPackedFilters(rgb24, false, *run.canvas, run.transfer);
+        verifyPackedFilters(straight, false, *run.canvas, run.transfer);   // bgr0-like: alpha ignored
+        verifyPackedFilters(straight, true, *run.canvas, run.transfer);
+        verifyPackedFilters(premultiplied, true, *run.canvas, run.transfer);
+        verifyPackedFilters(edge, true, *run.canvas, run.transfer);
+    }
+    verifyTransparentEdge(edge);
 }
 
 // Median and 90th percentile of 200 launches of one full-canvas layer (table already on the device).
@@ -342,6 +719,7 @@ int main(int argc, char **argv) {
                 for (const auto &[source, canvas_format] : pairs) verifyEntries(*source, *source, *canvas_format, key);
                 for (const Frame *source : deeper) verifyEntries(*source, nv12, NV12, key);
             }
+            verifyPacked(rng);
             check(cuMemFree(key), "release RGBA key");
         }
         timings(rng);

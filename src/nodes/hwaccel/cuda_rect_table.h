@@ -11,6 +11,15 @@
 // therefore covers a 128x8 luma tile; the launch grid is sized from this.
 #define AVP_RECT_PX 4
 
+// Grid rows of composite_planes_filter on a semiplanar canvas `canvas_h` luma rows high. It is
+// launched with gridDim.z = 1 (every other entry: (canvas_h + 7) / 8 rows and gridDim.z = planes):
+// each group of 1 << sub_y rows of luma tiles is followed by the row of chroma tiles over the same
+// canvas rows (8 chroma rows, 8 << sub_y luma rows); the kernel tells them apart by the row number.
+static inline int avp_rect_interleaved_rows(int canvas_h, int sub_y) {
+    const int luma_rows = 1 << sub_y;
+    return ((canvas_h + 7) / 8 + luma_rows - 1) / luma_rows * (luma_rows + 1);
+}
+
 // Draw kinds, same numbers on both sides. The order is a contract: kinds >= RGB are
 // packed RGB(A) on one plane, kinds >= RGB_TEX read that plane through src[0] as a
 // texture object.
@@ -24,10 +33,11 @@
 // its codes need the limit to the canvas range that the entries without filters leave out.
 #define AVP_RECT_KIND_DEMOTE -1   // higher-depth semiplanar source: sample, code multiply below 1, limit
 
-// How a YUV/PROMOTE/DEMOTE layer is resampled, decided by the host once per layer (ScaleFilter
-// in compositor_geometry.hpp resolves `auto`). 0 is the bilinear path every kernel has; the
-// other values are drawn only by the *_filter entry points, which the host launches when a
-// table holds one or a DEMOTE layer. Packed RGB(A) layers and packed canvases are always bilinear.
+// How a layer on a semiplanar YUV canvas is resampled, decided by the host once per layer
+// (ScaleFilter in compositor_geometry.hpp resolves `auto`). 0 is the bilinear path every kernel
+// has; the other values are drawn only by the *_filter entry points, which the host launches when
+// a table holds one or a DEMOTE layer (packed RGB(A) layers: the full one, which averages their
+// premultiplied colour). Packed canvases are always bilinear.
 #define AVP_RECT_FILTER_BILINEAR 0
 #define AVP_RECT_FILTER_BICUBIC 1        // 4x4 cubic, coefficient `filter_param`
 #define AVP_RECT_FILTER_BICUBIC_A0 2     // the cubic at A = 0: its outer taps weigh nothing, so 2x2 taps
@@ -36,7 +46,11 @@
 #define AVP_RECT_FILTER_AREA 5           // box mean: bilinear taps about 2 source pixels apart over the whole area
 
 struct AvpRectLayer {
-    unsigned long long src[2];   // device pointers, or texture handles when yuv_texture / *_TEX is set
+    // Device pointers, or texture handles when yuv_texture / *_TEX is set. A packed layer has one
+    // plane, src[0]; src[1] of an RGB_TEX layer whose filter is multisample or area may hold a
+    // second texture object over the same array that filters linearly (cuda_rect_sampler.h), 0 if
+    // there is none: the kernel then takes that filter's bilinear taps from the texture unit.
+    unsigned long long src[2];
     int src_pitch[2];
     int sx[2], sy[2], sw[2], sh[2];   // source rect per plane, lane groups (RGB: packed pixels in [0])
     int dx[2], dy[2], dw[2], dh[2];   // destination rect per canvas plane, lane groups
@@ -45,7 +59,7 @@ struct AvpRectLayer {
     int src_bytes, src_shift;         // PROMOTE, DEMOTE: source storage; YUV: same as the canvas
     float mul;                        // PROMOTE, DEMOTE: code multiplier; YUV, RGB: 1; RGBA: opacity in (0, 1]
     int step, r_off, g_off, b_off, a_off, premultiplied;   // RGB(A)
-    int filter;                       // YUV/PROMOTE/DEMOTE: AVP_RECT_FILTER_*
+    int filter;                       // AVP_RECT_FILTER_* (any kind on a YUV canvas)
     float filter_param;               // BICUBIC: the cubic's A (0: Hermite, -0.5: Catmull-Rom)
     // Appended for the affine entries only (composite_planes_yuv_affine, composite_planes_affine;
     // compositor_affine.hpp computes them): with `affine` set, plane p maps destination continuous

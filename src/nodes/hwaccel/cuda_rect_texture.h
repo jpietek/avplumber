@@ -5,6 +5,7 @@
 // checks; it is NOT a device pointer, and lies far above any GPU virtual address, so a read
 // through it faults at a recognisable address instead of near 0. The compositor is the only
 // consumer that reads such frames; everything else in the graph just passes references through.
+#include <cstddef>
 #include <cstdint>
 
 extern "C" {
@@ -24,6 +25,17 @@ struct TextureFrameDesc {
 };
 static_assert(sizeof(TextureFrameDesc) == 24, "opaque_ref layout");
 
+/// What an importer may put in opaque_ref instead: the descriptor, unchanged, followed by a second
+/// texture object over the same array that filters linearly and reads channels as 0..1
+/// (rectFilteredTextureDesc in cuda_rect_sampler.h). The importer makes and destroys it with `tex`:
+/// only it knows when the array goes away, and the driver hands freed handles out again, so a
+/// consumer that made its own could not tell a stale one. The buffer's size says which one it holds.
+struct FilteredTextureFrameDesc {
+    TextureFrameDesc desc;
+    unsigned long long filtered = 0;   // CUtexObject, 0 when the importer could not make it
+};
+static_assert(sizeof(FilteredTextureFrameDesc) == 32 && offsetof(FilteredTextureFrameDesc, filtered) == 24, "opaque_ref layout");
+
 /// data[0] of a texture-backed frame: the handle under a tag no GPU virtual address reaches.
 constexpr unsigned long long kTextureDataTag = 0xA77E000000000000ull;
 inline unsigned long long textureDataTag(unsigned long long tex) { return kTextureDataTag | (tex & 0xFFFFFFFFFFFFull); }
@@ -34,6 +46,12 @@ inline const TextureFrameDesc *textureFrameDesc(const AVFrame *f) {
     if (!f || !f->opaque_ref || f->opaque_ref->size < (int)sizeof(TextureFrameDesc)) return nullptr;
     const auto *d = reinterpret_cast<const TextureFrameDesc *>(f->opaque_ref->data);
     return d->magic == TextureFrameDesc::kMagic ? d : nullptr;
+}
+
+/// The linearly filtering texture of a texture-backed frame, 0 when its importer made none.
+inline unsigned long long filteredFrameTexture(const AVFrame *f) {
+    if (!textureFrameDesc(f) || f->opaque_ref->size < (int)sizeof(FilteredTextureFrameDesc)) return 0;
+    return reinterpret_cast<const FilteredTextureFrameDesc *>(f->opaque_ref->data)->filtered;
 }
 
 }

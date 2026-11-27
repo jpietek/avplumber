@@ -115,6 +115,7 @@ void CudaRectDraw::ensureKernels() {
         AVP_CHECK_CU(cuModuleGetFunction(&composite_opacity_array_kernel_, module_, "composite_planes_opacity_array")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_filter_kernel_, module_, "composite_planes_yuv_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_array_filter_kernel_, module_, "composite_planes_yuv_array_filter")) ||
+        AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_wide_filter_kernel_, module_, "composite_planes_yuv_wide_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_filter_kernel_, module_, "composite_planes_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_affine_kernel_, module_, "composite_planes_yuv_affine")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_affine_kernel_, module_, "composite_planes_affine")))
@@ -150,6 +151,7 @@ void CudaRectDraw::unload() {
         composite_kernel_ = composite_yuv_kernel_ = composite_packed_kernel_ = composite_opacity_kernel_ = nullptr;
         composite_array_kernel_ = composite_yuv_array_kernel_ = composite_opacity_array_kernel_ = nullptr;
         composite_yuv_filter_kernel_ = composite_yuv_array_filter_kernel_ = composite_filter_kernel_ = nullptr;
+        composite_yuv_wide_filter_kernel_ = nullptr;
     }
 }
 
@@ -226,6 +228,10 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
         const bool blend = L.blend && a_off >= 0;
         out.step = rgb_step; out.r_off = r_off; out.g_off = g_off; out.b_off = b_off; out.a_off = a_off;
         out.mul = blend ? L.opacity : 1.f;
+        // Only YUV canvases get here (isRgbToYuvConvertible), and only the full filter entry draws a
+        // packed layer under a filter other than bilinear: the table's rgb kind selects it.
+        out.filter = tableFilter(L);
+        out.filter_param = -L.filter.bicubic_param;
 #if LIBAVUTIL_VERSION_MAJOR >= 60
         out.premultiplied = src->alpha_mode == AVALPHA_MODE_PREMULTIPLIED;
 #endif
@@ -235,6 +241,12 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
                 throw Error("cuda_rect_overlay: texture-backed source must be 4-byte packed RGB at frame size");
             out.kind = blend ? AVP_RECT_KIND_RGBA_TEX : AVP_RECT_KIND_RGB_TEX;
             out.src[0] = tex->tex;
+            // The texture unit takes the bilinear taps of an opaque layer's multisample or area
+            // filter (8-bit tap weights: cuda_rect_scale.cu, PackedFilteredPlane). A blended layer
+            // averages colour weighted by alpha, and the cubics and bilinear draw exact texels.
+            if (!blend && (out.filter == AVP_RECT_FILTER_MULTISAMPLE4 || out.filter == AVP_RECT_FILTER_MULTISAMPLE8 ||
+                           out.filter == AVP_RECT_FILTER_AREA))
+                out.src[1] = filteredFrameTexture(src);
         } else {
             out.kind = blend ? AVP_RECT_KIND_RGBA : AVP_RECT_KIND_RGB;
             out.src[0] = (unsigned long long)(uintptr_t)src->data[0];
@@ -322,7 +334,8 @@ std::string CudaRectDraw::sourceProblem(const DrawOp &op, const AvpRectLayer &en
     const AVFrame *src = op.src->raw();
     const bool packed = entry.kind >= AVP_RECT_KIND_RGB;
     const bool textures = entry.kind == AVP_RECT_KIND_RGB_TEX || entry.kind == AVP_RECT_KIND_RGBA_TEX || entry.yuv_texture;
-    const int planes = packed ? 1 : av_pix_fmt_count_planes(canvas_.sw_fmt);
+    // A packed layer has one plane, and with it maybe the texture that filters the same array.
+    const int planes = packed ? (entry.src[1] ? 2 : 1) : av_pix_fmt_count_planes(canvas_.sw_fmt);
     const AVPixFmtDescriptor *sd = av_pix_fmt_desc_get(frameSwFormat(*op.src));
     std::ostringstream why;
     for (int p = 0; p < planes; ++p) {
@@ -458,8 +471,7 @@ int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, con
         const ScaleFilter asked = op.layer.filter.mode;
         if ((asked == ScaleFilter::Bicubic || asked == ScaleFilter::Multisample || asked == ScaleFilter::Area) &&
             entry.filter == AVP_RECT_FILTER_BILINEAR && !std::exchange(filter_warned_, true))
-            logstream << "cuda_rect_overlay: a layer's filter applies to YUV sources on YUV canvases only; "
-                         "drawing it bilinear";
+            logstream << "cuda_rect_overlay: a layer's filter applies on YUV canvases only; drawing it bilinear";
         ++n;
     }
     if (array_textures_)
@@ -514,14 +526,19 @@ void CudaRectDraw::launch(CUstream stream, const TableKinds &kinds, CUdeviceptr 
     case Entry::OpacityArray: kernel = composite_opacity_array_kernel_; break;
     case Entry::YuvFilter: kernel = composite_yuv_filter_kernel_; break;
     case Entry::YuvArrayFilter: kernel = composite_yuv_array_filter_kernel_; break;
+    case Entry::YuvWideFilter: kernel = composite_yuv_wide_filter_kernel_; break;
     case Entry::Filter: kernel = composite_filter_kernel_; break;
     case Entry::YuvAffine: kernel = composite_yuv_affine_kernel_; break;
     case Entry::Affine: kernel = composite_affine_kernel_; break;
     }
-    // 128x8 luma tiles per block; gridDim.z spans the planes.
+    // 128x8 luma tiles per block; gridDim.z spans the planes, except for the full filter entry,
+    // whose rows interleave them (cuda_rect_table.h).
+    const bool interleaved = kernel == composite_filter_kernel_;
     if (AVP_CHECK_CU(cuLaunchKernel(kernel,
-                                    (canvas_w + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX), (canvas_h + 7) / 8,
-                                    planes, 32, 8, 1, (unsigned(n) + 31) / 32 * sizeof(unsigned int), stream, args, nullptr)))
+                                    (canvas_w + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX),
+                                    interleaved ? avp_rect_interleaved_rows(canvas_h, sub_y) : (canvas_h + 7) / 8,
+                                    interleaved ? 1 : planes, 32, 8, 1, (unsigned(n) + 31) / 32 * sizeof(unsigned int),
+                                    stream, args, nullptr)))
         throw Error("cuda_rect_overlay: composite launch failed");
 }
 

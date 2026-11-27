@@ -24,33 +24,7 @@ __device__ __forceinline__ float affine_coverage(float u, float v, const float *
 template <int kLanes>
 __device__ __forceinline__ void affine_lanes(const AvpRectLayer &L, const LanePlane &P, int plane, float fx, float fy,
                                              float *out) {
-    if (L.filter == AVP_RECT_FILTER_BICUBIC) {
-        const CubicFilter F(cubic_taps_at(P.sy, P.sh, fy, L.filter_param), L.filter_param);
-        const CubicTaps cols = cubic_taps_at(P.sx, P.sw, fx, L.filter_param);
-#pragma unroll
-        for (int c = 0; c < kLanes; ++c) out[c] = F.sample(P, cols, c);
-    } else if (L.filter == AVP_RECT_FILTER_BICUBIC_A0) {
-        const CubicA0Filter F(CubicA0Filter::taps_at(P.sy, P.sh, fy));
-        const RowTaps cols = CubicA0Filter::taps_at(P.sx, P.sw, fx);
-#pragma unroll
-        for (int c = 0; c < kLanes; ++c) out[c] = F.sample(P, cols, c);
-    } else if (L.filter == AVP_RECT_FILTER_MULTISAMPLE4) {
-        const MultisampleFilter<4> F(fy, L.footprint[plane][0], L.footprint[plane][1]);
-#pragma unroll
-        for (int c = 0; c < kLanes; ++c) out[c] = F.sample(P, fx, c);
-    } else if (L.filter == AVP_RECT_FILTER_MULTISAMPLE8) {
-        const MultisampleFilter<8> F(fy, L.footprint[plane][0], L.footprint[plane][1]);
-#pragma unroll
-        for (int c = 0; c < kLanes; ++c) out[c] = F.sample(P, fx, c);
-    } else if (L.filter == AVP_RECT_FILTER_AREA) {
-        const AreaFilter F(fy, L.footprint[plane][0], L.footprint[plane][1]);
-#pragma unroll
-        for (int c = 0; c < kLanes; ++c) out[c] = F.sample(P, fx, c);
-    } else {
-        const RowTaps rows = row_taps_at(P.sy, P.sh, fy);
-#pragma unroll
-        for (int c = 0; c < kLanes; ++c) out[c] = P.bilinear(fx, rows, c);
-    }
+    filter_lanes<kLanes>(L.filter, L.filter_param, P, fx, fy, L.footprint[plane][0], L.footprint[plane][1], out);
 }
 
 // The lane groups of one thread from an affine YUV/PROMOTE/DEMOTE layer.
@@ -78,8 +52,8 @@ __device__ __forceinline__ void draw_affine_yuv(float (*acc)[kLanes], const AvpR
 }
 
 // The lane groups of one thread from an affine packed RGB(A) layer. Each luma position maps through
-// plane 0; its weight is coverage x alpha (alpha 1 for opaque RGB), so an opaque key blends at its
-// soft edge. Chroma averages its block's positions by weight, as the plain path does for alpha.
+// plane 0 and is sampled with the layer's filter (sample_packed_filtered unless bilinear); its
+// weight is coverage x alpha (alpha 1 for opaque RGB), so an opaque key blends at its soft edge. Chroma averages its block's positions by weight, as the plain path does for alpha.
 template <int kPx, int kLanes, bool kChroma, bool kOpacity>
 __device__ __forceinline__ void draw_affine_rgb(float (*acc)[kLanes], const AvpRectLayer &L, int X0, int Y, int ldx, int ldw,
                                                 int sub_x, int sub_y, int canvas_w, int canvas_h, int transfer,
@@ -98,6 +72,12 @@ __device__ __forceinline__ void draw_affine_rgb(float (*acc)[kLanes], const AvpR
         const float cov = affine_coverage(u, v, L.edge[0], L.aa[0]) * (1.f - L.transparency);
         if (!(cov > 0.f)) return 0.f;
         const float fx = u - 0.5f - sx, fy = v - 0.5f - sy;   // relative to the taps' rect
+        if (L.filter != AVP_RECT_FILTER_BILINEAR) {
+            const float a = sample_packed_filtered(L, blend, fx, fy, L.footprint[0][0], L.footprint[0][1], rgb);
+            if (a <= 0.f) return 0.f;
+            convert_graphic_rgb(rgb, transfer, white, peak);
+            return cov * a;
+        }
         const float a = !blend ? 1.f : (textured ? sample_alpha_tex(tex, sx, sy, sw, sh, L.a_off, fx, fy)
                                                  : sample_alpha(src, pitch, sx, sy, sw, sh, L.step, L.a_off, fx, fy));
         if (a <= 0.f) return 0.f;

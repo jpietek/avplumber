@@ -153,6 +153,7 @@ struct Canvas {
     std::vector<unsigned char> pixels;
     static constexpr int kMaxLayers = 8;
     static constexpr unsigned char kUntouched = 0xa5;
+    int transfer = 0;   // graphics transfer of the launch: 0 HLG, 1 PQ, 2 SDR
 
     Canvas(const Format &fmt, int w, int h)
         : format(fmt), width(w), height(h), pitch((w * fmt.bytes + 63) / 64 * 64 + 64), uv_rows(h >> fmt.sub_y),
@@ -169,15 +170,19 @@ struct Canvas {
         if (layers.size() > kMaxLayers) throw std::runtime_error("test table too long");
         check(cuMemcpyHtoD(device_table, layers.data(), layers.size() * sizeof(AvpRectLayer)), "upload table");
     }
-    // One launch, as CudaRectDraw::draw issues it; not synchronized.
+    // One launch, as CudaRectDraw::draw issues it (the full filter entry on its interleaved grid);
+    // not synchronized.
     void launch(Kernel kernel, int layers) {
         auto *y = reinterpret_cast<unsigned char *>(device), *uv = y + y_size;
-        const dim3 grid((width + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX), (height + 7) / 8, 2), block(32, 8);
+        const bool interleaved = kernel == composite_planes_filter;
+        const dim3 grid((width + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX),
+                        interleaved ? avp_rect_interleaved_rows(height, format.sub_y) : (height + 7) / 8, interleaved ? 1 : 2),
+            block(32, 8);
         const int scale = 1 << (format.depth - 8);
         kernel<<<grid, block, (size_t(layers) + 31) / 32 * sizeof(unsigned)>>>(
             reinterpret_cast<const AvpRectLayer *>(device_table), layers, y, pitch, uv, pitch,
             width, height, width / 2, uv_rows, format.bytes, format.shift, scale, 1, format.sub_y,
-            16 * scale, 128 * scale, 0, 100.f, 1000.f);
+            16 * scale, 128 * scale, transfer, 100.f, 1000.f);
     }
     void draw(Kernel kernel, const std::vector<AvpRectLayer> &layers) {
         upload(layers);
@@ -205,6 +210,8 @@ struct Canvas {
 static constexpr double kTieSlack = 0.01;
 
 static float sourceCoord(int o, int sn, int dn) { return (o + 0.5f) * sn / dn - 0.5f; }
+// As the kernel's source_coord_at: for a destination position given by its continuous centre.
+static float sourceCoordAt(float c, int sn, int dn) { return c * sn / dn - 0.5f; }
 
 struct PlaneView {   // one plane of a layer's source rect
     const Frame &frame;
@@ -214,7 +221,10 @@ struct PlaneView {   // one plane of a layer's source rect
     }
 };
 
-static double bilinear(const PlaneView &v, float fx, float fy, int c) {
+// The samplers take any view with tap(x, y, c) clamped to its rect: PlaneView, or a packed RGB(A)
+// view (test_rect_filters.cu).
+template <class View>
+static double bilinear(const View &v, float fx, float fy, int c) {
     const int ix = int(std::floor(fx)), iy = int(std::floor(fy));
     const double tx = double(fx) - ix, ty = double(fy) - iy;
     const double top = v.tap(ix, iy, c) + tx * (v.tap(ix + 1, iy, c) - v.tap(ix, iy, c));
@@ -231,7 +241,8 @@ static std::array<double, 4> cubicWeights(double x, double A) {
     return w;
 }
 
-static double bicubic(const PlaneView &v, float fx, float fy, double A, int c) {
+template <class View>
+static double bicubic(const View &v, float fx, float fy, double A, int c) {
     const int ix = int(std::floor(fx)), iy = int(std::floor(fy));
     const auto wx = cubicWeights(double(fx) - ix, A), wy = cubicWeights(double(fy) - iy, A);
     double value = 0;
@@ -244,10 +255,11 @@ static double bicubic(const PlaneView &v, float fx, float fy, double A, int c) {
 }
 
 // The area filter: an nx x ny grid of bilinear taps about two source pixels apart over the area one
-// output sample covers (n = ceil(scale / 2), 1..16 per axis), each offset an exact multiple of the
-// rounded step, as the kernel's AreaFilter.
-static double area(const PlaneView &v, float fx, float fy, float xs, float ys, int c) {
-    const int nx = std::min(std::max(int(std::ceil(xs * 0.5f)), 1), 16), ny = std::min(std::max(int(std::ceil(ys * 0.5f)), 1), 16);
+// output sample covers (n = ceil(scale / 2), 1..`most` per axis), each offset an exact multiple of
+// the rounded step, as the kernel's AreaFilter.
+template <class View>
+static double area(const View &v, float fx, float fy, float xs, float ys, int c, int most = 16) {
+    const int nx = std::min(std::max(int(std::ceil(xs * 0.5f)), 1), most), ny = std::min(std::max(int(std::ceil(ys * 0.5f)), 1), most);
     volatile float sx = xs / float(nx), sy = ys / float(ny);
     double sum = 0;
     for (int j = 0; j < ny; ++j) {
@@ -260,7 +272,8 @@ static double area(const PlaneView &v, float fx, float fy, float xs, float ys, i
     return sum / (nx * ny);
 }
 
-static double multisample(const PlaneView &v, float fx, float fy, float xs, float ys, int samples, int c) {
+template <class View>
+static double multisample(const View &v, float fx, float fy, float xs, float ys, int samples, int c) {
     float dx[8], dy[8];
     if (samples == 4) {
         const float wx = std::min(std::max(0.5f * (xs - 1.f), 0.f), 1.f), wy = std::min(std::max(0.5f * (ys - 1.f), 0.f), 1.f);

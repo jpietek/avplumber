@@ -23,4 +23,14 @@ inline void rectTextureDesc(CUarray array, CUDA_RESOURCE_DESC &res, CUDA_TEXTURE
     td.flags = CU_TRSF_READ_AS_INTEGER;
 }
 
+// A second view of such an array for the kernel's PackedFilteredPlane: the texture unit blends the
+// four texels around a position (unnormalized coordinates, texel centres at +0.5) and returns
+// channels as 0..1 floats. Its blend weights have 8 fractional bits, so only the filters that
+// average several taps of an opaque layer read through it.
+inline void rectFilteredTextureDesc(CUarray array, CUDA_RESOURCE_DESC &res, CUDA_TEXTURE_DESC &td) {
+    rectTextureDesc(array, res, td);
+    td.filterMode = CU_TR_FILTER_MODE_LINEAR;
+    td.flags = 0;
+}
+
 }

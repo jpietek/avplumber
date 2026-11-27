@@ -1559,18 +1559,30 @@ Parameters:
     own crop), with `fit` `stretch` (default) or
     `contain` (`source_canvas` `{"w", "h"}` letterboxes into a virtual source
     canvas), in `z` order (lower first), `blend` honouring the source's alpha.
-    `filter` resamples a YUV source on a YUV canvas with `bilinear` (default),
+    `filter` resamples a source on a YUV canvas with `bilinear` (default),
     `bicubic` (4x4 cubic, no prefilter when shrinking), `multisample` (the
     mean of `samples` bilinear samples, `4` (default) or `8`, spread over the
-    source area of one output pixel) or `auto`: `multisample` when the layer
+    source area of one output pixel), `area` (the mean of bilinear taps about
+    two source pixels apart over that whole area, so every source pixel
+    counts) or `auto`: `area` when the layer shrinks by more than `area_above`
+    (default `4.0`, never below `multisample_above`), `multisample` when it
     shrinks by more than `multisample_above` (default `2.0`), `bicubic` when
     it enlarges by more than `bicubic_above` (default `1.3`), else `bilinear`;
     the axis with the larger factor decides, shrinking first. `bicubic_param`
     (default `0`) is the cubic's coefficient as FFmpeg `scale_cuda`'s `param`:
     `0` is that filter's default bicubic, which weighs only the two inner taps
-    per axis (Hermite), `0.5` is Catmull-Rom. Packed RGB sources and canvases
-    are always bilinear. Per-frame metadata keeps a layer's filter settings
-    unless it names them.
+    per axis (Hermite), `0.5` is Catmull-Rom. Packed RGB(A) sources (linear
+    or DMA-BUF textures) are filtered before their conversion to YUV, on
+    alpha-premultiplied colour, so transparent edges do not darken; under
+    `area` or 8 samples a chroma sample is one sample over its block's source
+    area. The taps of `multisample` and `area` on an opaque DMA-BUF texture are
+    blended by the GPU's texture unit, whose weights have 8 fractional bits: an
+    8-bit code can be one off the exactly weighted one (measured on noise and
+    on a page of thin strokes: never more than one code, in under 5% of the
+    samples, 0.05 codes on average).
+    Layers with alpha, linear buffers and the other filters use exact texels.
+    Packed RGB canvases are always bilinear. Per-frame metadata keeps a layer's
+    filter settings unless it names them.
     The format is parsed in `src/mixer/primitives/compositor_layers.hpp`.
 -   `max_layers` (int, default `256`) - layers per frame; sizes the GPU rect table
 -   `active_inputs` (mask, default all) - inputs drawn: a JSON number, or a
