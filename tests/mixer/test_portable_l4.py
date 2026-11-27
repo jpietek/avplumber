@@ -54,7 +54,10 @@ def test_seed_does_not_replace_an_adopted_show(tmp_path):
 @pytest.mark.parametrize(("size", "total", "decoded", "raw", "browser"), [
     ("low", 96, 60, 16, 20), ("high", 192, 120, 32, 40),
 ])
-def test_desktop_presets_plan_exact_inputs_and_fit_session_limit(tmp_path, size, total, decoded, raw, browser):
+def test_desktop_presets_plan_exact_inputs_and_fit_session_limit(tmp_path, monkeypatch, size, total, decoded, raw, browser):
+    # The unscaled GeForce profile: no GPU, rather than this host's, whose free memory varies.
+    monkeypatch.delenv("MIXER_GPU", raising=False)
+    monkeypatch.setattr("demos.mixer.gpu_spec.subprocess.check_output", lambda *a, **kw: "")
     path = tmp_path / "settings.json"
     path.write_text(json.dumps(desktop_preset(size)))
     l4_seed.seed("low" if size == "low" else path, tmp_path, "geforce")

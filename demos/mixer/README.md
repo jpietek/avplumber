@@ -148,8 +148,10 @@ For an 8-bit 4:2:2 show, choose **SDR · 8-bit · 4:2:2** in Setup. The NV16 can
 
 Setup reads GPU 0's name and free VRAM, looks up its NVDEC and NVENC engines in
 [NVIDIA's support matrix](https://developer.nvidia.com/video-encode-decode-support-matrix)
-(`gpu_engines.json`) and suggests the largest size that fits. The limits scale a measured
-reference by those engines and the free memory, never above it: the T4 for Turing and Ampere
+(`gpu_engines.json`) and suggests the largest size that fits. `stack.sh` reads the free VRAM
+with the memory the stack's own running containers hold counted as free, so rerunning
+`desktop.sh` over a running show sizes the new one as if the old one had stopped. The limits
+scale a measured reference by those engines and the free memory, never above it: the T4 for Turing and Ampere
 cards, the L4 for Ada and newer. The 192-input, 26-output L4 reference run peaked at 19,295 MiB.
 An RTX 5080 (2 NVDEC, 16 GB) gets 96, an 8 GB RTX 4060 48, an RTX 3060 24. A T4 or L4 keeps its
 own measured profile. The sizes are estimates for GeForce cards. On 2026-11-25 `desktop.sh` ran the 192-input show on an

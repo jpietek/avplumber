@@ -33,12 +33,6 @@ export MIXER_SEED_SETTINGS=/initial-settings.json
 if [[ "$MIXER_INSTANCE_TYPE" = geforce && -z "${MIXER_INITIAL_SETTINGS:-}" ]]; then
     export MIXER_SEED_SETTINGS=fit   # the largest desktop show this GPU carries
 fi
-# GPU 0 for the seed, which has no GPU of its own, and for Setup's desktop sizes.
-if [[ -z "${MIXER_GPU:-}" ]] && command -v nvidia-smi >/dev/null; then
-    MIXER_GPU=$(nvidia-smi -i 0 --query-gpu=name,compute_cap,memory.total,memory.free \
-        --format=csv,noheader,nounits 2>/dev/null || true)
-fi
-export MIXER_GPU="${MIXER_GPU:-}"
 export MIXER_INITIAL_SETTINGS="${MIXER_INITIAL_SETTINGS:-$here/settings.json}"
 export MIXER_AUTH_REALM=off
 if [[ -n "${MIXER_HTPASSWD:-}" ]]; then
@@ -72,10 +66,20 @@ case "${ENABLE_NDI:-0}" in
     1) ndi_compose=(-f "$here/ndi.yaml") ;;
     *) echo 'ENABLE_NDI must be 0 or 1' >&2; exit 2 ;;
 esac
+compose=(docker compose --env-file /dev/null --project-directory "$repo/docker-compose/mixer"
+    -f "$repo/docker-compose/mixer/compose.yaml" -f "$here/compose.yaml" "${ndi_compose[@]}" "${desktop_compose[@]}")
+# GPU 0 for the seed, which has no GPU of its own, and for Setup's desktop sizes; gpu_line.sh
+# counts what this project's running containers hold as free, so a redeploy sizes the new show
+# by the GPU without the old one.
+if [[ -z "${MIXER_GPU:-}" ]] && command -v nvidia-smi >/dev/null; then
+    source "$here/gpu_line.sh"
+    mapfile -t running < <("${compose[@]}" ps -q 2>/dev/null || true)
+    MIXER_GPU=$(gpu_line "${running[@]}" || true)
+fi
+export MIXER_GPU="${MIXER_GPU:-}"
 if [[ $1 == smoke ]]; then
     [[ $# == 1 ]] || { echo "Usage: $0 smoke" >&2; exit 2; }
     set -- run --build --rm --no-deps -T -v "$repo/tests/cuda:/smoke:ro,z" \
         --entrypoint sh mixer /smoke/smoke_portable_mixer.sh
 fi
-exec docker compose --env-file /dev/null --project-directory "$repo/docker-compose/mixer" \
-    -f "$repo/docker-compose/mixer/compose.yaml" -f "$here/compose.yaml" "${ndi_compose[@]}" "${desktop_compose[@]}" "$@"
+exec "${compose[@]}" "$@"
