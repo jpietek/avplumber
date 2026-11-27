@@ -276,9 +276,10 @@ class Source:
     capture_cadence: str = "continuous"  # browser: "on_change" permits intentional static holds
     has_audio: bool = False        # demux/decode an audio track alongside video (kind "video" or "ndi")
     extra_ips: str = ""            # ndi: addresses (comma-separated) to find the source at besides mDNS
-    # Video with an alpha channel (QuickTime Animation, ProRes 4444, PNG...): decoded on the CPU to
-    # straight RGBA and uploaded, the way wipe clips are, then composited as packed RGB like a
-    # browser page, so a scene item with blend draws it over what is beneath. SDR only.
+    # Video with an alpha channel (QuickTime Animation, ProRes 4444, PNG, VP8/VP9 WebM through
+    # libvpx: inputs.ALPHA_CODEC_MAP...): decoded on the CPU to straight RGBA and uploaded, the way
+    # wipe clips are, then composited as packed RGB like a browser page, so a scene item with blend
+    # draws it over what is beneath. SDR only.
     # NDI from a sender with alpha (graphics): its BGRA frames go to the GPU as they are and are
     # composited the same way, also as a downstream key.
     alpha: bool = False

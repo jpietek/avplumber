@@ -178,7 +178,15 @@ RUN case "$ENABLE_NDI" in \
 
 # Janus program audio encodes with libopus. Without it FFmpeg only has the
 # native Opus decoder, and the RTP mux fails open with a codec-direction error.
-RUN dnf -y install --setopt=install_weak_deps=False opus-devel \
+# WebM VP8/VP9 with alpha stores the alpha plane as a second VP8/VP9 stream in
+# Matroska BlockAdditional, which only the libvpx decoders read: FFmpeg's native
+# vp8/vp9 and NVDEC decode the colour stream alone, opaque. The mixer decodes
+# alpha sources and wipe clips with them (ALPHA_CODEC_MAP in
+# pyplumber/mixer/inputs.py); the encoders come with the library and write the
+# WebM alpha test media (demos/mixer/alpha_test_media.py). The Fedora release
+# fixes the version (Fedora 44: libvpx 1.15, libvpx.so.9), and the runtime
+# stage installs the same package's library.
+RUN dnf -y install --setopt=install_weak_deps=False libvpx-devel opus-devel \
     && dnf clean all
 
 # FFmpeg's CUDA filters as fatbins with machine code for T4 (sm_75), A100 (sm_80),
@@ -217,6 +225,7 @@ RUN cd /tmp/ffmpeg \
         --enable-ffnvcodec \
         --enable-libdrm \
         --enable-libopus \
+        --enable-libvpx \
         --enable-nvdec \
         --enable-nvenc \
         --disable-libnpp \
@@ -249,8 +258,8 @@ RUN cd /tmp/ffmpeg \
 # Scene, wipe and key composition use AVP nodes.
 RUN ffmpeg="/usr/local/bin/ffmpeg -hide_banner" \
     && for f in scale_cuda tonemap_cuda; do $ffmpeg -filters | grep -q " $f " || exit 1; done \
-    && for e in h264_nvenc hevc_nvenc libopus; do $ffmpeg -encoders | grep -q " $e " || exit 1; done \
-    && $ffmpeg -decoders | grep -q ' h264_cuvid ' \
+    && for e in h264_nvenc hevc_nvenc libopus libvpx-vp9; do $ffmpeg -encoders | grep -q " $e " || exit 1; done \
+    && for d in h264_cuvid libvpx libvpx-vp9; do $ffmpeg -decoders | grep -q " $d " || exit 1; done \
     && $ffmpeg -hwaccels | grep -qx cuda \
     && $ffmpeg -buildconf | grep -q -- '--enable-libdrm' \
     && $ffmpeg -h filter=transition_cuda \
@@ -368,6 +377,7 @@ RUN dnf -y install --setopt=install_weak_deps=False \
         python3-numpy \
         python3-pip \
         opus \
+        libvpx \
     && dnf clean all \
     && mkdir -p /usr/share/glvnd/egl_vendor.d \
     && echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_nvidia.so.0"}}' \

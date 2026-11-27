@@ -212,6 +212,10 @@ def test_an_alpha_source_reaches_the_canvas_as_straight_rgba(native_boundary):
     app = build_application(show(alpha=True), api=api)
     nodes = {n.parameters["name"]: n.parameters for n in app.avp.nodes}
     assert nodes["decode_0"]["hwaccel_only_for_codecs"] == []
+    # WebM VP8/VP9 alpha is a BlockAdditional stream only libvpx decodes; other codecs keep FFmpeg's default.
+    assert nodes["decode_0"]["codec_map"] == {"vp8": "libvpx", "vp9": "libvpx-vp9"}
+    opaque = {n.parameters["name"]: n.parameters for n in build_application(show(), api=api).avp.nodes}["decode_0"]
+    assert "codec_map" not in opaque and "hwaccel_only_for_codecs" not in opaque
     # Uploaded after the chain's pacing, so seeks still reach the decoder.
     upload = nodes["alpha_upload_0"]
     assert upload["graph"] == "format=rgba,hwupload_cuda" and upload["hwaccel"] == "mixer_gpu"
@@ -269,6 +273,7 @@ def test_an_ndi_source_is_received_converted_to_nv12_and_uploaded(native_boundar
     # Its restart while the show starts does not fail the start.
     assert app.live_inputs == ("input_0",)
     assert nodes["decode_0"]["auto_restart"] == "group" and nodes["decode_0"]["hwaccel_only_for_codecs"] == []
+    assert "codec_map" not in nodes["decode_0"]   # NDI frames are wrapped, not decoded
     upload = nodes["ndi_upload_0"]
     assert upload["src"] == "input_0_realtime" and app.input_edges[0] == "input_0_nv12"
     # Unpacked into NV12 by the device, not converted on the CPU: no filter graph.

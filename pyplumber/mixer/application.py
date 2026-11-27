@@ -26,7 +26,7 @@ from .audio_gain import AudioGainController, register_audio_gain_commands
 from .dmabuf_inputs import (BrowserStartupUnsettled, dmabuf_cuda_input_nodes, open_windows, paint_windows,
                             refresh_windows, rest_request, wait_for_sockets)
 from .dsk import DownstreamKeyer, register_dsk_commands
-from .inputs import build_input, build_v210_input, build_raw420_input
+from .inputs import ALPHA_CODEC_MAP, build_input, build_v210_input, build_raw420_input
 from .janus import (DEFAULT_KEYFRAME_MIN_INTERVAL_MS, JANUS_KEYFRAME_NODE, JanusVideoConfig,
                     RtcpFeedbackGroup, add_nodes, build_janus_output, dpb_options, release_commands)
 from ..transform import transform_output, transform_params
@@ -1114,7 +1114,9 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                     # NVDEC drops alpha: an alpha source decodes in software, in its codec's own
                     # format (argb, yuva444p12...), and is uploaded as RGBA after its chain. NDI's
                     # packed 4:2:2 (UYVY) is no codec NVDEC has: its frames go the same way, as NV12.
-                    decoder_params={**_decoder_params(source, cfg), **({"hwaccel_only_for_codecs": []} if source.alpha or ndi else {})},
+                    decoder_params={**_decoder_params(source, cfg),
+                                    **({"hwaccel_only_for_codecs": []} if source.alpha or ndi else {}),
+                                    **({"codec_map": ALPHA_CODEC_MAP} if source.alpha else {})},
                     decoded_ahead=cfg.decoded_frames_ahead,
                     # realtime measures and drops a backlog as a member of a team, also one of its own.
                     has_audio=source.has_audio, sync_team=(f"input_{index}_av_sync" if source.has_audio or ndi else None),
