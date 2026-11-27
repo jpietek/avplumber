@@ -1593,7 +1593,20 @@ Parameters:
     a black and a white texel, in up to 30% of the 8-bit codes (half of the
     10-bit ones), 0.3 8-bit codes on average (measured by
     `tests/cuda/test_rect_filters.cu`).
-    Layers with alpha, linear buffers and the other filters use exact texels.
+    A YUV source in CUDA arrays (a `cuarray` decoder's surfaces) takes its
+    `multisample` and `area` taps from the texture unit too, which draws a
+    bank of such thumbnails in about a third of the time. The unit's weights
+    are as coarse whatever the depth, so the bound is the same share of the
+    code range: at most two 8-bit codes from the exactly weighted one, eight
+    10-bit codes on a 10-bit canvas. Measured on noise and on a one-pixel
+    checker of the lowest and highest code: on an 8-bit canvas one code at
+    most, in up to 7% of the codes; on a 10-bit canvas five codes at most,
+    0.65 on average in the worst case (the 8-bit checker, promoted) and 0.25
+    for 10-bit sources. The same source decoded to linear
+    buffers is drawn from exact samples, so the two storages can differ by
+    that much under these two filters and under no other.
+    Layers with alpha, linear buffers, transformed YUV layers and the other
+    filters use exact texels.
     Packed RGB canvases are always bilinear. Per-frame metadata keeps a layer's
     filter settings unless it names them.
     The format is parsed in `src/mixer/primitives/compositor_layers.hpp`.

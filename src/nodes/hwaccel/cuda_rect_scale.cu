@@ -131,7 +131,9 @@ __device__ __forceinline__ float sample_lane(unsigned long long src, bool textur
 // (PackedPlane), and DEMOTE layers under any filter. A layer reaches this code only when the host
 // put a filter or the DEMOTE kind in its table entry. All of it reads exact stored codes (load_lane,
 // point-sampled texels), so linear and array or texture sources give the same result, and every
-// tap is clamped to the layer's source rect like the bilinear taps.
+// tap is clamped to the layer's source rect like the bilinear taps. The one exception is
+// FilteredTexturePlane: the multisample and area taps of an array or texture source that came with
+// a filtering texture, within the bound stated there.
 //
 // A DEMOTE layer (P010 or P210 on an NV12 canvas) is the mirror of PROMOTE: the sample, taken
 // in the source's codes, times 2^(canvas depth - source depth), limited to the canvas codes and
@@ -178,7 +180,7 @@ struct LanePlane {
 // The four values of a packed pixel, which the filters average as one lane. PackedPlane loads
 // x, y, z = R, G, B (8-bit codes) premultiplied by alpha and w = alpha in 0..1, so every filter
 // averages coverage-weighted colour and a transparent texel adds no colour to its neighbours; an
-// opaque layer loads its colour with alpha 1. PackedFilteredPlane loads the texel's channels in
+// opaque layer loads its colour with alpha 1. FilteredTexturePlane loads the texel's channels in
 // memory order.
 struct Quad {
     float x, y, z, w;
@@ -221,17 +223,21 @@ struct PackedPlane {
     }
 };
 
-// An opaque texture-backed packed layer for the filters made of bilinear taps (multisample, area):
-// `tex` is a second texture object over the layer's array that filters linearly and returns
-// channels as 0..1 (rectFilteredTextureDesc), so the texture unit blends the four texels of a tap
-// in one fetch instead of four fetches and three blends per channel. The unit places a tap with 8
-// fractional bits per axis (CUDA's linear filtering: 9-bit fixed-point weights), so a tap between
-// a black and a white texel can be about an 8-bit code off per axis. Over a filter's taps the
-// errors mostly cancel, but on one-pixel detail they can add up (the area filter's taps, about two
-// texels apart, all fall on the same phase of it): two 8-bit codes at most, as doc/NODES.md states
-// and tests/cuda/test_rect_filters.cu measures. Alpha layers keep PackedPlane: their colour is
+// A texture-backed plane for the filters made of bilinear taps (multisample, area): an opaque packed
+// layer's (DMA-BUF import), or a plane of a YUV layer in CUDA arrays (decoder surfaces). `tex` is a
+// second texture object over the plane's array that filters linearly and returns channels as 0..1
+// (rectFilteredTextureDesc), so the texture unit blends the four texels of a tap in one fetch
+// instead of four fetches and three blends per channel; a chroma pair comes back in one fetch too.
+// The unit places a tap with 8 fractional bits per axis (CUDA's linear filtering: 9-bit fixed-point
+// weights), so a tap between a texel at the bottom and one at the top of the code range can be
+// about 1/255 of that range off per axis, whatever the depth: the texels themselves are blended
+// in float. Over a filter's taps the errors mostly cancel, but on one-pixel detail they can add up
+// (the area filter's taps, about two texels apart, all fall on the same phase of it): two 8-bit
+// codes at most (eight codes on a 10-bit canvas), as doc/NODES.md states and
+// tests/cuda/test_rect_filters.cu measures. Alpha layers keep PackedPlane: their colour is
 // weighted by alpha before it is averaged, which the unit cannot do for a straight-alpha texture.
-struct PackedFilteredPlane {
+// Planes whose codes pass through a table before they are averaged (yuv_lut) keep LanePlane.
+struct FilteredTexturePlane {
     unsigned long long tex;
     int sx, sy, sw, sh;
     Quad load(int, int, int) const;   // never called: names the value the filters average
@@ -338,7 +344,8 @@ struct CubicA0Filter {
 template <int kN>
 struct MultisampleFilter {
     float fy, gx, gy;
-    __device__ __forceinline__ MultisampleFilter(const LanePlane &P, int oy, int dw, int dh)
+    template <class Plane>
+    __device__ __forceinline__ MultisampleFilter(const Plane &P, int oy, int dw, int dh)
         : MultisampleFilter(source_coord(oy, P.sh, dh), float(P.sw) / dw, float(P.sh) / dh) {}
     // Row coordinate `fy` and `xs`, `ys` source units per destination sample (the affine entries
     // pass the layer's footprint along u and v).
@@ -360,7 +367,8 @@ struct MultisampleFilter {
         // reproduce the tap positions exactly.
         return __fmul_rn(float(pattern[k][axis]), g);
     }
-    __device__ __forceinline__ float column(const LanePlane &P, int ox, int dw) const {
+    template <class Plane>
+    __device__ __forceinline__ float column(const Plane &P, int ox, int dw) const {
         return source_coord(ox, P.sw, dw);
     }
     template <class Plane>
@@ -383,7 +391,8 @@ struct MultisampleFilter {
 struct AreaFilter {
     float fy, sx, sy;
     int nx, ny;
-    __device__ __forceinline__ AreaFilter(const LanePlane &P, int oy, int dw, int dh)
+    template <class Plane>
+    __device__ __forceinline__ AreaFilter(const Plane &P, int oy, int dw, int dh)
         : AreaFilter(source_coord(oy, P.sh, dh), float(P.sw) / dw, float(P.sh) / dh) {}
     // Row coordinate `fy` and `xs`, `ys` source units per destination sample (the affine entries
     // pass the layer's footprint along u and v).
@@ -393,7 +402,8 @@ struct AreaFilter {
         sx = __fdiv_rn(xs, float(nx));
         sy = __fdiv_rn(ys, float(ny));
     }
-    __device__ __forceinline__ float column(const LanePlane &P, int ox, int dw) const {
+    template <class Plane>
+    __device__ __forceinline__ float column(const Plane &P, int ox, int dw) const {
         return source_coord(ox, P.sw, dw);
     }
     template <class Plane>
@@ -409,28 +419,60 @@ struct AreaFilter {
     }
 };
 
-// The lane groups of one thread from such a layer: sample, promote or demote (`gain`), limit to
-// the canvas codes (a cubic overshoots, and a demoted 1023 would round to 256) and round as a
-// stored sample.
-template <int kPx, int kLanes, class Filter>
-__device__ __forceinline__ void draw_filtered(float (*acc)[kLanes], const LanePlane &P, const Filter &F,
+// The lanes of one lane group under filter `F` at its `column`: a sample per lane, or, where the
+// texture unit returns the group's lanes together, one sample for all of them.
+template <int kLanes, class Filter, class Column>
+__device__ __forceinline__ void sample_group(const LanePlane &P, const Filter &F, const Column &column, float *out) {
+#pragma unroll
+    for (int c = 0; c < kLanes; ++c) out[c] = F.sample(P, column, c);
+}
+template <int kLanes, class Filter, class Column>
+__device__ __forceinline__ void sample_group(const FilteredTexturePlane &P, const Filter &F, const Column &column,
+                                             float *out) {
+    const Quad group = F.sample(P, column, 0);
+    out[0] = group.x;
+    if (kLanes > 1) out[1] = group.y;
+}
+
+// The lane groups of one thread from such a layer: sample, promote or demote (`gain`; for a
+// FilteredTexturePlane also what turns its 0..1 into codes), limit to the canvas codes (a cubic
+// overshoots, and a demoted 1023 would round to 256) and round as a stored sample.
+template <int kPx, int kLanes, class Plane, class Filter>
+__device__ __forceinline__ void draw_filtered(float (*acc)[kLanes], const Plane &P, const Filter &F,
                                               int X0, int ldx, int ldw, float gain, float maxv) {
 #pragma unroll
     for (int p = 0; p < kPx; ++p) {
         const int ox = X0 + p - ldx;
         if (ox < 0 || ox >= ldw) continue;
-        const auto column = F.column(P, ox, ldw);
+        float group[kLanes];
+        sample_group<kLanes>(P, F, F.column(P, ox, ldw), group);
 #pragma unroll
-        for (int c = 0; c < kLanes; ++c)
-            acc[p][c] = stored_code(min(max(F.sample(P, column, c) * gain, 0.f), maxv));
+        for (int c = 0; c < kLanes; ++c) acc[p][c] = stored_code(min(max(group[c] * gain, 0.f), maxv));
     }
+}
+
+// The same under the layer's `filter` when it is one made of bilinear taps (multisample, area), which
+// is all a FilteredTexturePlane can draw; false, drawing nothing, for any other. kFilters as in
+// composite_body: the 8 samples and the area are compiled only where it is above 1.
+template <int kPx, int kLanes, int kFilters, class Plane>
+__device__ __forceinline__ bool draw_tap_filtered(float (*acc)[kLanes], const Plane &P, int filter, int oy, int X0,
+                                                  int ldx, int ldw, int ldh, float gain, float maxv) {
+    if (filter == AVP_RECT_FILTER_MULTISAMPLE4)
+        draw_filtered<kPx, kLanes>(acc, P, MultisampleFilter<4>(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv);
+    else if (kFilters > 1 && filter == AVP_RECT_FILTER_AREA)
+        draw_filtered<kPx, kLanes>(acc, P, AreaFilter(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv);
+    else if (kFilters > 1 && filter == AVP_RECT_FILTER_MULTISAMPLE8)
+        draw_filtered<kPx, kLanes>(acc, P, MultisampleFilter<8>(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv);
+    else
+        return false;
+    return true;
 }
 
 // Every lane of a plane at source position (fx, fy), relative to its source rect, under a `filter`
 // made of bilinear taps (multisample, area); false, leaving `out` alone, for any other filter. `xs`,
 // `ys` are the source units the sample covers, `area_taps` the area filter's taps per axis at most.
 // Apart from filter_lanes below, this is all a plane that only has bilinear taps can draw
-// (PackedFilteredPlane).
+// (FilteredTexturePlane).
 template <int kLanes, class Plane, class Value>
 __device__ __forceinline__ bool tap_filter_lanes(int filter, const Plane &P, float fx, float fy, float xs, float ys,
                                                  Value *out, int area_taps = 16) {
@@ -481,11 +523,11 @@ __device__ __forceinline__ void filter_lanes(int filter, float param, const Plan
 // filter averages premultiplied colour (PackedPlane), so this divides the alpha back out; a cubic's
 // overshoot is limited to the codes and to alpha 0..1. `blend`: the layer uses its alpha; without
 // it the alpha returned is 1. An opaque texture layer that came with a filtering texture (src[1])
-// takes its multisample and area taps from the texture unit (PackedFilteredPlane).
+// takes its multisample and area taps from the texture unit (FilteredTexturePlane).
 __device__ __forceinline__ float sample_packed_filtered(const AvpRectLayer &L, bool blend, float fx, float fy, float xs,
                                                         float ys, float *rgb, int area_taps = 16) {
     if (L.kind == AVP_RECT_KIND_RGB_TEX && L.src[1]) {
-        const PackedFilteredPlane H{L.src[1], L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
+        const FilteredTexturePlane H{L.src[1], L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
         Quad v;
         if (tap_filter_lanes<1>(L.filter, H, fx, fy, xs, ys, &v, area_taps)) {
             // The mean is in memory order and 0..1: one channel pick per result, not per texel.
@@ -642,21 +684,25 @@ __device__ __forceinline__ void composite_body(
                 const float mul = L.mul;
                 if (kFilters && (L.yuv_lut || L.filter != AVP_RECT_FILTER_BILINEAR || L.kind == AVP_RECT_KIND_DEMOTE)) {
                     // One branch per layer and thread; the sample loops below it are fixed.
+                    const float gain = L.kind == AVP_RECT_KIND_YUV ? 1.f : mul;
+                    // An array source that came with filtering textures takes its multisample and
+                    // area taps from the texture unit; 0..1 is the whole range of the stored words.
+                    if (kArrays && L.yuv_filtered[plane]) {
+                        const FilteredTexturePlane H = {L.yuv_filtered[plane], sx, sy, sw, sh};
+                        const float codes = bytes == 2 ? 65535.f / float(1 << shift) : 255.f;
+                        if (draw_tap_filtered<px, lanes, kFilters>(acc, H, L.filter, oy, X0, ldx, ldw, ldh, codes * gain, maxv))
+                            continue;
+                    }
                     const LanePlane P = {src, kArrays && L.yuv_texture, pitch, sx, sy, sw, sh, lanes, bytes, shift,
                                          L.yuv_lut ? L.lut[plane] : nullptr};
-                    const float gain = L.kind == AVP_RECT_KIND_YUV ? 1.f : mul;
                     if (L.filter == AVP_RECT_FILTER_BILINEAR)
                         draw_filtered<px, lanes>(acc, P, BilinearFilter(P, oy, ldh), X0, ldx, ldw, gain, maxv);
                     else if (L.filter == AVP_RECT_FILTER_BICUBIC_A0)
                         draw_filtered<px, lanes>(acc, P, CubicA0Filter(P, oy, ldh), X0, ldx, ldw, gain, maxv);
-                    else if (L.filter == AVP_RECT_FILTER_MULTISAMPLE4)
-                        draw_filtered<px, lanes>(acc, P, MultisampleFilter<4>(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv);
                     else if (kFilters > 1 && L.filter == AVP_RECT_FILTER_BICUBIC)
                         draw_filtered<px, lanes>(acc, P, CubicFilter(P, oy, ldh, L.filter_param), X0, ldx, ldw, gain, maxv);
-                    else if (kFilters > 1 && L.filter == AVP_RECT_FILTER_AREA)
-                        draw_filtered<px, lanes>(acc, P, AreaFilter(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv);
-                    else if (kFilters > 1)
-                        draw_filtered<px, lanes>(acc, P, MultisampleFilter<8>(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv);
+                    else
+                        draw_tap_filtered<px, lanes, kFilters>(acc, P, L.filter, oy, X0, ldx, ldw, ldh, gain, maxv);
                     continue;
                 }
                 const RowTaps taps = row_taps(sy, sh, oy, ldh);
