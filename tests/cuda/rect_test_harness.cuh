@@ -1,6 +1,7 @@
 #pragma once
 // Shared by the rect kernel's NVIDIA tests (test_rect_filters.cu, test_rect_affine.cu): semiplanar
-// noise frames held as host bytes, linear device buffers and CUarray plane textures; a canvas the
+// frames (noise, or codes a test chooses) held as host bytes, linear device buffers and CUarray plane
+// textures, the exact ones and the ones the texture unit filters; a canvas the
 // kernel entries draw into; the CPU reference samplers (bilinear, cubic, multisample) that
 // reproduce the kernel's tap positions in float; and the affine entries' coverage and packed-layer
 // reference. Include after the kernel source and cuda_rect_sampler.h.
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -38,14 +40,15 @@ static int decode(const unsigned char *at, const Format &format) {
     return word >> format.shift;
 }
 
-// A semiplanar frame of noise held three ways: host bytes for the reference, linear device
-// buffers (padded pitch) and a multi-planar CUarray behind the production plane textures.
+// A semiplanar frame held three ways: host bytes for the reference, linear device buffers (padded
+// pitch) and a multi-planar CUarray behind the production plane textures: `texture` reads exact
+// codes, `filtered` is the view the texture unit filters (cuda_array_textures.hpp makes both).
 struct Frame {
     const Format &format;
     int width, height, pitch;
     std::array<std::vector<unsigned char>, 2> host;
     std::array<CUdeviceptr, 2> linear{};
-    std::array<CUtexObject, 2> texture{};
+    std::array<CUtexObject, 2> texture{}, filtered{};
     CUarray array = nullptr;
 
     int rows(int plane) const { return plane ? (height + (1 << format.sub_y) - 1) >> format.sub_y : height; }
@@ -54,7 +57,11 @@ struct Frame {
         return decode(&host[plane][size_t(y) * pitch + (x * (plane ? 2 : 1) + c) * format.bytes], format);
     }
 
+    // Noise over the whole code range.
     Frame(const Format &fmt, int w, int h, std::mt19937 &rng)
+        : Frame(fmt, w, h, [&rng, &fmt](int, int, int) { return int(rng() % (256u << (fmt.depth - 8))); }) {}
+    // `code(plane, x, y)`: the code of stored sample x of row y (a chroma row interleaves U and V).
+    Frame(const Format &fmt, int w, int h, const std::function<int(int, int, int)> &code)
         : format(fmt), width(w), height(h), pitch((w * fmt.bytes + 63) / 64 * 64 + 64) {
         CUDA_ARRAY3D_DESCRIPTOR desc{};
         desc.Width = w;
@@ -69,9 +76,9 @@ struct Frame {
                 for (int x = 0; x < w; ++x) {
                     unsigned char *at = &host[p][size_t(y) * pitch + x * fmt.bytes];
                     if (fmt.bytes == 1) {
-                        *at = static_cast<unsigned char>(rng());
+                        *at = static_cast<unsigned char>(code(int(p), x, y));
                     } else {
-                        const uint16_t word = uint16_t((rng() % 1024) << fmt.shift);
+                        const uint16_t word = uint16_t(code(int(p), x, y) << fmt.shift);
                         std::memcpy(at, &word, 2);
                     }
                 }
@@ -92,10 +99,13 @@ struct Frame {
             CUDA_TEXTURE_DESC sampler;
             avp::mixer::rectTextureDesc(plane, resource, sampler);
             check(cuTexObjectCreate(&texture[p], &resource, &sampler, nullptr), "create plane texture");
+            avp::mixer::rectFilteredTextureDesc(plane, resource, sampler);
+            check(cuTexObjectCreate(&filtered[p], &resource, &sampler, nullptr), "create filtered plane texture");
         }
     }
     ~Frame() {
-        for (auto handle : texture) if (handle) cuTexObjectDestroy(handle);
+        for (const auto &handles : {texture, filtered})
+            for (auto handle : handles) if (handle) cuTexObjectDestroy(handle);
         for (auto pointer : linear) if (pointer) cuMemFree(pointer);
         if (array) cuArrayDestroy(array);
     }
@@ -113,7 +123,9 @@ struct Draw {
     float param = 0.f;
 };
 
-static AvpRectLayer entry(const Draw &draw, const Format &canvas, bool arrays) {
+// `hardware`: an array source also brings its filtering textures, as the host gives them to a layer
+// under multisample or area.
+static AvpRectLayer entry(const Draw &draw, const Format &canvas, bool arrays, bool hardware = false) {
     const Frame &source = *draw.source;
     AvpRectLayer out{};
     out.kind = &source.format == &canvas ? AVP_RECT_KIND_YUV
@@ -127,6 +139,7 @@ static AvpRectLayer entry(const Draw &draw, const Format &canvas, bool arrays) {
     for (int p = 0; p < 2; ++p) {
         const int src_y = p ? source.format.sub_y : 0, dst_y = p ? canvas.sub_y : 0;
         out.src[p] = arrays ? source.texture[p] : source.linear[p];
+        if (arrays && hardware && draw.filter >= AVP_RECT_FILTER_MULTISAMPLE4) out.yuv_filtered[p] = source.filtered[p];
         out.src_pitch[p] = arrays ? 0 : source.pitch;
         out.sx[p] = draw.cx >> p; out.sy[p] = draw.cy >> src_y;
         out.sw[p] = draw.cw >> p; out.sh[p] = draw.ch >> src_y;
@@ -136,9 +149,10 @@ static AvpRectLayer entry(const Draw &draw, const Format &canvas, bool arrays) {
     return out;
 }
 
-static std::vector<AvpRectLayer> table(const std::vector<Draw> &draws, const Format &canvas, bool arrays) {
+static std::vector<AvpRectLayer> table(const std::vector<Draw> &draws, const Format &canvas, bool arrays,
+                                       bool hardware = false) {
     std::vector<AvpRectLayer> out;
-    for (const Draw &draw : draws) out.push_back(entry(draw, canvas, arrays));
+    for (const Draw &draw : draws) out.push_back(entry(draw, canvas, arrays, hardware));
     return out;
 }
 

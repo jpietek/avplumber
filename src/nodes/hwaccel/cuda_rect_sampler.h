@@ -1,5 +1,6 @@
 #pragma once
-// How a packed 8-bit RGBA CUDA array is exposed to the compositor's *_TEX layers.
+// How a packed 8-bit RGBA CUDA array is exposed to the compositor's *_TEX layers, and
+// a decoder surface's plane array to its YUV layers (cuda_array_textures.hpp).
 // The kernel fetches tex2D<uchar4> at integer texel centres, so the texture must
 // return elements (CU_TRSF_READ_AS_INTEGER) with point filtering and unnormalized
 // coordinates. Without the flag the unit promotes texels to unit-range floats and
@@ -23,10 +24,11 @@ inline void rectTextureDesc(CUarray array, CUDA_RESOURCE_DESC &res, CUDA_TEXTURE
     td.flags = CU_TRSF_READ_AS_INTEGER;
 }
 
-// A second view of such an array for the kernel's PackedFilteredPlane: the texture unit blends the
+// A second view of such an array for the kernel's FilteredTexturePlane: the texture unit blends the
 // four texels around a position (unnormalized coordinates, texel centres at +0.5) and returns
-// channels as 0..1 floats. Its blend weights have 8 fractional bits, so only the filters that
-// average several taps of an opaque layer read through it.
+// channels as 0..1 floats (the whole range of the stored bytes or 16-bit words). Its blend weights
+// have 8 fractional bits, so only the filters that average several taps of an opaque layer read
+// through it.
 inline void rectFilteredTextureDesc(CUarray array, CUDA_RESOURCE_DESC &res, CUDA_TEXTURE_DESC &td) {
     rectTextureDesc(array, res, td);
     td.filterMode = CU_TR_FILTER_MODE_LINEAR;

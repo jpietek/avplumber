@@ -43,6 +43,11 @@ int plane0Lanes(AVPixelFormat fmt) {
     return lanes;
 }
 
+/// The filters made of bilinear taps, which the texture unit can take (FilteredTexturePlane).
+bool isTapFilter(int filter) {
+    return filter == AVP_RECT_FILTER_MULTISAMPLE4 || filter == AVP_RECT_FILTER_MULTISAMPLE8 || filter == AVP_RECT_FILTER_AREA;
+}
+
 /// Table code of the filter that draws a resolved layer.
 int tableFilter(const LayerSpec &layer) {
     switch (drawFilter(layer)) {
@@ -242,11 +247,9 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
             out.kind = blend ? AVP_RECT_KIND_RGBA_TEX : AVP_RECT_KIND_RGB_TEX;
             out.src[0] = tex->tex;
             // The texture unit takes the bilinear taps of an opaque layer's multisample or area
-            // filter (8-bit tap weights: cuda_rect_scale.cu, PackedFilteredPlane). A blended layer
+            // filter (8-bit tap weights: cuda_rect_scale.cu, FilteredTexturePlane). A blended layer
             // averages colour weighted by alpha, and the cubics and bilinear draw exact texels.
-            if (!blend && (out.filter == AVP_RECT_FILTER_MULTISAMPLE4 || out.filter == AVP_RECT_FILTER_MULTISAMPLE8 ||
-                           out.filter == AVP_RECT_FILTER_AREA))
-                out.src[1] = filteredFrameTexture(src);
+            if (!blend && isTapFilter(out.filter)) out.src[1] = filteredFrameTexture(src);
         } else {
             out.kind = blend ? AVP_RECT_KIND_RGBA : AVP_RECT_KIND_RGB;
             out.src[0] = (unsigned long long)(uintptr_t)src->data[0];
@@ -283,10 +286,21 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
         if (const char *hdr = hdrOnEightBitCanvas(src->color_trc, sw_fmt))
             throw Error(hdrOnEightBitError("cuda_rect_overlay", hdr));
     const AVPixelFormat geometry_fmt = promote || demote ? src_sw_fmt : sw_fmt;
+    // Chosen here, once per layer; the kernel only follows the table. Packed canvases have no
+    // filter entry and stay bilinear.
+    out.filter = planes > 1 ? tableFilter(L) : AVP_RECT_FILTER_BILINEAR;
+    out.filter_param = -L.filter.bicubic_param;
     const std::array<CUtexObject, 2> *textures = nullptr;
     if (array) {
         if (!array_textures_) array_textures_ = std::make_unique<RectArrayTextures>();
         textures = &array_textures_->get(src, cuda_dev_->cuda_ctx);
+        // The texture unit takes the bilinear taps of a decoder surface's multisample or area filter
+        // too (8-bit tap weights: cuda_rect_scale.cu, FilteredTexturePlane). It cannot pass codes
+        // through a table before blending them, and the affine entries draw exact texels.
+        if (isTapFilter(out.filter) && !out.yuv_lut && !op.transform) {
+            const auto &filtered = array_textures_->filtered(src, cuda_dev_->cuda_ctx);
+            std::copy(filtered.begin(), filtered.end(), out.yuv_filtered);
+        }
     }
     out.kind = demote ? AVP_RECT_KIND_DEMOTE : promote ? AVP_RECT_KIND_PROMOTE : AVP_RECT_KIND_YUV;
     out.yuv_texture = array;
@@ -295,10 +309,6 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
     const AVPixFmtDescriptor *sd = av_pix_fmt_desc_get(geometry_fmt);
     // 2^(canvas depth - source depth): 4 for NV12 on P010, 0.25 for P010 on NV12.
     out.mul = promote || demote ? std::ldexp(1.f, dd->comp[0].depth - sd->comp[0].depth) : 1.f;
-    // Chosen here, once per layer; the kernel only follows the table. Packed canvases have no
-    // filter entry and stay bilinear.
-    out.filter = planes > 1 ? tableFilter(L) : AVP_RECT_FILTER_BILINEAR;
-    out.filter_param = -L.filter.bicubic_param;
     for (int p = 0; p < planes; ++p) {
         if (!array && !src->data[p])
             throw Error("cuda_rect_overlay: source frame lacks plane " + std::to_string(p));

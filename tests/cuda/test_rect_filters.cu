@@ -5,8 +5,10 @@
 // Every sample a filtered or demoted layer draws is compared with a CPU reference of the same
 // formulas, for 2x enlarging, 3:1 and 1.5:1 shrinking, crops, rects partly off the canvas,
 // NV12/P010/P210 and the depth promotions and demotions; linear buffers and CUarray planes must
-// agree byte for byte. A 10-bit frame copied 1:1 onto NV12 must be min(255, (v + 2) >> 2) of
-// every code. The *_filter entries are also drawn against the existing entries for tables
+// agree byte for byte. CUarray planes whose multisample or area taps the texture unit filters must
+// stay within its bound of the exact taps, on noise and on a one-pixel checker of the code range's
+// ends, and be the same through every entry that draws arrays. A 10-bit frame copied 1:1 onto NV12
+// must be min(255, (v + 2) >> 2) of every code. The *_filter entries are also drawn against the existing entries for tables
 // without a filter, and each filter is timed on 1920x1080 -> 640x360 and 1280x720 -> 1920x1080.
 //   nvcc -std=c++17 -O2 tests/cuda/test_rect_filters.cu -lcuda -o /tmp/test_rect_filters
 #include <cuda.h>
@@ -83,6 +85,60 @@ static void compare(const Canvas &out, const AvpRectLayer &layer, const Frame &s
                 }
 }
 
+// A layer whose multisample or area taps the texture unit filtered (`hardware`: an opaque packed
+// texture, or a YUV layer's CUarray planes), against the reference and against the same layer drawn
+// from exact texels (`exact`). The unit
+// places each tap with 8 fractional bits, so its codes are near the exact ones, not equal.
+struct HardwareTally {
+    size_t samples = 0, differing = 0;
+    double from_reference = 0, worst_reference = 0;   // sum and largest distance to the unrounded reference
+    long from_exact = 0;                              // sum of code differences to the exact taps
+    int worst_exact = 0;
+};
+// `reference(p, x, y, c, want)`: the layer's unrounded value there, false where it draws nothing.
+template <class Reference>
+static void compareHardware(const Canvas &hardware, const Canvas &exact, const Reference &reference, const std::string &what,
+                            HardwareTally &tally) {
+    for (int p = 0; p < 2; ++p)
+        for (int y = 0; y < (p ? exact.uv_rows : exact.height); ++y)
+            for (int x = 0; x < (p ? exact.width / 2 : exact.width); ++x)
+                for (int c = 0; c < (p ? 2 : 1); ++c) {
+                    const int got = hardware.code(p, x, y, c), was = exact.code(p, x, y, c);
+                    double want;
+                    if (!reference(p, x, y, c, want)) {
+                        if (got != exact.clearCode(p))
+                            throw std::runtime_error(what + ": the filtering texture drew where the layer draws nothing");
+                        continue;
+                    }
+                    ++tally.samples;
+                    tally.from_reference += std::abs(got - want);
+                    tally.worst_reference = std::max(tally.worst_reference, std::abs(got - want));
+                    tally.from_exact += std::abs(got - was);
+                    tally.worst_exact = std::max(tally.worst_exact, std::abs(got - was));
+                    if (got != was) ++tally.differing;
+                }
+}
+
+// Prints the texture unit's tally for `what` and throws when its taps are further from the exact
+// ones than kHardwareMean codes on average or kHardwareWorst at most. Both are 8-bit codes, scaled to
+// the canvas's depth (the unit's weights are as coarse for a 10-bit plane, so its 10-bit codes are off
+// by four times as many): a tap between a black and a white texel can be a code off per axis, and
+// the area filter's taps, about two texels apart, can all be off the same way on one-pixel detail.
+static constexpr double kHardwareMean = 0.5;
+static constexpr int kHardwareWorst = 2;
+static void reportHardware(const HardwareTally &h, const std::string &what, const Format &canvas_format) {
+    if (!h.samples) return;
+    const int scale = 1 << (canvas_format.depth - 8);
+    const double mean_exact = double(h.from_exact) / h.samples;
+    std::printf("PASS %s, texture unit's taps: %.2f%% of %zu samples differ from the exact taps, by %.4f codes on average "
+                "and %d at most; from the reference %.4f on average, %.4f at most\n",
+                what.c_str(), 100. * h.differing / h.samples, h.samples, mean_exact, h.worst_exact,
+                h.from_reference / h.samples, h.worst_reference);
+    if (mean_exact > kHardwareMean * scale || h.worst_exact > kHardwareWorst * scale)
+        throw std::runtime_error(what + ": the texture unit's taps are further from the exact ones than its 8-bit tap weights "
+                                 "explain");
+}
+
 struct Geometry { const char *name; int cx, cy, cw, ch, dx, dy, dw, dh; };
 struct Filter { const char *name; int code; float param; };
 
@@ -117,9 +173,14 @@ static Kernel filterKernel(const Filter &filter, bool arrays) {
     return arrays ? composite_planes_yuv_array_filter : composite_planes_yuv_filter;
 }
 
-static void verifyFilters(const Frame &source, const Format &canvas_format) {
+// `content` names what the source holds. Under the filters made of bilinear taps the CUarray planes
+// are drawn a second time with their filtering textures (FilteredTexturePlane in the kernel).
+static void verifyFilters(const Frame &source, const Format &canvas_format, const char *content = "noise") {
     for (const Filter &filter : filters) {
         Tally tally;
+        HardwareTally hardware_tally;
+        const bool taps = filter.code == AVP_RECT_FILTER_MULTISAMPLE4 || filter.code == AVP_RECT_FILTER_MULTISAMPLE8 ||
+                          filter.code == AVP_RECT_FILTER_AREA;
         for (const Geometry &g : geometries) {
             const Draw draw{&source, g.cx, g.cy, g.cw, g.ch, g.dx, g.dy, g.dw, g.dh, filter.code, filter.param};
             const std::string what = std::string(source.format.name) + " -> " + canvas_format.name + ", " + filter.name + ", " + g.name;
@@ -129,11 +190,27 @@ static void verifyFilters(const Frame &source, const Format &canvas_format) {
             compare(linear, layer, source, what, tally);
             arrays.draw(filterKernel(filter, true), {entry(draw, canvas_format, true)});
             if (arrays.pixels != linear.pixels) throw std::runtime_error(what + ": array and linear sources differ");
+            if (!taps) continue;
+            const AvpRectLayer filtered = entry(draw, canvas_format, true, true);
+            Canvas hardware(canvas_format, 512, 288);
+            hardware.draw(filterKernel(filter, true), {filtered});
+            compareHardware(hardware, linear,
+                            [&](int p, int x, int y, int c, double &want) { return reference(layer, source, canvas_format, p, x, y, c, want); },
+                            what, hardware_tally);
+            // Every entry that draws arrays under this filter takes the same taps.
+            for (Kernel other : {Kernel(composite_planes_yuv_wide_filter), Kernel(composite_planes_filter), Kernel(composite_planes_affine)}) {
+                Canvas again(canvas_format, 512, 288);
+                again.draw(other, {filtered});
+                if (again.pixels != hardware.pixels)
+                    throw std::runtime_error(what + ": the filtering textures draw differently through another entry");
+            }
         }
-        std::printf("PASS %s -> %s, %-16s %zu samples in %zu geometries: %zu on the other side of a rounding tie, "
+        std::printf("PASS %s (%s) -> %s, %-16s %zu samples in %zu geometries: %zu on the other side of a rounding tie, "
                     "largest distance from the reference %.4f codes, %zu at a code limit; arrays identical\n",
-                    source.format.name, canvas_format.name, filter.name, tally.samples, std::size(geometries),
+                    source.format.name, content, canvas_format.name, filter.name, tally.samples, std::size(geometries),
                     tally.off_tie, tally.worst, tally.limited);
+        reportHardware(hardware_tally, std::string(source.format.name) + " (" + content + ") arrays -> " + canvas_format.name +
+                                           ", " + filter.name, canvas_format);
     }
 }
 
@@ -473,58 +550,6 @@ static const Filter packed_filters[] = {
     {"bicubic A=-0.5", AVP_RECT_FILTER_BICUBIC, -0.5f},
 };
 
-// An opaque texture layer whose multisample or area taps the texture unit filtered (`hardware`),
-// against the reference and against the same layer drawn from exact texels (`exact`). The unit
-// places each tap with 8 fractional bits, so its codes are near the exact ones, not equal.
-struct HardwareTally {
-    size_t samples = 0, differing = 0;
-    double from_reference = 0, worst_reference = 0;   // sum and largest distance to the unrounded reference
-    long from_exact = 0;                              // sum of code differences to the exact taps
-    int worst_exact = 0;
-};
-// `reference(p, x, y, c, want)`: the layer's unrounded value there, false where it draws nothing.
-template <class Reference>
-static void compareHardware(const Canvas &hardware, const Canvas &exact, const Reference &reference, const std::string &what,
-                            HardwareTally &tally) {
-    for (int p = 0; p < 2; ++p)
-        for (int y = 0; y < (p ? exact.uv_rows : exact.height); ++y)
-            for (int x = 0; x < (p ? exact.width / 2 : exact.width); ++x)
-                for (int c = 0; c < (p ? 2 : 1); ++c) {
-                    const int got = hardware.code(p, x, y, c), was = exact.code(p, x, y, c);
-                    double want;
-                    if (!reference(p, x, y, c, want)) {
-                        if (got != exact.clearCode(p))
-                            throw std::runtime_error(what + ": the filtering texture drew where the layer draws nothing");
-                        continue;
-                    }
-                    ++tally.samples;
-                    tally.from_reference += std::abs(got - want);
-                    tally.worst_reference = std::max(tally.worst_reference, std::abs(got - want));
-                    tally.from_exact += std::abs(got - was);
-                    tally.worst_exact = std::max(tally.worst_exact, std::abs(got - was));
-                    if (got != was) ++tally.differing;
-                }
-}
-
-// Prints the texture unit's tally for `what` and throws when its taps are further from the exact
-// ones than kHardwareMean codes on average or kHardwareWorst at most. Both are 8-bit codes, scaled to
-// the canvas's depth: a tap between a black and a white texel can be a code off per axis, and the
-// area filter's taps, about two texels apart, can all be off the same way on one-pixel detail.
-static constexpr double kHardwareMean = 0.5;
-static constexpr int kHardwareWorst = 2;
-static void reportHardware(const HardwareTally &h, const std::string &what, const Format &canvas_format) {
-    if (!h.samples) return;
-    const int scale = 1 << (canvas_format.depth - 8);
-    const double mean_exact = double(h.from_exact) / h.samples;
-    std::printf("PASS %s, texture unit's taps: %.2f%% of %zu samples differ from the exact taps, by %.4f codes on average "
-                "and %d at most; from the reference %.4f on average, %.4f at most\n",
-                what.c_str(), 100. * h.differing / h.samples, h.samples, mean_exact, h.worst_exact,
-                h.from_reference / h.samples, h.worst_reference);
-    if (mean_exact > kHardwareMean * scale || h.worst_exact > kHardwareWorst * scale)
-        throw std::runtime_error(what + ": the texture unit's taps are further from the exact ones than its 8-bit tap weights "
-                                 "explain");
-}
-
 // The affine entry draws a table without an affine layer as the filter entry does, except that a
 // filtered packed layer's chroma may land a code apart near a rounding tie: nvcc contracts the float
 // arithmetic of its chroma block differently in the two entries. Counts the chroma samples drawn and
@@ -808,10 +833,10 @@ static void verifyPacked(std::mt19937 &rng) {
 
 // Median and 90th percentile of 200 launches of one full-canvas layer (table already on the device).
 static void timeLayer(const char *label, const Frame &source, const Format &canvas_format, int cw, int ch,
-                      Kernel kernel, const Filter &filter, bool arrays) {
+                      Kernel kernel, const Filter &filter, bool arrays, bool hardware = false) {
     Canvas canvas(canvas_format, cw, ch);
     canvas.upload({entry({&source, 0, 0, source.width, source.height, 0, 0, cw, ch, filter.code, filter.param},
-                         canvas_format, arrays)});
+                         canvas_format, arrays, hardware)});
     CUevent start, stop;
     check(cuEventCreate(&start, CU_EVENT_DEFAULT), "event");
     check(cuEventCreate(&stop, CU_EVENT_DEFAULT), "event");
@@ -828,7 +853,7 @@ static void timeLayer(const char *label, const Frame &source, const Format &canv
         ms.push_back(elapsed);
     }
     std::sort(ms.begin(), ms.end());
-    std::printf("%-34s %-22s median %.3f ms  p90 %.3f ms\n", label, filter.name, ms[ms.size() / 2], ms[ms.size() * 9 / 10]);
+    std::printf("%-48s %-22s median %.3f ms  p90 %.3f ms\n", label, filter.name, ms[ms.size() / 2], ms[ms.size() * 9 / 10]);
     cuEventDestroy(start);
     cuEventDestroy(stop);
 }
@@ -857,8 +882,12 @@ static void timings(std::mt19937 &rng) {
                 const std::string label = std::string(c.name) + " " + format->name + (arrays ? " array" : " linear");
                 timeLayer(label.c_str(), source, *format, c.cw, c.ch,
                           arrays ? composite_planes_yuv_array : composite_planes_yuv, plain, arrays);
-                for (const Filter &filter : filters)
+                for (const Filter &filter : filters) {
                     timeLayer(label.c_str(), source, *format, c.cw, c.ch, filterKernel(filter, arrays), filter, arrays);
+                    if (arrays && filter.code >= AVP_RECT_FILTER_MULTISAMPLE4)
+                        timeLayer((label + ", texture unit").c_str(), source, *format, c.cw, c.ch, filterKernel(filter, true),
+                                  filter, true, true);
+                }
             }
         }
 }
@@ -885,6 +914,19 @@ int main(int argc, char **argv) {
                 for (const Frame *source : deeper) verifyDemoteCopy(*source, NV12);
                 for (const auto &[source, canvas_format] : pairs) verifyFilters(*source, *canvas_format);
                 for (const Frame *source : deeper) verifyFilters(*source, NV12);
+                // The texture unit's worst case, as for packed layers: every tap straddles the lowest
+                // and the highest code. Same depth, promoted and demoted.
+                auto checker = [](const Format &format) {
+                    return [&format](int plane, int x, int y) {
+                        return ((plane ? x / 2 : x) + y) % 2 ? (256 << (format.depth - 8)) - 1 : 0;
+                    };
+                };
+                const Frame nv12_checker(NV12, 240, 144, checker(NV12)), p010_checker(P010, 240, 144, checker(P010)),
+                    p210_checker(P210, 240, 144, checker(P210));
+                for (const auto &[source, canvas_format] : std::initializer_list<std::pair<const Frame *, const Format *>>{
+                         {&nv12_checker, &NV12}, {&p010_checker, &P010}, {&p210_checker, &P210}, {&nv12_checker, &P010},
+                         {&p010_checker, &NV12}})
+                    verifyFilters(*source, *canvas_format, "1-px checker");
                 for (const auto &[source, canvas_format] : pairs) verifyEntries(*source, *source, *canvas_format, key);
                 for (const Frame *source : deeper) verifyEntries(*source, nv12, NV12, key);
             }
