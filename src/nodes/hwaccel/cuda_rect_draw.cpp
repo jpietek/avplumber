@@ -120,6 +120,7 @@ void CudaRectDraw::ensureKernels() {
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_array_filter_kernel_, module_, "composite_planes_yuv_array_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_wide_filter_kernel_, module_, "composite_planes_yuv_wide_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_filter_kernel_, module_, "composite_planes_filter")) ||
+        AVP_CHECK_CU(cuModuleGetFunction(&composite_rgb_filter_kernel_, module_, "composite_planes_rgb_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_affine_kernel_, module_, "composite_planes_yuv_affine")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_affine_kernel_, module_, "composite_planes_affine")))
         throw Error("cuda_rect_overlay: cannot load the composite kernel");
@@ -155,7 +156,7 @@ void CudaRectDraw::unload() {
         composite_kernel_ = composite_yuv_kernel_ = composite_packed_kernel_ = composite_opacity_kernel_ = nullptr;
         composite_array_kernel_ = composite_yuv_array_kernel_ = composite_opacity_array_kernel_ = nullptr;
         composite_yuv_filter_kernel_ = composite_yuv_array_filter_kernel_ = composite_filter_kernel_ = nullptr;
-        composite_yuv_wide_filter_kernel_ = nullptr;
+        composite_yuv_wide_filter_kernel_ = composite_rgb_filter_kernel_ = nullptr;
     }
 }
 
@@ -232,8 +233,9 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
         const bool blend = L.blend && a_off >= 0;
         out.step = rgb_step; out.r_off = r_off; out.g_off = g_off; out.b_off = b_off; out.a_off = a_off;
         out.mul = blend ? L.opacity : 1.f;
-        // Only YUV canvases get here (isRgbToYuvConvertible), and only the full filter entry draws a
-        // packed layer under a filter other than bilinear: the table's rgb kind selects it.
+        // Only YUV canvases get here (isRgbToYuvConvertible), and only composite_planes_rgb_filter
+        // and the affine entry draw a packed layer under a filter other than bilinear: the table's
+        // rgb_filter kind selects the former.
         out.filter = tableFilter(L);
         out.filter_param = -L.filter.bicubic_param;
 #if LIBAVUTIL_VERSION_MAJOR >= 60
@@ -353,10 +355,13 @@ std::string CudaRectDraw::sourceProblem(const DrawOp &op, const AvpRectLayer &en
     const AVFrame *src = op.src->raw();
     const bool packed = entry.kind >= AVP_RECT_KIND_RGB;
     const bool textures = entry.kind == AVP_RECT_KIND_RGB_TEX || entry.kind == AVP_RECT_KIND_RGBA_TEX || entry.yuv_texture;
-    // A packed layer has one plane. Its filtering texture (src[1]) is not asked about: the importer
-    // makes and destroys it with the plane's texture (cuda_rect_texture.h), so the plane's check
-    // covers it without a second driver query per draw; over linear memory, linear_textures_ has
-    // just matched it to the plane's allocation.
+    // A packed layer has one plane. The texture in src[1] that filters the same pixels is not asked
+    // about, as every call here queues behind the driver: its importer makes and destroys it
+    // together with src[0]'s (cuda_rect_texture.h), so it is live whenever that one is. That holds
+    // while the frame's buffer pins the importer's entry, as it does for every frame the importer
+    // emits; a descriptor copied onto a frame without that buffer is as unsafe for src[0], whose
+    // freed handle the driver may have given to another texture by the time it is asked. Over
+    // linear memory, linear_textures_ has just matched it to the plane's allocation.
     const int planes = packed ? 1 : av_pix_fmt_count_planes(canvas_.sw_fmt);
     const AVPixFmtDescriptor *sd = av_pix_fmt_desc_get(frameSwFormat(*op.src));
     std::ostringstream why;
@@ -480,6 +485,7 @@ int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, con
         kinds.array = kinds.array || entry.yuv_texture;
         kinds.affine = kinds.affine || entry.affine;
         kinds.rgb = kinds.rgb || entry.kind >= AVP_RECT_KIND_RGB;
+        kinds.rgb_filter = kinds.rgb_filter || (entry.kind >= AVP_RECT_KIND_RGB && entry.filter != AVP_RECT_FILTER_BILINEAR);
         const bool fades = entry.kind >= AVP_RECT_KIND_RGB && entry.mul < 1.f;   // only a blended RGBA mul is below 1
         kinds.fade = kinds.fade || fades;
         // Not an error: a key without alpha (or on a packed canvas) still cuts cleanly.
@@ -487,7 +493,7 @@ int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, con
             logstream << "cuda_rect_overlay: a faded layer is not a blended RGBA source; drawing it opaque";
         // A demoted layer needs the filter entries' code limit whatever its filter.
         kinds.filter = kinds.filter || entry.yuv_lut || entry.filter != AVP_RECT_FILTER_BILINEAR || entry.kind == AVP_RECT_KIND_DEMOTE;
-        // The 4x4 cubic, the 8 samples and the area are compiled into the full filter entry only.
+        // The 4x4 cubic, the 8 samples and the area are left out of the two lean filter entries.
         kinds.wide = kinds.wide || entry.filter == AVP_RECT_FILTER_BICUBIC || entry.filter == AVP_RECT_FILTER_MULTISAMPLE8 ||
                      entry.filter == AVP_RECT_FILTER_AREA;
         // Not an error either; `auto` is not named here, it simply finds nothing to choose.
@@ -539,7 +545,8 @@ void CudaRectDraw::launch(CUstream stream, const TableKinds &kinds, CUdeviceptr 
     // A table without a transformed, filtered or demoted layer takes the entries it always took.
     using Entry = avp::mixer::CompositeEntry;
     CUfunction kernel = nullptr;
-    switch (avp::mixer::compositeEntry(kinds, planes)) {
+    const Entry entry = avp::mixer::compositeEntry(kinds, planes);
+    switch (entry) {
     case Entry::Packed4: kernel = composite_packed_kernel_; break;
     case Entry::Yuv: kernel = composite_yuv_kernel_; break;
     case Entry::YuvArray: kernel = composite_yuv_array_kernel_; break;
@@ -551,12 +558,13 @@ void CudaRectDraw::launch(CUstream stream, const TableKinds &kinds, CUdeviceptr 
     case Entry::YuvArrayFilter: kernel = composite_yuv_array_filter_kernel_; break;
     case Entry::YuvWideFilter: kernel = composite_yuv_wide_filter_kernel_; break;
     case Entry::Filter: kernel = composite_filter_kernel_; break;
+    case Entry::RgbFilter: kernel = composite_rgb_filter_kernel_; break;
     case Entry::YuvAffine: kernel = composite_yuv_affine_kernel_; break;
     case Entry::Affine: kernel = composite_affine_kernel_; break;
     }
-    // 128x8 luma tiles per block; gridDim.z spans the planes, except for the full filter entry,
-    // whose rows interleave them (cuda_rect_table.h).
-    const bool interleaved = kernel == composite_filter_kernel_;
+    // 128x8 luma tiles per block; gridDim.z spans the planes, except for the entries whose rows
+    // interleave them (cuda_rect_table.h).
+    const bool interleaved = avp::mixer::interleavedGrid(entry);
     if (AVP_CHECK_CU(cuLaunchKernel(kernel,
                                     (canvas_w + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX),
                                     interleaved ? avp_rect_interleaved_rows(canvas_h, sub_y) : (canvas_h + 7) / 8,

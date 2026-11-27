@@ -1,10 +1,11 @@
 #pragma once
 // Shared by the rect kernel's NVIDIA tests (test_rect_filters.cu, test_rect_affine.cu): semiplanar
 // frames (noise, or codes a test chooses) held as host bytes, linear device buffers and CUarray plane
-// textures, the exact ones and the ones the texture unit filters; a canvas the
-// kernel entries draw into; the CPU reference samplers (bilinear, cubic, multisample) that
-// reproduce the kernel's tap positions in float; and the affine entries' coverage and packed-layer
-// reference. Include after the kernel source and cuda_rect_sampler.h.
+// textures, the exact ones and the ones the texture unit filters; packed RGB(A) images held the same
+// way and behind the textures the compositor samples them through; the texture unit's bound; a
+// canvas the kernel entries draw into; the CPU reference samplers (bilinear, cubic, multisample)
+// that reproduce the kernel's tap positions in float; and the affine entries' coverage and
+// packed-layer reference. Include after the kernel source and cuda_rect_sampler.h.
 #include <cuda.h>
 #include <algorithm>
 #include <array>
@@ -113,6 +114,70 @@ struct Frame {
     Frame &operator=(const Frame &) = delete;
 };
 
+// How far a layer whose multisample or area taps the texture unit blended may be from the same layer
+// drawn from exact texels, in 8-bit codes: on average over a test's samples and at most. The unit
+// weights a tap with 8 fractional bits per axis; two codes is what a one-pixel checkerboard shrunk
+// by less than 2:1 reaches (few taps, each between a black and a white texel). The unit's weights
+// are as coarse for a 10-bit plane, so a 10-bit canvas holds four codes to each of these.
+static constexpr double kHardwareMean = 0.5;
+static constexpr int kHardwareWorst = 2;
+static bool hardwareTapsWithin(double mean_codes, int worst_codes, const Format &canvas) {
+    const int scale = 1 << (canvas.depth - 8);
+    return mean_codes <= kHardwareMean * scale && worst_codes <= kHardwareWorst * scale;
+}
+
+// A packed 8-bit image (step 3 or 4 bytes, channel offsets as BGRA or RGB24) held as host bytes, a
+// linear device buffer (padded pitch) and, for 4-byte pixels, a uchar4 CUDA array behind the
+// production texture descriptors (exact texels, and the one the texture unit filters), as a
+// DMA-BUF import presents it, and the texture the unit filters the linear buffer through, as the
+// compositor binds an uploaded frame.
+struct Packed {
+    const char *name;
+    int width, height, step, pitch, r_off, g_off, b_off, a_off;
+    bool premultiplied;
+    std::vector<unsigned char> host;
+    CUdeviceptr linear = 0;
+    CUarray array = nullptr;
+    CUtexObject texture = 0, filtered = 0, pitched = 0;
+
+    Packed(const char *n, int w, int h, int step_, bool premul, const std::function<void(int, int, unsigned char *)> &fill)
+        : name(n), width(w), height(h), step(step_), pitch((w * step_ + 63) / 64 * 64 + 64),
+          r_off(step_ == 4 ? 2 : 0), g_off(1), b_off(step_ == 4 ? 0 : 2), a_off(step_ == 4 ? 3 : -1),
+          premultiplied(premul), host(size_t(pitch) * h, 0xee) {
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) fill(x, y, &host[size_t(y) * pitch + x * step]);
+        check(cuMemAlloc(&linear, host.size()), "allocate packed");
+        check(cuMemcpyHtoD(linear, host.data(), host.size()), "upload packed");
+        if (step != 4) return;
+        CUDA_ARRAY_DESCRIPTOR desc{};
+        desc.Width = w; desc.Height = h; desc.Format = CU_AD_FORMAT_UNSIGNED_INT8; desc.NumChannels = 4;
+        check(cuArrayCreate(&array, &desc), "create packed array");
+        CUDA_MEMCPY2D copy{};
+        copy.srcMemoryType = CU_MEMORYTYPE_HOST; copy.srcHost = host.data(); copy.srcPitch = pitch;
+        copy.dstMemoryType = CU_MEMORYTYPE_ARRAY; copy.dstArray = array;
+        copy.WidthInBytes = size_t(w) * 4; copy.Height = h;
+        check(cuMemcpy2D(&copy), "upload packed array");
+        CUDA_RESOURCE_DESC resource;
+        CUDA_TEXTURE_DESC sampler;
+        avp::mixer::rectTextureDesc(array, resource, sampler);
+        check(cuTexObjectCreate(&texture, &resource, &sampler, nullptr), "create packed texture");
+        avp::mixer::rectFilteredTextureDesc(array, resource, sampler);
+        check(cuTexObjectCreate(&filtered, &resource, &sampler, nullptr), "create filtered packed texture");
+        avp::mixer::rectFilteredPitchDesc(linear, w, h, pitch, resource, sampler);
+        check(cuTexObjectCreate(&pitched, &resource, &sampler, nullptr), "create filtered texture over the linear buffer");
+    }
+    ~Packed() {
+        if (pitched) cuTexObjectDestroy(pitched);
+        if (filtered) cuTexObjectDestroy(filtered);
+        if (texture) cuTexObjectDestroy(texture);
+        if (array) cuArrayDestroy(array);
+        if (linear) cuMemFree(linear);
+    }
+    Packed(const Packed &) = delete;
+    Packed &operator=(const Packed &) = delete;
+    int at(int x, int y, int off) const { return host[size_t(y) * pitch + x * step + off]; }
+};
+
 // A layer in luma pixels (all even, as the host aligns them) and its table entry, built the way
 // CudaRectDraw::fillTableEntry builds it.
 struct Draw {
@@ -184,11 +249,11 @@ struct Canvas {
         if (layers.size() > kMaxLayers) throw std::runtime_error("test table too long");
         check(cuMemcpyHtoD(device_table, layers.data(), layers.size() * sizeof(AvpRectLayer)), "upload table");
     }
-    // One launch, as CudaRectDraw::draw issues it (the full filter entry on its interleaved grid);
+    // One launch, as CudaRectDraw::draw issues it (the two full filter entries on their interleaved grid);
     // not synchronized.
     void launch(Kernel kernel, int layers) {
         auto *y = reinterpret_cast<unsigned char *>(device), *uv = y + y_size;
-        const bool interleaved = kernel == composite_planes_filter;
+        const bool interleaved = kernel == composite_planes_filter || kernel == composite_planes_rgb_filter;
         const dim3 grid((width + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX),
                         interleaved ? avp_rect_interleaved_rows(height, format.sub_y) : (height + 7) / 8, interleaved ? 1 : 2),
             block(32, 8);

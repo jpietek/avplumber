@@ -1577,13 +1577,15 @@ Parameters:
     per axis (Hermite), `0.5` is Catmull-Rom. Packed RGB(A) sources (linear
     or DMA-BUF textures) are filtered before their conversion to YUV, on
     alpha-premultiplied colour, so transparent edges do not darken. Without a
-    transform, under `area` a chroma sample is one area sample over its
-    block's whole source area, which reads the same source pixels as one
+    transform, under `area` a chroma sample of an opaque layer is one area
+    sample over its block's whole source area, which reads the same source pixels as one
     sample per luma position. Under 8 samples it is likewise one 8-sample mean
     over the block's area: a quarter of the samples its four luma positions
     take, and a quarter of the work (half of each on 4:2:2), so fine colour
-    detail aliases more in chroma than in luma. The other filters, and every
-    filter on a transformed layer, sample each luma position of the block.
+    detail aliases more in chroma than in luma. The other filters, a layer
+    that blends by its alpha (whose straight colour is converted before it is
+    weighted) and every filter on a transformed layer sample each luma
+    position of the block.
     The taps of `multisample` and `area` on a 4-byte packed layer that is
     opaque, or blended with premultiplied alpha, are blended by the GPU's
     texture unit: a DMA-BUF texture's through the texture its importer made, a

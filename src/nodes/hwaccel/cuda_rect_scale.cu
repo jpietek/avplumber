@@ -127,13 +127,13 @@ __device__ __forceinline__ float sample_lane(unsigned long long src, bool textur
 
 // ---------------------------------------------------------------------------
 // What only the *_filter entry points draw (kFilters): the filters other than bilinear
-// (AVP_RECT_FILTER_*) of YUV/PROMOTE/DEMOTE layers and, in the full entry, of packed RGB(A) layers
-// (PackedPlane), and DEMOTE layers under any filter. A layer reaches this code only when the host
-// put a filter or the DEMOTE kind in its table entry. All of it reads exact stored codes (load_lane,
-// point-sampled texels), so linear and array or texture sources give the same result, and every
-// tap is clamped to the layer's source rect like the bilinear taps. The one exception is
-// FilteredTexturePlane: the multisample and area taps of an array or texture source that came with
-// a filtering texture, within the bound stated there.
+// (AVP_RECT_FILTER_*) of YUV/PROMOTE/DEMOTE layers and, in composite_planes_rgb_filter, of packed
+// RGB(A) layers (PackedPlane), and DEMOTE layers under any filter. A layer reaches this code only
+// when the host put a filter or the DEMOTE kind in its table entry. All of it reads exact stored
+// codes (load_lane, point-sampled texels), so linear and array or texture sources give the same
+// result, and every tap is clamped to the layer's source rect like the bilinear taps. The one
+// exception is FilteredTexturePlane: the multisample and area taps of a source that came with a
+// filtering texture, within the bound stated there.
 //
 // A DEMOTE layer (P010 or P210 on an NV12 canvas) is the mirror of PROMOTE: the sample, taken
 // in the source's codes, times 2^(canvas depth - source depth), limited to the canvas codes and
@@ -231,13 +231,15 @@ struct PackedPlane {
 // 0..1 (rectFilteredTextureDesc, rectFilteredPitchDesc), so the texture unit blends the four texels
 // of a tap in one fetch instead of four fetches and three blends per channel; a chroma pair comes
 // back in one fetch too. The unit places a tap with 8 fractional bits per axis (CUDA's linear
-// filtering: 9-bit fixed-point weights), so a tap between a texel at the bottom and one at the top
-// of the code range can be about 1/255 of that range off per axis, whatever the depth: the texels
-// themselves are blended in float. Over a filter's taps the errors mostly cancel, but on one-pixel
-// detail they can add up (the area filter's taps, about two texels apart, all fall on the same
-// phase of it): two 8-bit codes at most (eight codes on a 10-bit canvas) for an opaque layer, and
-// the same in a premultiplied one's alpha and in its colour as blended (the straight colour of a
-// nearly transparent sample is further off, and weighs as little), as doc/NODES.md states and
+// filtering: 9-bit fixed-point weights), so along one axis a tap is up to 1/512 of the difference
+// between neighbouring texels off, whatever the depth (the texels themselves are blended in float):
+// half an 8-bit code between texels at the two ends of the code range. Where both axes alternate (a
+// one-pixel checkerboard) a tap was measured up to 1.8 8-bit codes off. Over a filter's many taps
+// the errors mostly cancel; with the few taps of a layer shrunk by less than 2:1, or on one-pixel
+// detail where all of the area filter's taps (about two texels apart) fall on the same phase, they
+// need not: up to two 8-bit codes (eight on a 10-bit canvas) from the exact taps for an opaque
+// layer, and the same in a premultiplied one's alpha and in its colour as blended (the straight
+// colour of a nearly transparent sample is further off, and weighs as little), as
 // tests/cuda/test_rect_filters.cu measures. Straight alpha keeps PackedPlane: its colour is
 // weighted by alpha before it is averaged, which the unit cannot do. Planes whose codes pass
 // through a table before they are averaged (yuv_lut) keep LanePlane.
@@ -616,8 +618,10 @@ __device__ __forceinline__ float sample_alpha_tex(unsigned long long tex, int sx
 // also draws layers whose table `filter` is not bilinear and DEMOTE layers; only the *_filter
 // entries set it. 1 compiles what the scaler's defaults use (the limited bilinear of DEMOTE, the
 // cubic at A = 0, 4 samples); 2 adds the 4x4 cubic and 8 samples, whose registers would
-// otherwise slow every path of the lean entries. kAffine=true also draws layers whose table entry
-// has `affine` set (draw_affine_*); only the *_affine entries set it.
+// otherwise slow every path of the lean entries; 3 adds the filters of packed RGB(A) layers, which
+// need more registers than three blocks per SM leave (composite_planes_rgb_filter). kAffine=true
+// also draws layers whose table entry has `affine` set (draw_affine_*); only the *_affine entries
+// set it.
 template <bool kRgb, int kLanes, bool kChroma, bool kOpacity = false, bool kArrays = false, int kFilters = 0,
           bool kAffine = false>
 __device__ __forceinline__ void composite_body(
@@ -735,19 +739,24 @@ __device__ __forceinline__ void composite_body(
             if (!kRgb) continue;   // host never puts RGB entries in a YUV-only table
             // Packed RGB(A): plane 0 is one luma sample; plane 1 is one chroma block of bw x bh luma
             // positions averaged, skipping positions outside the rect or the canvas. A filter other
-            // than bilinear (only in the *_filter entries) samples each position through
+            // than bilinear (only in composite_planes_rgb_filter) samples each position through
             // sample_packed_filtered, which returns straight colour. The filters whose taps spread
-            // over whatever area they are given take the chroma block in one sample over its
-            // positions' joint area instead (`joint`). For the area filter, its taps raised to
-            // match, that reads the same source pixels as one sample per position, once and not
-            // once per position. For 8 samples it is 8 samples over the block instead of 8 per
-            // position: a quarter of the work (half on 4:2:2) for coarser chroma (doc/NODES.md).
-            // The cubics and the 4 samples keep one sample per position: their taps stay within
-            // about three source pixels whatever the area, so a single sample would leave most of
-            // the block unread.
-            const bool filtered = kFilters && L.filter != AVP_RECT_FILTER_BILINEAR;
-            const bool joint = filtered && (L.filter == AVP_RECT_FILTER_AREA || L.filter == AVP_RECT_FILTER_MULTISAMPLE8);
+            // over whatever area they are given (area, 8 samples) take an opaque layer's chroma
+            // block in one sample over its positions' joint area instead (`joint`). For the area
+            // filter, its taps raised to match, that reads the same source pixels as one sample per
+            // position, once and not once per position. For 8 samples it is 8 samples over the block
+            // instead of 8 per position: a quarter of the work (half on 4:2:2) for coarser chroma
+            // (doc/NODES.md). The cubics and the 4 samples keep one sample per position: their taps
+            // stay within about three source pixels whatever the area, so a single sample would leave
+            // most of the block unread. So does a layer that blends by its alpha: each position's
+            // straight colour is converted to the canvas transfer and then weighted by that
+            // position's alpha, where a joint sample would convert the block's mean colour; a key's
+            // edge chroma came out up to two codes apart, and keys are few, so they keep the sample
+            // per position.
+            const bool filtered = kFilters > 2 && L.filter != AVP_RECT_FILTER_BILINEAR;
             const bool blend = L.kind == AVP_RECT_KIND_RGBA || L.kind == AVP_RECT_KIND_RGBA_TEX;
+            const bool joint = filtered && !blend &&
+                               (L.filter == AVP_RECT_FILTER_AREA || L.filter == AVP_RECT_FILTER_MULTISAMPLE8);
             const bool textured = L.kind >= AVP_RECT_KIND_RGB_TEX;
             const unsigned long long tex = L.src[0];
             const unsigned char *src = (const unsigned char *)L.src[0];   // packed RGB: one plane for both passes
@@ -956,31 +965,43 @@ extern "C" __global__ void __launch_bounds__(256) composite_planes_yuv_array_fil
 }
 // The same layers under every filter (the 4x4 cubic, 8 samples and the area too), from either
 // storage. Without the packed layers' code it fits 80 registers, and so the three blocks per SM
-// that grids under multisample 8 or area need: at the entry below's 120 they lose a third of their
-// speed to the lower occupancy. The bound only states that, so ptxas does not aim lower.
+// that grids under multisample 8 or area need: at composite_planes_rgb_filter's 128 they lose a
+// third of their speed to the lower occupancy. The bound only states that, so ptxas does not aim lower.
 extern "C" __global__ void __launch_bounds__(256, 3) composite_planes_yuv_wide_filter(AVP_COMPOSITE_ARGS) {
     if (blockIdx.z) composite_body<false, 2, true, false, true, 2>(AVP_COMPOSITE_PASS);
     else composite_body<false, 1, false, false, true, 2>(AVP_COMPOSITE_PASS);
 }
-// Everything else in one entry, for tables holding packed-RGB layers: every filter, those layers
-// (filtered ones too), key fades (an opacity of 1 weights nothing) and either storage. Its registers
-// are left to ptxas (about 120): held to 80 for the sake of the YUV layers in the table, the packed
-// layers' filters spill and take twice the time.
-// Its grid has one z layer whose rows interleave the planes (avp_rect_interleaved_rows): a packed
-// layer's chroma blocks read the texels its luma blocks over the same canvas rows read, and the GPU
-// starts blocks in grid order, so they find those texels in its cache instead of fetching a shrunk
-// page from memory twice.
-extern "C" __global__ void __launch_bounds__(256) composite_planes_filter(AVP_COMPOSITE_ARGS) {
+// The two entries for tables that also hold packed-RGB layers: every filter for the YUV layers, key
+// fades (an opacity of 1 weights nothing) and either storage. Their grid has one z layer whose rows
+// interleave the planes (avp_rect_interleaved_rows): a packed layer's chroma blocks read the texels
+// its luma blocks over the same canvas rows read, and the GPU starts blocks in grid order, so they
+// find those texels in its cache instead of fetching a shrunk page from memory twice.
+template <int kFilters>
+__device__ __forceinline__ void composite_interleaved(AVP_COMPOSITE_ARGS) {
     const int luma_rows = 1 << sub_y, group = blockIdx.y / (luma_rows + 1), row = blockIdx.y % (luma_rows + 1);
-    if (row == luma_rows) composite_body<true, 2, true, true, true, 2>(AVP_COMPOSITE_PASS, group);
-    else composite_body<true, 1, false, true, true, 2>(AVP_COMPOSITE_PASS, group * luma_rows + row);
+    if (row == luma_rows) composite_body<true, 2, true, true, true, kFilters>(AVP_COMPOSITE_PASS, group);
+    else composite_body<true, 1, false, true, true, kFilters>(AVP_COMPOSITE_PASS, group * luma_rows + row);
+}
+// Packed layers all bilinear (a key or a logo over a filtered multiview or zoom). Like the entry
+// above it holds 80 registers for three blocks per SM, which is what the YUV layers' filters run
+// fastest at; the packed layers' bilinear code fits beside them.
+extern "C" __global__ void __launch_bounds__(256, 3) composite_planes_filter(AVP_COMPOSITE_ARGS) {
+    composite_interleaved<2>(AVP_COMPOSITE_PASS);
+}
+// A packed layer under a filter other than bilinear: everything the entry above draws, and those.
+// Two blocks per SM (up to 128 registers), not the three of the entries above: held to 80, the
+// packed layers' filters spill and take twice the time. The bound has to say two: without a
+// minimum ptxas chooses 80 registers and the spills by itself on the architectures before sm_120.
+extern "C" __global__ void __launch_bounds__(256, 2) composite_planes_rgb_filter(AVP_COMPOSITE_ARGS) {
+    composite_interleaved<3>(AVP_COMPOSITE_PASS);
 }
 
 // Tables holding a transformed layer (sub-pixel crop or rotation, table `affine`); the host launches
-// these only for such tables, so every entry above keeps its code. A layer without `affine` draws
-// here as on composite_planes_filter: byte for byte, except that the chroma of a packed layer under a
-// filter other than bilinear may land a code apart near a rounding tie, as nvcc contracts the float
-// arithmetic of its chroma block differently in the two entries (tests/cuda/test_rect_filters.cu).
+// these only for such tables, so every entry above keeps its code. A YUV, PROMOTE or DEMOTE layer
+// without `affine`, and a bilinear packed one, draws here exactly as on the filter entries. A
+// filtered packed layer takes the same taps as on composite_planes_rgb_filter, but may land a
+// chroma code apart near a rounding tie, as nvcc contracts the float arithmetic of its chroma block
+// differently in the two entries (tests/cuda/test_rect_filters.cu).
 // Lean: YUV/PROMOTE/DEMOTE layers from linear buffers, every filter (the smooth zoom's case).
 extern "C" __global__ void __launch_bounds__(256) composite_planes_yuv_affine(AVP_COMPOSITE_ARGS) {
     if (blockIdx.z) composite_body<false, 2, true, false, false, 2, true>(AVP_COMPOSITE_PASS);
@@ -988,6 +1009,6 @@ extern "C" __global__ void __launch_bounds__(256) composite_planes_yuv_affine(AV
 }
 // Everything: packed RGB(A) layers and keys, fades, arrays, every filter.
 extern "C" __global__ void __launch_bounds__(256) composite_planes_affine(AVP_COMPOSITE_ARGS) {
-    if (blockIdx.z) composite_body<true, 2, true, true, true, 2, true>(AVP_COMPOSITE_PASS);
-    else composite_body<true, 1, false, true, true, 2, true>(AVP_COMPOSITE_PASS);
+    if (blockIdx.z) composite_body<true, 2, true, true, true, 3, true>(AVP_COMPOSITE_PASS);
+    else composite_body<true, 1, false, true, true, 3, true>(AVP_COMPOSITE_PASS);
 }

@@ -278,10 +278,11 @@ static void source_boundary_keeps_the_mapping(const av::VideoFrame &frame) {
     assert((visible[0].transform->edges == RectF{816, 108, 600, 600}));
 }
 
-// Today's chain (cuda_rect_draw.cpp launch()), verbatim: tables without an affine layer keep it.
+// The chain before the affine entries and before composite_planes_filter was split, verbatim:
+// tables without an affine layer keep it, except those it sent to Filter (entry_selection).
 static CompositeEntry before(const TableKinds &k, int planes) {
     return planes == 1 ? CompositeEntry::Packed4
-        : k.filter ? (k.rgb ? CompositeEntry::Filter : k.wide ? CompositeEntry::YuvWideFilter
+        : k.filter ? (k.rgb || k.wide ? CompositeEntry::Filter
                       : k.array ? CompositeEntry::YuvArrayFilter : CompositeEntry::YuvFilter)
         : k.fade ? (k.array ? CompositeEntry::OpacityArray : CompositeEntry::Opacity)
         : k.rgb ? (k.array ? CompositeEntry::Array : CompositeEntry::Full)
@@ -289,14 +290,36 @@ static CompositeEntry before(const TableKinds &k, int planes) {
 }
 
 static void entry_selection() {
-    for (int bits = 0; bits < 32; ++bits) {
+    for (int bits = 0; bits < 64; ++bits) {
         TableKinds k;
         k.rgb = bits & 1; k.fade = bits & 2; k.array = bits & 4; k.filter = bits & 8; k.wide = bits & 16;
-        for (int planes : {1, 2}) assert(compositeEntry(k, planes) == before(k, planes));
+        k.rgb_filter = bits & 32;
+        if (k.rgb_filter && !(k.rgb && k.filter)) continue;   // a filtered packed layer sets all three
+        for (int planes : {1, 2}) {
+            // The one entry that drew every filter on every kind is now three: packed layers under
+            // a filter, packed layers all bilinear, no packed layer. Nothing else moved.
+            CompositeEntry want = before(k, planes);
+            if (want == CompositeEntry::Filter)
+                want = k.rgb_filter ? CompositeEntry::RgbFilter : k.rgb ? CompositeEntry::Filter : CompositeEntry::YuvWideFilter;
+            assert(compositeEntry(k, planes) == want);
+        }
         k.affine = true;
         assert(compositeEntry(k, 1) == CompositeEntry::Packed4);
         assert(compositeEntry(k, 2) == (!k.rgb && !k.array && !k.fade ? CompositeEntry::YuvAffine : CompositeEntry::Affine));
     }
+    // Only a filtered packed layer costs a table the three blocks per SM of the other filter entries:
+    // a bilinear key over filtered YUV layers keeps them.
+    TableKinds keyed;
+    keyed.rgb = keyed.fade = keyed.array = keyed.filter = keyed.wide = true;
+    assert(compositeEntry(keyed, 2) == CompositeEntry::Filter);
+    keyed.rgb_filter = true;
+    assert(compositeEntry(keyed, 2) == CompositeEntry::RgbFilter);
+    // The kernel reads its rows as interleaved planes in exactly these two entries.
+    for (CompositeEntry e : {CompositeEntry::Packed4, CompositeEntry::Yuv, CompositeEntry::YuvArray, CompositeEntry::Full,
+                             CompositeEntry::Array, CompositeEntry::Opacity, CompositeEntry::OpacityArray,
+                             CompositeEntry::YuvFilter, CompositeEntry::YuvArrayFilter, CompositeEntry::YuvWideFilter,
+                             CompositeEntry::Filter, CompositeEntry::RgbFilter, CompositeEntry::YuvAffine, CompositeEntry::Affine})
+        assert(avp::mixer::interleavedGrid(e) == (e == CompositeEntry::Filter || e == CompositeEntry::RgbFilter));
 }
 
 // A box at a fractional position maps by the fraction: the move's sub-pixel motion.

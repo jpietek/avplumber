@@ -11,8 +11,9 @@
 // therefore covers a 128x8 luma tile; the launch grid is sized from this.
 #define AVP_RECT_PX 4
 
-// Grid rows of composite_planes_filter on a semiplanar canvas `canvas_h` luma rows high. It is
-// launched with gridDim.z = 1 (every other entry: (canvas_h + 7) / 8 rows and gridDim.z = planes):
+// Grid rows of composite_planes_filter and composite_planes_rgb_filter on a semiplanar canvas
+// `canvas_h` luma rows high. They are launched with gridDim.z = 1 (every other entry:
+// (canvas_h + 7) / 8 rows and gridDim.z = planes):
 // each group of 1 << sub_y rows of luma tiles is followed by the row of chroma tiles over the same
 // canvas rows (8 chroma rows, 8 << sub_y luma rows); the kernel tells them apart by the row number.
 static inline int avp_rect_interleaved_rows(int canvas_h, int sub_y) {
@@ -36,8 +37,8 @@ static inline int avp_rect_interleaved_rows(int canvas_h, int sub_y) {
 // How a layer on a semiplanar YUV canvas is resampled, decided by the host once per layer
 // (ScaleFilter in compositor_geometry.hpp resolves `auto`). 0 is the bilinear path every kernel
 // has; the other values are drawn only by the *_filter entry points, which the host launches when
-// a table holds one or a DEMOTE layer (packed RGB(A) layers: the full one, which averages their
-// premultiplied colour). Packed canvases are always bilinear.
+// a table holds one or a DEMOTE layer (packed RGB(A) layers: composite_planes_rgb_filter, which
+// averages their premultiplied colour). Packed canvases are always bilinear.
 #define AVP_RECT_FILTER_BILINEAR 0
 #define AVP_RECT_FILTER_BICUBIC 1        // 4x4 cubic, coefficient `filter_param`
 #define AVP_RECT_FILTER_BICUBIC_A0 2     // the cubic at A = 0: its outer taps weigh nothing, so 2x2 taps

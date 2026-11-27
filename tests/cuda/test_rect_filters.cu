@@ -1,8 +1,8 @@
 // NVIDIA integration test of the rect kernel's layer filters (bicubic, multisample 4 and 8, area) and
 // of sources deeper than the canvas (P010 and P210 on NV12); packed RGB(A) layers under those
 // filters too, from linear buffers, exact textures and the textures the texture unit filters (over
-// the array and over the linear buffer), on the filter entry and, transformed or not, on the affine
-// entry.
+// the array and over the linear buffer), on composite_planes_rgb_filter and, transformed or not, on
+// the affine entry.
 // Every sample a filtered or demoted layer draws is compared with a CPU reference of the same
 // formulas, for 2x enlarging, 3:1 and 1.5:1 shrinking, crops, rects partly off the canvas,
 // NV12/P010/P210 and the depth promotions and demotions; linear buffers and CUarray planes must
@@ -121,21 +121,15 @@ static void compareHardware(const Canvas &hardware, const Canvas &exact, const R
 }
 
 // Prints the texture unit's tally for `what` and throws when its taps are further from the exact
-// ones than kHardwareMean codes on average or kHardwareWorst at most. Both are 8-bit codes, scaled to
-// the canvas's depth (the unit's weights are as coarse for a 10-bit plane, so its 10-bit codes are off
-// by four times as many): a tap between a black and a white texel can be a code off per axis, and
-// the area filter's taps, about two texels apart, can all be off the same way on one-pixel detail.
-static constexpr double kHardwareMean = 0.5;
-static constexpr int kHardwareWorst = 2;
+// ones than hardwareTapsWithin allows.
 static void reportHardware(const HardwareTally &h, const std::string &what, const Format &canvas_format) {
     if (!h.samples) return;
-    const int scale = 1 << (canvas_format.depth - 8);
     const double mean_exact = double(h.from_exact) / h.samples;
     std::printf("PASS %s, texture unit's taps: %.2f%% of %zu samples differ from the exact taps, by %.4f codes on average "
                 "and %d at most; from the reference %.4f on average, %.4f at most\n",
                 what.c_str(), 100. * h.differing / h.samples, h.samples, mean_exact, h.worst_exact,
                 h.from_reference / h.samples, h.worst_reference);
-    if (mean_exact > kHardwareMean * scale || h.worst_exact > kHardwareWorst * scale)
+    if (!hardwareTapsWithin(mean_exact, h.worst_exact, canvas_format))
         throw std::runtime_error(what + ": the texture unit's taps are further from the exact ones than its 8-bit tap weights "
                                  "explain");
 }
@@ -206,7 +200,8 @@ static void verifyFilters(const Frame &source, const Format &canvas_format, cons
                             [&](int p, int x, int y, int c, double &want) { return reference(layer, source, canvas_format, p, x, y, c, want); },
                             what, hardware_tally);
             // Every entry that draws arrays under this filter takes the same taps.
-            for (Kernel other : {Kernel(composite_planes_yuv_wide_filter), Kernel(composite_planes_filter), Kernel(composite_planes_affine)}) {
+            for (Kernel other : {Kernel(composite_planes_yuv_wide_filter), Kernel(composite_planes_filter),
+                                  Kernel(composite_planes_rgb_filter), Kernel(composite_planes_affine)}) {
                 Canvas again(canvas_format, 512, 288);
                 again.draw(other, {filtered});
                 if (again.pixels != hardware.pixels)
@@ -225,6 +220,9 @@ static void verifyFilters(const Frame &source, const Format &canvas_format, cons
 // The *_filter entries must draw layers without a filter, RGB(A) keys and key fades exactly as
 // the entries they stand in for, and a filtered or demoted layer must not disturb its
 // neighbours. `left_source` may be deeper than the canvas; `right_source` is not.
+// The two entries for tables with packed layers: the host launches the first when those are all
+// bilinear and the second when one is filtered; both draw every table here alike.
+static const Kernel kFullEntries[] = {composite_planes_filter, composite_planes_rgb_filter};
 static void verifyEntries(const Frame &left_source, const Frame &right_source, const Format &canvas_format,
                           CUdeviceptr key_pixels) {
     const std::string names = std::string(left_source.format.name) + " and " + right_source.format.name + " -> " +
@@ -265,13 +263,16 @@ static void verifyEntries(const Frame &left_source, const Frame &right_source, c
             auto keyed = yuv;
             keyed.push_back(key(1.f));
             same(composite_planes_yuv_wide_filter, arrays ? composite_planes_yuv_array : composite_planes_yuv, yuv, "wide yuv filter entry");
-            same(composite_planes_filter, arrays ? composite_planes_yuv_array : composite_planes_yuv, yuv, "full filter entry, yuv only");
-            same(composite_planes_filter, arrays ? composite_planes_array : composite_planes, keyed, "full filter entry with a key");
+            for (Kernel full_entry : kFullEntries) {
+                same(full_entry, arrays ? composite_planes_yuv_array : composite_planes_yuv, yuv, "full filter entry, yuv only");
+                same(full_entry, arrays ? composite_planes_array : composite_planes, keyed, "full filter entry with a key");
+            }
         }
         faded.push_back(key(0.4f));
         if (!demoted)
-            same(composite_planes_filter, arrays ? composite_planes_opacity_array : composite_planes_opacity, faded,
-                 "full filter entry with a faded key");
+            for (Kernel full_entry : kFullEntries)
+                same(full_entry, arrays ? composite_planes_opacity_array : composite_planes_opacity, faded,
+                     "full filter entry with a faded key");
 
         // A filtered (or demoted) layer on the left: the right half, key included, must not change,
         // and the left half must be what the entry for YUV-only tables draws.
@@ -281,20 +282,23 @@ static void verifyEntries(const Frame &left_source, const Frame &right_source, c
             filtered_left.filter = filter.code;
             filtered_left.param = filter.param;
             auto mixed = table({filtered_left, right}, canvas_format, arrays);
-            Canvas lean(canvas_format, 512, 288), full(canvas_format, 512, 288), plain(canvas_format, 512, 288);
+            Canvas lean(canvas_format, 512, 288), plain(canvas_format, 512, 288);
             lean.draw(filterKernel(filter, arrays), mixed);
             mixed.push_back(key(0.4f));
-            full.draw(composite_planes_filter, mixed);
             plain.draw(arrays ? composite_planes_opacity_array : composite_planes_opacity, faded);
-            for (int p = 0; p < 2; ++p)
-                for (int y = 0; y < (p ? full.uv_rows : full.height); ++y)
-                    for (int x = 0; x < (p ? 256 : 512); ++x)
-                        for (int c = 0; c < (p ? 2 : 1); ++c) {
-                            const bool is_left = x < (p ? 128 : 256);
-                            if (full.code(p, x, y, c) != (is_left ? lean : plain).code(p, x, y, c))
-                                throw std::runtime_error(names + ", " + filter.name + ": a filtered layer next to a key differs on the " +
-                                                         (is_left ? "filtered" : "unfiltered") + " side");
-                        }
+            for (Kernel full_entry : kFullEntries) {
+                Canvas full(canvas_format, 512, 288);
+                full.draw(full_entry, mixed);
+                for (int p = 0; p < 2; ++p)
+                    for (int y = 0; y < (p ? full.uv_rows : full.height); ++y)
+                        for (int x = 0; x < (p ? 256 : 512); ++x)
+                            for (int c = 0; c < (p ? 2 : 1); ++c) {
+                                const bool is_left = x < (p ? 128 : 256);
+                                if (full.code(p, x, y, c) != (is_left ? lean : plain).code(p, x, y, c))
+                                    throw std::runtime_error(names + ", " + filter.name + ": a filtered layer next to a key differs on the " +
+                                                             (is_left ? "filtered" : "unfiltered") + " side");
+                            }
+            }
         }
     }
     if (demoted)
@@ -321,6 +325,8 @@ static void verifyDemoteCopy(const Frame &source, const Format &canvas_format) {
         {composite_planes_yuv_wide_filter, true, "array, wide entry"},
         {composite_planes_filter, false, "linear, full entry"},
         {composite_planes_filter, true, "array, full entry"},
+        {composite_planes_rgb_filter, false, "linear, packed-filter entry"},
+        {composite_planes_rgb_filter, true, "array, packed-filter entry"},
     };
     for (const auto &run : runs) {
         Canvas out(canvas_format, source.width, source.height);
@@ -359,58 +365,6 @@ static void verifyDemoteCopy(const Frame &source, const Format &canvas_format) {
 // the reference does the same in double through the samplers above, then converts as the kernel
 // does (graphic_color.h) and blends over the clear value.
 // ---------------------------------------------------------------------------
-
-// A packed 8-bit image (step 3 or 4 bytes, channel offsets as BGRA or RGB24) held as host bytes, a
-// linear device buffer (padded pitch) and, for 4-byte pixels, a uchar4 CUDA array behind the
-// production texture descriptors (exact texels, and the one the texture unit filters), as a
-// DMA-BUF import presents it, and the texture the unit filters the linear buffer through, as the
-// compositor binds an uploaded frame.
-struct Packed {
-    const char *name;
-    int width, height, step, pitch, r_off, g_off, b_off, a_off;
-    bool premultiplied;
-    std::vector<unsigned char> host;
-    CUdeviceptr linear = 0;
-    CUarray array = nullptr;
-    CUtexObject texture = 0, filtered = 0, pitched = 0;
-
-    Packed(const char *n, int w, int h, int step_, bool premul, const std::function<void(int, int, unsigned char *)> &fill)
-        : name(n), width(w), height(h), step(step_), pitch((w * step_ + 63) / 64 * 64 + 64),
-          r_off(step_ == 4 ? 2 : 0), g_off(1), b_off(step_ == 4 ? 0 : 2), a_off(step_ == 4 ? 3 : -1),
-          premultiplied(premul), host(size_t(pitch) * h, 0xee) {
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x) fill(x, y, &host[size_t(y) * pitch + x * step]);
-        check(cuMemAlloc(&linear, host.size()), "allocate packed");
-        check(cuMemcpyHtoD(linear, host.data(), host.size()), "upload packed");
-        if (step != 4) return;
-        CUDA_ARRAY_DESCRIPTOR desc{};
-        desc.Width = w; desc.Height = h; desc.Format = CU_AD_FORMAT_UNSIGNED_INT8; desc.NumChannels = 4;
-        check(cuArrayCreate(&array, &desc), "create packed array");
-        CUDA_MEMCPY2D copy{};
-        copy.srcMemoryType = CU_MEMORYTYPE_HOST; copy.srcHost = host.data(); copy.srcPitch = pitch;
-        copy.dstMemoryType = CU_MEMORYTYPE_ARRAY; copy.dstArray = array;
-        copy.WidthInBytes = size_t(w) * 4; copy.Height = h;
-        check(cuMemcpy2D(&copy), "upload packed array");
-        CUDA_RESOURCE_DESC resource;
-        CUDA_TEXTURE_DESC sampler;
-        avp::mixer::rectTextureDesc(array, resource, sampler);
-        check(cuTexObjectCreate(&texture, &resource, &sampler, nullptr), "create packed texture");
-        avp::mixer::rectFilteredTextureDesc(array, resource, sampler);
-        check(cuTexObjectCreate(&filtered, &resource, &sampler, nullptr), "create filtered packed texture");
-        avp::mixer::rectFilteredPitchDesc(linear, w, h, pitch, resource, sampler);
-        check(cuTexObjectCreate(&pitched, &resource, &sampler, nullptr), "create filtered texture over the linear buffer");
-    }
-    ~Packed() {
-        if (pitched) cuTexObjectDestroy(pitched);
-        if (filtered) cuTexObjectDestroy(filtered);
-        if (texture) cuTexObjectDestroy(texture);
-        if (array) cuArrayDestroy(array);
-        if (linear) cuMemFree(linear);
-    }
-    Packed(const Packed &) = delete;
-    Packed &operator=(const Packed &) = delete;
-    int at(int x, int y, int off) const { return host[size_t(y) * pitch + x * step + off]; }
-};
 
 // A packed layer's table entry, as CudaRectDraw::fillTableEntry builds it on a semiplanar canvas.
 // `hardware` adds the storage's filtering texture whatever the kind and filter, which is more than
@@ -511,12 +465,13 @@ static bool packedReference(const AvpRectLayer &L, const Packed &src, bool blend
     }
     if (X < L.dx[1] || Y < L.dy[1] || X >= L.dx[1] + L.dw[1] || Y >= L.dy[1] + L.dh[1]) return false;
     const int bh = 1 << canvas.format.sub_y, box = 2 * X - dx, boy = Y * bh - dy;
-    // The block's positions inside the rect and the canvas. Area and 8 samples take them in one
-    // sample over their joint area (twice the area taps at most); the others one sample each.
+    // The block's positions inside the rect and the canvas. Area and 8 samples take an opaque
+    // layer's in one sample over their joint area (twice the area taps at most); the others, and
+    // every blended layer, one sample each.
     const int nbx = std::min(2, std::min(dw - box, canvas.width - (dx + box)));
     const int nby = std::min(bh, std::min(dh - boy, canvas.height - (dy + boy)));
     if (nbx <= 0 || nby <= 0) return false;
-    const bool joint = L.filter == AVP_RECT_FILTER_AREA || L.filter == AVP_RECT_FILTER_MULTISAMPLE8;
+    const bool joint = !blend && (L.filter == AVP_RECT_FILTER_AREA || L.filter == AVP_RECT_FILTER_MULTISAMPLE8);
     const int nsx = joint ? 1 : nbx, nsy = joint ? 1 : nby, span_x = joint ? nbx : 1, span_y = joint ? nby : 1;
     double sum[3] = {0, 0, 0}, sum_a = 0;
     const int cnt = nsx * nsy;
@@ -552,6 +507,11 @@ static const Geometry packed_geometries[] = {
     // An odd origin: the first chroma column and row lie half outside the rect (the kernel reads the
     // rect's edge texels for that half), as every other row of a bank of 135-row cells does.
     {"8:1 shrink, odd origin", 0, 0, 480, 288, 135, 67, 60, 36},
+    // Shrinks by less than 2:1, where area and multisample take few taps per sample and so the
+    // texture unit's 8-bit tap weights cancel least: on the checkerboards these two sizes put the
+    // taps where a drawn sample is furthest from the exact one (two 8-bit codes).
+    {"1.8:1 shrink", 0, 0, 480, 288, 2, 0, 263, 156},
+    {"1.05:1 shrink", 0, 0, 480, 288, 2, 0, 457, 274},
 };
 // Which filter each geometry is meant for; every filter also runs on the others.
 static const Filter packed_filters[] = {
@@ -617,7 +577,7 @@ static void verifyPackedFilters(const Packed &src, bool blend, const Format &can
             Canvas linear(canvas_format, 512, 288), texture(canvas_format, 512, 288);
             linear.transfer = texture.transfer = transfer;
             const AvpRectLayer layer = packedEntry(src, blend, false, g, canvas_format, filter.code, filter.param);
-            linear.draw(composite_planes_filter, {layer});
+            linear.draw(composite_planes_rgb_filter, {layer});
             for (int p = 0; p < 2; ++p)
                 for (int y = 0; y < (p ? linear.uv_rows : linear.height); ++y)
                     for (int x = 0; x < (p ? linear.width / 2 : linear.width); ++x)
@@ -641,13 +601,13 @@ static void verifyPackedFilters(const Packed &src, bool blend, const Format &can
                         }
             compareAffineEntry(linear, layer, what, entry_tally);
             if (textures) {
-                texture.draw(composite_planes_filter, {packedEntry(src, blend, true, g, canvas_format, filter.code, filter.param)});
+                texture.draw(composite_planes_rgb_filter, {packedEntry(src, blend, true, g, canvas_format, filter.code, filter.param)});
                 if (texture.pixels != linear.pixels) throw std::runtime_error(what + ": texture and linear sources differ");
                 for (bool textured : {false, true}) {
                     Canvas hardware(canvas_format, 512, 288);
                     hardware.transfer = transfer;
                     const AvpRectLayer filtered = packedEntry(src, blend, textured, g, canvas_format, filter.code, filter.param, true);
-                    hardware.draw(composite_planes_filter, {filtered});
+                    hardware.draw(composite_planes_rgb_filter, {filtered});
                     if (unit_filters)
                         compareHardware(hardware, linear,
                                         [&](int p, int x, int y, int c, double &want) {
@@ -730,8 +690,8 @@ static AvpRectLayer packedAffineEntry(const Packed &src, bool blend, bool textur
 
 // Every sample against affinePackedReference over packedSample (within half a code plus the tie
 // slack); a texture-backed source byte for byte equal to the linear one; with either storage's
-// filtering texture, an opaque or premultiplied layer under multisample or area within the kHardware
-// bounds of its exact taps, any other layer unchanged.
+// filtering texture, an opaque or premultiplied layer under multisample or area within
+// hardwareTapsWithin of its exact taps, any other layer unchanged.
 static void verifyAffinePacked(const Packed &src, bool blend, const Format &canvas_format, int transfer) {
     struct Turn { const char *name; avp::mixer::RectF crop, box; double deg; };
     static const Turn turns[] = {
@@ -845,11 +805,18 @@ static void verifyPacked(std::mt19937 &rng) {
     Packed keyed_checker("bgra premultiplied 1-px checker", 480, 288, 4, true, [](int x, int y, unsigned char *px) {
         px[0] = px[1] = px[2] = px[3] = (x + y) % 2 ? 255 : 0;
     });
+    // The same in colours of opposite chroma, for the chroma samples.
+    Packed colour_checker("bgra 1-px colour checker", 480, 288, 4, false, [](int x, int y, unsigned char *px) {
+        px[0] = px[2] = (x + y) % 2 ? 255 : 0;
+        px[1] = (x + y) % 2 ? 0 : 255;
+        px[3] = 255;
+    });
     struct Run { const Format *canvas; int transfer; };
     // P210: a chroma block is one luma row high, so the interleaved grid alternates the planes' rows.
     for (const Run &run : {Run{&NV12, 2}, Run{&P010, 0}, Run{&P210, 2}}) {
         verifyPackedFilters(page, false, *run.canvas, run.transfer);
         verifyPackedFilters(checker, false, *run.canvas, run.transfer);
+        verifyPackedFilters(colour_checker, false, *run.canvas, run.transfer);
         verifyPackedFilters(rgb24, false, *run.canvas, run.transfer);
         verifyPackedFilters(straight, false, *run.canvas, run.transfer);   // bgr0-like: alpha ignored
         verifyPackedFilters(straight, true, *run.canvas, run.transfer);

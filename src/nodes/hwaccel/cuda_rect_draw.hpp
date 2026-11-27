@@ -116,7 +116,8 @@ private:
     CUfunction composite_yuv_filter_kernel_ = nullptr;        // no packed-RGB layers, linear sources
     CUfunction composite_yuv_array_filter_kernel_ = nullptr;  // no packed-RGB layers, some arrays
     CUfunction composite_yuv_wide_filter_kernel_ = nullptr;   // no packed-RGB layers, any storage and filter
-    CUfunction composite_filter_kernel_ = nullptr;            // any layer kind, fade, storage and filter
+    CUfunction composite_filter_kernel_ = nullptr;            // any layer kind, fade, storage; packed layers bilinear
+    CUfunction composite_rgb_filter_kernel_ = nullptr;        // the same, and packed-RGB layers under a filter
     // Tables with a transformed layer (sub-pixel crop, rotation): YUV from linear buffers, and everything.
     CUfunction composite_yuv_affine_kernel_ = nullptr;
     CUfunction composite_affine_kernel_ = nullptr;
