@@ -13,7 +13,20 @@ Patterns, 1920x1080 at 25 fps, each a seamless loop:
              mix-up or a filter that reads colour under alpha 0 shows magenta fringes
 Each pattern is generated once as straight (unpremultiplied) RGBA, kept losslessly in FFV1, and
 every format is encoded from that, so a decoder's output can be compared with the source.
-Formats an encoder build lacks are skipped and listed; VP8/VP9 alpha WebM needs libvpx.
+Formats an encoder build lacks are skipped and listed.
+
+VP8/VP9 alpha WebM needs an ffmpeg with libvpx: the mixer image's has it, as do most distribution
+builds (--ffmpeg /usr/bin/ffmpeg). Its alpha is a second VP8/VP9 stream in Matroska BlockAdditional,
+so ffprobe reports yuv420p with the tag alpha_mode=1, and only libvpx decodes it (yuva420p; FFmpeg's
+native decoders and NVDEC give the colour alone). The mixer decodes an alpha source or wipe clip in
+WebM with libvpx itself:
+
+    {"id": "gfx", "kind": "video", "path": "<out_dir>/vp9_alpha/lower3rd.webm", "alpha": true}
+
+A decoder's alpha against the master, in dB (about 50 for libvpx-vp9 on ramp, under 5 for an opaque decode):
+
+    ffmpeg -c:v libvpx-vp9 -i <out_dir>/vp9_alpha/ramp.webm -i <out_dir>/master/ramp.mkv -lavfi \\
+        "[0:v]format=rgba,alphaextract[a];[1:v]format=rgba,alphaextract[b];[a][b]psnr" -f null -
 """
 import argparse
 import math

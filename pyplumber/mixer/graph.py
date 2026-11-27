@@ -72,6 +72,7 @@ from .config import (MOVE_UNMATCHED, DEFAULT_FADE_CURVE, DEFAULT_MAX_COMPOSITOR_
                      protocol_name)
 from .backend import mixer_backend
 from .control import source_mask_param
+from .inputs import ALPHA_CODEC_MAP
 from . import clipcache
 from .models import MixerScene, MixerSource
 from .prewarm import TransitionPrewarm
@@ -924,6 +925,7 @@ class MixerGraphBuilder:
             "dst": self._e("wipe_dec_out"),
             "pixel_format": "?" + self.backend.hardware_format,
             "hwaccel": self.hwaccel,
+            "codec_map": ALPHA_CODEC_MAP,
             "group": load_group,
         }))
         # Alpha media codecs decode on the CPU. Upload to the mixer device.

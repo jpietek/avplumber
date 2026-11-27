@@ -880,7 +880,12 @@ patch in the bundled FFmpeg series to preserve both inputs' identities.
 
 
 The alpha media path decodes the wipe in software and uploads it to the mixer
-CUDA device. This is separate from the GPU-native program video path.
+CUDA device. This is separate from the GPU-native program video path. Alpha
+sources and wipe clips in WebM decode VP8 and VP9 with libvpx (`libvpx`,
+`libvpx-vp9`): their alpha is a second stream in Matroska BlockAdditional, which
+FFmpeg's native decoders and NVDEC drop. The mixer image's FFmpeg has libvpx; with
+an FFmpeg without it such a source fails to open (`unknown codec: libvpx-vp9`)
+instead of playing opaque.
 
 ## Flattened scenes
 
