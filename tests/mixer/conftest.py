@@ -35,6 +35,20 @@ def unprobed_media(monkeypatch):
     monkeypatch.setattr(config, "probe_video_stream", unprobed)
 
 
+@pytest.fixture(autouse=True)
+def no_host_gpu(monkeypatch):
+    """Setup and the seed size a GeForce show to the GPU gpu_spec.probe finds; the host's own (and
+    its free VRAM, which a running stack takes) would make expected sizes depend on the machine. A
+    test of a GPU sets MIXER_GPU or passes probe its own nvidia-smi."""
+    from demos.mixer import gpu_spec
+
+    def no_nvidia_smi(*args, **kwargs):
+        raise FileNotFoundError("nvidia-smi is not run in tests")
+    probe = gpu_spec.probe
+    monkeypatch.delenv("MIXER_GPU", raising=False)
+    monkeypatch.setattr(gpu_spec, "probe", lambda run=None: probe(run or no_nvidia_smi))
+
+
 @pytest.fixture
 def native_boundary(monkeypatch):
     before = set(sys.modules)
