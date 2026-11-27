@@ -158,6 +158,7 @@ def _define_scenes(mixer, input_count: int, routed: bool) -> None:
             sources[source] = {
                 "dst_x": placement.x, "dst_y": placement.y,
                 "dst_w": placement.width, "dst_h": placement.height, "fit": "contain",
+                **mixer_config.layer_filter(scene.scale_filter),
             }
             if routed:
                 routes[source] = placement.source_index

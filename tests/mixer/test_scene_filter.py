@@ -1,6 +1,6 @@
 """A scene item's resampling filter: parsed from the show, sent to the program/preview compositors
 as the layer's `filter` (compositor_layers.hpp parseFilterFromJson), kept off AUX multiview
-cells, and asked for by the demo's grid scenes."""
+cells, and asked for by the demo's grid scenes and the generic mixer's (CLI and make_config.py)."""
 import json
 
 import pytest
@@ -9,6 +9,8 @@ from demos.mixer.demo_recipe import LAYOUTS, scenes as demo_scenes
 from pyplumber.mixer import config as mixer_config
 from pyplumber.mixer.application import MixerOptions, build_application
 from pyplumber.mixer.aux_layout import base_composition, grid_cells, pvw_layouts
+from pyplumber.mixer.cli import _define_scenes
+from pyplumber.mixer.tools import layouts, make_config
 from test_audio_routing import _api
 from test_graph import CONFIG
 
@@ -66,3 +68,37 @@ def test_demo_grid_scenes_ask_for_auto_and_the_others_do_not():
         filters = {item.get("filter") for item in scene["items"]}
         assert filters == ({"area"} if scene["id"].startswith("grid_") else {None}), scene["id"]
     assert {scene["id"].rsplit("_", 1)[0] for scene in result} == set(LAYOUTS)
+
+
+def test_generic_grid_scenes_ask_for_area_and_fullscreen_does_not():
+    """tools/layouts.py grid pages, which the generic CLI and make_config.py both draw from."""
+    assert layouts.GRID_FILTER in mixer_config.SCALE_FILTERS
+    for scene in layouts.all_scenes(17):
+        assert scene.scale_filter == ("area" if scene.name.startswith("grid_") else ""), scene.name
+
+
+@pytest.mark.parametrize("input_count, routed", [(5, False), (17, True)])
+def test_generic_cli_grid_layers_are_area_filtered(input_count, routed):
+    class Mixer:
+        def __init__(self):
+            self.scenes = {}
+
+        def add_scene(self, name, sources, routes):
+            self.scenes[name] = sources
+
+    mixer = Mixer()
+    _define_scenes(mixer, input_count, routed)
+    for name, sources in mixer.scenes.items():
+        expected = mixer_config.layer_filter("area" if name.startswith("grid_") else "")
+        for layer in sources.values():
+            assert {key: layer[key] for key in ("filter", "samples") if key in layer} == expected, name
+
+
+def test_generated_show_grid_items_are_area_filtered():
+    doc = make_config.generate(["--canvas", "1920x1080", "a=/m/a.mp4", "b=/m/b.mp4", "c=/m/c.mp4"])
+    cfg = mixer_config.parse(doc)
+    for scene in cfg.scenes:
+        grid = scene.id.startswith("grid_")
+        assert {item.filter for item in scene.items} == {"area" if grid else ""}, scene.id
+        layers = mixer_config.scene_layers(cfg, scene).values()
+        assert all(layer.get("filter") == ("area" if grid else None) for layer in layers), scene.id

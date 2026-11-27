@@ -226,7 +226,8 @@ More than 256 pads and runtime source addition are not supported.
 
 ## Generating one
 
-[make_config.py](../../../pyplumber/mixer/tools/make_config.py) emits the built-in layouts as JSON:
+[make_config.py](../../../pyplumber/mixer/tools/make_config.py) emits the built-in layouts as JSON,
+with `"filter": "area"` on the grid items as the generic CLI draws them:
 
 ```sh
 python3 -m pyplumber.mixer.tools.make_config --fps 30 cam0=/media/camera.mp4 > mixer.json

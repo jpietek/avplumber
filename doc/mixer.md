@@ -898,7 +898,11 @@ are runtime configuration and are never embedded in the repository. File
 inputs are paced in realtime and can be looped with `--loop-inputs`.
 
 The fixed portrait canvas is 1080x1920. The scene set contains one fullscreen
-scene per input plus paged 2-, 4-, 8-, and 16-box layouts. Manual control is
+scene per input plus paged 2-, 4-, 8-, and 16-box layouts
+(`pyplumber/mixer/tools/layouts.py`). Grid layers use the `area` filter, as the
+recipe's grids do: a cell shrinks a 1920x1080 source by up to 4.5:1, which
+aliases under bilinear (a 2-box cell, under 2:1, is still one bilinear tap).
+Fullscreen scenes stay bilinear. Manual control is
 available through `pyplumber/mixer/gui/tui.py`; output can be a video-only recording or
 a video-only Janus RTP mountpoint.
 
