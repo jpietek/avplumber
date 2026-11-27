@@ -81,14 +81,18 @@ def parse_layout(cfg, spec):
     preset = spec.get("preset") if isinstance(spec, dict) else None
     if preset == "pgm_pvw_grid" and set(spec) == {"preset"}:
         return {"preset": preset}
-    if preset == thumbnail.PRESET and set(spec) <= {"preset", "page", "size"}:
+    if preset == thumbnail.PRESET and set(spec) <= {"preset", "page", "size", "linear_light"}:
         page = spec.get("page", 0)
         if not (_integer(page) and 0 <= page < thumbnail.BANKS):
             raise ConfigError(f"source_thumbnails page must be 0 to {thumbnail.BANKS - 1}")
+        if type(spec.get("linear_light", False)) is not bool:
+            raise ConfigError("source_thumbnails linear_light must be true or false")
+        # Like size, named only when it is not the default, so a stored bank compares equal.
+        linear_light = {"linear_light": True} if spec.get("linear_light") else {}
         if "size" not in spec:
-            return {"preset": preset, "page": page}
+            return {"preset": preset, "page": page, **linear_light}
         try:
-            return {"preset": preset, "page": page, "size": thumbnail.check_size(spec["size"])}
+            return {"preset": preset, "page": page, "size": thumbnail.check_size(spec["size"]), **linear_light}
         except ValueError as exc:
             raise ConfigError(str(exc)) from None
     if preset == "source_pages" and set(spec) <= {"preset", "page"}:
@@ -113,7 +117,7 @@ def layout_cells(cfg, spec, page=0):
     if spec["preset"] == "pgm_pvw_grid":
         return grid_cells(cfg)
     if spec["preset"] == thumbnail.PRESET:
-        return thumbnail.cells(cfg, spec.get("page", 0), thumbnail.size_of(spec))
+        return thumbnail.cells(cfg, spec.get("page", 0), thumbnail.size_of(spec), spec.get("linear_light", False))
     grid = page_grid(cfg)
     first = page * len(grid)
     return [{"role": "source", "source": first + i, **rect} for i, rect in enumerate(grid[:len(cfg.sources) - first])]
@@ -163,11 +167,12 @@ def _layout(layers):
 def _tile(index, rect, z, cfg=None):
     """Input *index* contained in *rect*: a face sheet's camera picture (the reference its source
     declares), else its whole frame. Bilinear unless the cell asks for a filter: thumbnail banks
-    do (thumbnail.cells). An area or multisample layer moves the whole bus to the compositor's
-    filter entry, which made 18 extra AUX at 60 fps run the L4 at its power cap (2026-11-17), so
-    monitoring pages stay bilinear."""
+    do (thumbnail.cells), and for its average in linear light when they are set to. An area or
+    multisample layer moves the whole bus to the compositor's filter entry, which made 18 extra
+    AUX at 60 fps run the L4 at its power cap (2026-11-17), so monitoring pages stay bilinear."""
     layer = {"input": index, "dst_x": rect["x"], "dst_y": rect["y"], "dst_w": rect["w"], "dst_h": rect["h"],
-             "fit": "contain", "z": z, **layer_filter(rect.get("filter", ""))}
+             "fit": "contain", "z": z, **layer_filter(rect.get("filter", "")),
+             **({"linear_light": True} if rect.get("linear_light") else {})}
     source = cfg.sources[index] if cfg is not None and index < len(cfg.sources) else None
     reference = (source.picture or {}).get("reference") if source is not None else None
     if reference:

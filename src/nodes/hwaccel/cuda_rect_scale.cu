@@ -192,12 +192,35 @@ __device__ __forceinline__ Quad &operator+=(Quad &a, Quad b) { return a = a + b;
 // The value at byte offset `off` of the pixel, of a Quad in memory order.
 __device__ __forceinline__ float quad_channel(Quad v, int off) { return off == 0 ? v.x : off == 1 ? v.y : off == 2 ? v.z : v.w; }
 
+// The sRGB transfer (IEC 61966-2-1) on 8-bit code scale, for layers averaged in linear light
+// (table `linear_light`). To linear: three channels a call and never inlined, as the power function
+// would otherwise be expanded at every texel load of every tap.
+__device__ __noinline__ void srgb_codes_to_linear(float &r, float &g, float &b) {
+    float *const c[3] = {&r, &g, &b};
+    for (int i = 0; i < 3; ++i) {
+        const float v = *c[i] * (1.f / 255.f);
+        *c[i] = 255.f * (v <= 0.04045f ? v * (1.f / 12.92f) : powf((v + 0.055f) * (1.f / 1.055f), 2.4f));
+    }
+}
+__device__ __forceinline__ float linear_code_to_srgb(float code) {
+    const float v = fminf(fmaxf(code * (1.f / 255.f), 0.f), 1.f);
+    return 255.f * (v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.f / 2.4f) - 0.055f);
+}
+
 // A packed RGB(A) layer's one plane as the filters read it: linear (step bytes per pixel) or a
 // uchar4 texture, read as exact texels like the bilinear path; the lane argument is unused.
-struct PackedPlane {
+// kLinearLight loads the colour in linear light instead (straight colour through the sRGB transfer,
+// then weighted by alpha as below), still on the 8-bit code scale. It is a separate type so that
+// the layers without it keep their loads as they are.
+template <bool kLinearLight>
+struct PackedPlaneOf {
     unsigned long long src;
     bool textured, alpha, premultiplied;
     int pitch, sx, sy, sw, sh, step, r_off, g_off, b_off, a_off;
+    __device__ __forceinline__ PackedPlaneOf(const AvpRectLayer &L, bool blend)
+        : src(L.src[0]), textured(L.kind >= AVP_RECT_KIND_RGB_TEX), alpha(blend), premultiplied(L.premultiplied != 0),
+          pitch(L.src_pitch[0]), sx(L.sx[0]), sy(L.sy[0]), sw(L.sw[0]), sh(L.sh[0]), step(L.step), r_off(L.r_off),
+          g_off(L.g_off), b_off(L.b_off), a_off(L.a_off) {}
     __device__ __forceinline__ Quad load(int x, int y, int) const {
         float r, g, b, a = 255.f;
         if (textured) {
@@ -210,6 +233,14 @@ struct PackedPlane {
             if (alpha) a = p[a_off];
         }
         const float k = a / 255.f;
+        if constexpr (kLinearLight) {   // discarded elsewhere: the other loads compile as they did
+            if (k <= 0.f) return {0.f, 0.f, 0.f, 0.f};
+            if (alpha && premultiplied) {
+                r = fminf(r / k, 255.f); g = fminf(g / k, 255.f); b = fminf(b / k, 255.f);
+            }
+            srgb_codes_to_linear(r, g, b);
+            return {r * k, g * k, b * k, k};   // k is 1 without alpha
+        }
         if (!alpha || premultiplied) return {r, g, b, k};
         return {r * k, g * k, b * k, k};
     }
@@ -220,6 +251,7 @@ struct PackedPlane {
         return bilinear_taps(*this, fx, rows, c);
     }
 };
+using PackedPlane = PackedPlaneOf<false>;
 
 // An opaque texture-backed packed layer for the filters made of bilinear taps (multisample, area):
 // `tex` is a second texture object over the layer's array that filters linearly and returns
@@ -231,6 +263,11 @@ struct PackedPlane {
 // texels apart, all fall on the same phase of it): two 8-bit codes at most, as doc/NODES.md states
 // and tests/cuda/test_rect_filters.cu measures. Alpha layers keep PackedPlane: their colour is
 // weighted by alpha before it is averaged, which the unit cannot do for a straight-alpha texture.
+// For a `linear_light` layer `tex` is the table's linear_tex, which decodes sRGB before it filters
+// (rectLinearLightTextureDesc), so the same fetch returns a linear-light tap. The weights' rounding
+// is then an error in linear light, which the way back to sRGB codes enlarges in the dark: at the
+// foot of the curve a code of linear light is 12.92 sRGB codes, and a dark sample next to a white
+// texel can be that far off (13 codes measured by the same test, 0.16 on average).
 struct PackedFilteredPlane {
     unsigned long long tex;
     int sx, sy, sw, sh;
@@ -482,8 +519,8 @@ __device__ __forceinline__ void filter_lanes(int filter, float param, const Plan
 // overshoot is limited to the codes and to alpha 0..1. `blend`: the layer uses its alpha; without
 // it the alpha returned is 1. An opaque texture layer that came with a filtering texture (src[1])
 // takes its multisample and area taps from the texture unit (PackedFilteredPlane).
-__device__ __forceinline__ float sample_packed_filtered(const AvpRectLayer &L, bool blend, float fx, float fy, float xs,
-                                                        float ys, float *rgb, int area_taps = 16) {
+__device__ __forceinline__ float sample_packed_codes(const AvpRectLayer &L, bool blend, float fx, float fy, float xs,
+                                                     float ys, float *rgb, int area_taps) {
     if (L.kind == AVP_RECT_KIND_RGB_TEX && L.src[1]) {
         const PackedFilteredPlane H{L.src[1], L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
         Quad v;
@@ -495,16 +532,47 @@ __device__ __forceinline__ float sample_packed_filtered(const AvpRectLayer &L, b
             return 1.f;
         }
     }
-    const PackedPlane P{L.src[0], L.kind >= AVP_RECT_KIND_RGB_TEX, blend, L.premultiplied != 0, L.src_pitch[0],
-                        L.sx[0], L.sy[0], L.sw[0], L.sh[0], L.step, L.r_off, L.g_off, L.b_off, L.a_off};
     Quad v;
-    filter_lanes<1>(L.filter, L.filter_param, P, fx, fy, xs, ys, &v, area_taps);
+    filter_lanes<1>(L.filter, L.filter_param, PackedPlane(L, blend), fx, fy, xs, ys, &v, area_taps);
     const float a = blend ? min(max(v.w, 0.f), 1.f) : 1.f;
     if (a <= 0.f) return 0.f;
     rgb[0] = min(max(v.x / a, 0.f), 255.f);
     rgb[1] = min(max(v.y / a, 0.f), 255.f);
     rgb[2] = min(max(v.z / a, 0.f), 255.f);
     return a;
+}
+
+// The same sample of a `linear_light` layer, which the host sets under multisample and area only:
+// its taps averaged in linear light, by the texture unit (linear_tex) or texel by texel
+// (PackedPlaneOf<true>), and the mean taken back to sRGB codes.
+__device__ __forceinline__ float sample_packed_linear_light(const AvpRectLayer &L, bool blend, float fx, float fy, float xs,
+                                                            float ys, float *rgb, int area_taps) {
+    Quad v{};
+    float a = 1.f;
+    if (L.kind == AVP_RECT_KIND_RGB_TEX && L.linear_tex) {
+        const PackedFilteredPlane H{L.linear_tex, L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
+        Quad mean{};
+        tap_filter_lanes<1>(L.filter, H, fx, fy, xs, ys, &mean, area_taps);
+        v = {255.f * quad_channel(mean, L.r_off), 255.f * quad_channel(mean, L.g_off), 255.f * quad_channel(mean, L.b_off), 1.f};
+    } else {
+        tap_filter_lanes<1>(L.filter, PackedPlaneOf<true>(L, blend), fx, fy, xs, ys, &v, area_taps);
+        if (blend) a = min(max(v.w, 0.f), 1.f);
+    }
+    if (a <= 0.f) return 0.f;
+    rgb[0] = linear_code_to_srgb(v.x / a);
+    rgb[1] = linear_code_to_srgb(v.y / a);
+    rgb[2] = linear_code_to_srgb(v.z / a);
+    return a;
+}
+
+// kLinearLight: compiled into composite_planes_linear_light only. In the entries every table took
+// before, its code made the layers without the flag up to 8 % slower (inlined) or twice as slow
+// (as a call), YUV ones in the same table too; they draw a `linear_light` layer as any other.
+template <bool kLinearLight = false>
+__device__ __forceinline__ float sample_packed_filtered(const AvpRectLayer &L, bool blend, float fx, float fy, float xs,
+                                                        float ys, float *rgb, int area_taps = 16) {
+    if (kLinearLight && L.linear_light) return sample_packed_linear_light(L, blend, fx, fy, xs, ys, rgb, area_taps);
+    return sample_packed_codes(L, blend, fx, fy, xs, ys, rgb, area_taps);
 }
 
 // Bilinear alpha at the footprint sample_rgb uses.
@@ -566,9 +634,11 @@ __device__ __forceinline__ float sample_alpha_tex(unsigned long long tex, int sx
 // entries set it. 1 compiles what the scaler's defaults use (the limited bilinear of DEMOTE, the
 // cubic at A = 0, 4 samples); 2 adds the 4x4 cubic and 8 samples, whose registers would
 // otherwise slow every path of the lean entries. kAffine=true also draws layers whose table entry
-// has `affine` set (draw_affine_*); only the *_affine entries set it.
+// has `affine` set (draw_affine_*); only the *_affine entries set it. kLinearLight=true also
+// averages packed layers whose table entry has `linear_light` set in linear light; only
+// composite_planes_linear_light sets it.
 template <bool kRgb, int kLanes, bool kChroma, bool kOpacity = false, bool kArrays = false, int kFilters = 0,
-          bool kAffine = false>
+          bool kAffine = false, bool kLinearLight = false>
 __device__ __forceinline__ void composite_body(
     const AvpRectLayer *__restrict__ layers, int n,
     unsigned char *dst_y, int y_pitch, unsigned char *dst_uv, int uv_pitch,
@@ -709,7 +779,8 @@ __device__ __forceinline__ void composite_body(
                 if (!kChroma) {
                     float rgb[3], a;
                     if (filtered) {
-                        a = sample_packed_filtered(L, blend, source_coord(ox, sw, dw), source_coord(oy, sh, dh), xs, ys, rgb);
+                        a = sample_packed_filtered<kLinearLight>(L, blend, source_coord(ox, sw, dw), source_coord(oy, sh, dh),
+                                                                 xs, ys, rgb);
                         if (a <= 0.f) continue;
                     } else {
                         const float fx = (ox + 0.5f) * xs - 0.5f, fy = (oy + 0.5f) * ys - 0.5f;
@@ -753,9 +824,9 @@ __device__ __forceinline__ void composite_body(
                     for (int i2 = 0; i2 < nsx; ++i2) {
                         float rgb[3], a;
                         if (filtered) {
-                            a = sample_packed_filtered(L, blend, source_coord_at(box + i2 + 0.5f * span_x, sw, dw),
-                                                       source_coord_at(boy + j + 0.5f * span_y, sh, dh), xs * span_x,
-                                                       ys * span_y, rgb, joint ? 32 : 16);
+                            a = sample_packed_filtered<kLinearLight>(L, blend, source_coord_at(box + i2 + 0.5f * span_x, sw, dw),
+                                                                     source_coord_at(boy + j + 0.5f * span_y, sh, dh),
+                                                                     xs * span_x, ys * span_y, rgb, joint ? 32 : 16);
                             if (a <= 0.f) continue;
                         } else {
                             const float fx = (box + i2 + 0.5f) * xs - 0.5f, fy = (boy + j + 0.5f) * ys - 0.5f;
@@ -913,10 +984,20 @@ extern "C" __global__ void __launch_bounds__(256, 3) composite_planes_yuv_wide_f
 // layer's chroma blocks read the texels its luma blocks over the same canvas rows read, and the GPU
 // starts blocks in grid order, so they find those texels in its cache instead of fetching a shrunk
 // page from memory twice.
-extern "C" __global__ void __launch_bounds__(256) composite_planes_filter(AVP_COMPOSITE_ARGS) {
+template <bool kLinearLight>
+__device__ __forceinline__ void composite_interleaved(AVP_COMPOSITE_ARGS) {
     const int luma_rows = 1 << sub_y, group = blockIdx.y / (luma_rows + 1), row = blockIdx.y % (luma_rows + 1);
-    if (row == luma_rows) composite_body<true, 2, true, true, true, 2>(AVP_COMPOSITE_PASS, group);
-    else composite_body<true, 1, false, true, true, 2>(AVP_COMPOSITE_PASS, group * luma_rows + row);
+    if (row == luma_rows) composite_body<true, 2, true, true, true, 2, false, kLinearLight>(AVP_COMPOSITE_PASS, group);
+    else composite_body<true, 1, false, true, true, 2, false, kLinearLight>(AVP_COMPOSITE_PASS, group * luma_rows + row);
+}
+extern "C" __global__ void __launch_bounds__(256) composite_planes_filter(AVP_COMPOSITE_ARGS) {
+    composite_interleaved<false>(AVP_COMPOSITE_PASS);
+}
+// The same for tables holding a packed layer averaged in linear light (table `linear_light`), on the
+// same grid. The host launches it only for such tables, so the entry above keeps its code; the
+// affine entries below draw such a layer as they draw any other, on its stored codes.
+extern "C" __global__ void __launch_bounds__(256) composite_planes_linear_light(AVP_COMPOSITE_ARGS) {
+    composite_interleaved<true>(AVP_COMPOSITE_PASS);
 }
 
 // Tables holding a transformed layer (sub-pixel crop or rotation, table `affine`); the host launches

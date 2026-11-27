@@ -174,7 +174,7 @@ struct Canvas {
     // not synchronized.
     void launch(Kernel kernel, int layers) {
         auto *y = reinterpret_cast<unsigned char *>(device), *uv = y + y_size;
-        const bool interleaved = kernel == composite_planes_filter;
+        const bool interleaved = kernel == composite_planes_filter || kernel == composite_planes_linear_light;
         const dim3 grid((width + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX),
                         interleaved ? avp_rect_interleaved_rows(height, format.sub_y) : (height + 7) / 8, interleaved ? 1 : 2),
             block(32, 8);

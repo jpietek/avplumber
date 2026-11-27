@@ -297,6 +297,17 @@ static void entry_selection() {
         assert(compositeEntry(k, 1) == CompositeEntry::Packed4);
         assert(compositeEntry(k, 2) == (!k.rgb && !k.array && !k.fade ? CompositeEntry::YuvAffine : CompositeEntry::Affine));
     }
+    // A packed layer averaged in linear light (always a filtered one) moves its table to the filter
+    // entry's twin, except a table with a transformed layer, whose entry draws it on its codes.
+    TableKinds lit;
+    lit.rgb = lit.filter = lit.wide = lit.linear_light = true;
+    for (bool array : {false, true}) {
+        lit.array = lit.fade = array;
+        lit.affine = false;
+        assert(compositeEntry(lit, 2) == CompositeEntry::LinearLight && compositeEntry(lit, 1) == CompositeEntry::Packed4);
+        lit.affine = true;
+        assert(compositeEntry(lit, 2) == CompositeEntry::Affine);
+    }
 }
 
 // A box at a fractional position maps by the fraction: the move's sub-pixel motion.

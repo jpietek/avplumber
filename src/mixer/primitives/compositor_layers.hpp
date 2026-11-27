@@ -40,7 +40,8 @@ struct LayerSpec {
     // never parsed from JSON, so layer descriptions and per-frame metadata cannot change it.
     float opacity = 1.f;
     // How the layer is resampled (`filter`, `bicubic_param`, `samples`, `bicubic_above`,
-    // `multisample_above`). Bilinear unless the layer or its node's default says otherwise.
+    // `multisample_above`, `area_above`, `linear_light`). Bilinear unless the layer or its node's
+    // default says otherwise.
     FilterSpec filter;
     // Layer transform (compositor_affine.hpp). Geometry rule: omitted in a layer object means
     // none, per-frame metadata included. rotation_deg clockwise, (-180, 180]; the pivot in scene
@@ -129,6 +130,7 @@ inline void parseFilterFromJson(const Parameters &obj, FilterSpec &out) {
     out.bicubic_above = obj.value("bicubic_above", out.bicubic_above);
     out.multisample_above = obj.value("multisample_above", out.multisample_above);
     out.area_above = obj.value("area_above", out.area_above);
+    out.linear_light = obj.value("linear_light", out.linear_light);
     if (out.samples != 4 && out.samples != 8)
         throw Error("cuda_rect_overlay: samples must be 4 or 8");
     // Negated comparisons so that NaN fails too.
@@ -559,7 +561,7 @@ inline std::string describeDrawOps(const std::vector<DrawOp> &ops) {
              << " " << L.crop_w << "x" << L.crop_h << " -> " << L.dst_x << "," << L.dst_y << " "
              << L.dst_w << "x" << L.dst_h << " z" << L.z;
         if (const ScaleFilter filter = drawFilter(L); filter != ScaleFilter::Bilinear)
-            desc << " " << scaleFilterName(filter);
+            desc << " " << scaleFilterName(filter) << (L.filter.linear_light && averagesTaps(filter) ? " linear-light" : "");
         if (op.transform) {
             if (op.transform->rotation_deg != 0.) desc << " rot " << op.transform->rotation_deg;
             if (op.transform->flip_h) desc << " flip_h";

@@ -117,6 +117,7 @@ void CudaRectDraw::ensureKernels() {
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_array_filter_kernel_, module_, "composite_planes_yuv_array_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_wide_filter_kernel_, module_, "composite_planes_yuv_wide_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_filter_kernel_, module_, "composite_planes_filter")) ||
+        AVP_CHECK_CU(cuModuleGetFunction(&composite_linear_light_kernel_, module_, "composite_planes_linear_light")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_affine_kernel_, module_, "composite_planes_yuv_affine")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_affine_kernel_, module_, "composite_planes_affine")))
         throw Error("cuda_rect_overlay: cannot load the composite kernel");
@@ -151,7 +152,7 @@ void CudaRectDraw::unload() {
         composite_kernel_ = composite_yuv_kernel_ = composite_packed_kernel_ = composite_opacity_kernel_ = nullptr;
         composite_array_kernel_ = composite_yuv_array_kernel_ = composite_opacity_array_kernel_ = nullptr;
         composite_yuv_filter_kernel_ = composite_yuv_array_filter_kernel_ = composite_filter_kernel_ = nullptr;
-        composite_yuv_wide_filter_kernel_ = nullptr;
+        composite_yuv_wide_filter_kernel_ = composite_linear_light_kernel_ = nullptr;
     }
 }
 
@@ -232,6 +233,10 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
         // packed layer under a filter other than bilinear: the table's rgb kind selects it.
         out.filter = tableFilter(L);
         out.filter_param = -L.filter.bicubic_param;
+        // The kernel averages in linear light under these filters only; a cubic's overshoot and the
+        // exact bilinear path stay on the stored codes. So does a transformed layer, and every layer
+        // of a table that holds one: the affine entries do not have this code (compositeEntry).
+        out.linear_light = L.filter.linear_light && averagesTaps(drawFilter(L));
 #if LIBAVUTIL_VERSION_MAJOR >= 60
         out.premultiplied = src->alpha_mode == AVALPHA_MODE_PREMULTIPLIED;
 #endif
@@ -242,11 +247,13 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
             out.kind = blend ? AVP_RECT_KIND_RGBA_TEX : AVP_RECT_KIND_RGB_TEX;
             out.src[0] = tex->tex;
             // The texture unit takes the bilinear taps of an opaque layer's multisample or area
-            // filter (8-bit tap weights: cuda_rect_scale.cu, PackedFilteredPlane). A blended layer
-            // averages colour weighted by alpha, and the cubics and bilinear draw exact texels.
-            if (!blend && (out.filter == AVP_RECT_FILTER_MULTISAMPLE4 || out.filter == AVP_RECT_FILTER_MULTISAMPLE8 ||
-                           out.filter == AVP_RECT_FILTER_AREA))
+            // filter (8-bit tap weights: cuda_rect_scale.cu, PackedFilteredPlane), and through the
+            // texture that decodes sRGB first when the layer is averaged in linear light. A blended
+            // layer averages colour weighted by alpha, and the cubics and bilinear draw exact texels.
+            if (!blend && averagesTaps(drawFilter(L))) {
                 out.src[1] = filteredFrameTexture(src);
+                if (out.linear_light) out.linear_tex = filteredFrameTexture(src, true);
+            }
         } else {
             out.kind = blend ? AVP_RECT_KIND_RGBA : AVP_RECT_KIND_RGB;
             out.src[0] = (unsigned long long)(uintptr_t)src->data[0];
@@ -458,6 +465,7 @@ int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, con
         }
         kinds.array = kinds.array || entry.yuv_texture;
         kinds.affine = kinds.affine || entry.affine;
+        kinds.linear_light = kinds.linear_light || entry.linear_light;
         kinds.rgb = kinds.rgb || entry.kind >= AVP_RECT_KIND_RGB;
         const bool fades = entry.kind >= AVP_RECT_KIND_RGB && entry.mul < 1.f;   // only a blended RGBA mul is below 1
         kinds.fade = kinds.fade || fades;
@@ -530,12 +538,13 @@ void CudaRectDraw::launch(CUstream stream, const TableKinds &kinds, CUdeviceptr 
     case Entry::YuvArrayFilter: kernel = composite_yuv_array_filter_kernel_; break;
     case Entry::YuvWideFilter: kernel = composite_yuv_wide_filter_kernel_; break;
     case Entry::Filter: kernel = composite_filter_kernel_; break;
+    case Entry::LinearLight: kernel = composite_linear_light_kernel_; break;
     case Entry::YuvAffine: kernel = composite_yuv_affine_kernel_; break;
     case Entry::Affine: kernel = composite_affine_kernel_; break;
     }
-    // 128x8 luma tiles per block; gridDim.z spans the planes, except for the full filter entry,
-    // whose rows interleave them (cuda_rect_table.h).
-    const bool interleaved = kernel == composite_filter_kernel_;
+    // 128x8 luma tiles per block; gridDim.z spans the planes, except for the full filter entry and
+    // its linear-light twin, whose rows interleave them (cuda_rect_table.h).
+    const bool interleaved = kernel == composite_filter_kernel_ || kernel == composite_linear_light_kernel_;
     if (AVP_CHECK_CU(cuLaunchKernel(kernel,
                                     (canvas_w + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX),
                                     interleaved ? avp_rect_interleaved_rows(canvas_h, sub_y) : (canvas_h + 7) / 8,

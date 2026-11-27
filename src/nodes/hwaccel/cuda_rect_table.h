@@ -11,8 +11,8 @@
 // therefore covers a 128x8 luma tile; the launch grid is sized from this.
 #define AVP_RECT_PX 4
 
-// Grid rows of composite_planes_filter on a semiplanar canvas `canvas_h` luma rows high. It is
-// launched with gridDim.z = 1 (every other entry: (canvas_h + 7) / 8 rows and gridDim.z = planes):
+// Grid rows of composite_planes_filter and composite_planes_linear_light on a semiplanar canvas
+// `canvas_h` luma rows high. They are launched with gridDim.z = 1 (every other entry: (canvas_h + 7) / 8 rows and gridDim.z = planes):
 // each group of 1 << sub_y rows of luma tiles is followed by the row of chroma tiles over the same
 // canvas rows (8 chroma rows, 8 << sub_y luma rows); the kernel tells them apart by the row number.
 static inline int avp_rect_interleaved_rows(int canvas_h, int sub_y) {
@@ -74,4 +74,12 @@ struct AvpRectLayer {
     float transparency;               // 1 - opacity of a faded non-blend layer: scales the coverage (0: opaque)
     int yuv_lut;                       // NV12 source codes transformed BEFORE resampling
     unsigned char lut[3][256];          // Y, U, V; unused unless yuv_lut is set
+    // Appended for composite_planes_linear_light only; every other entry draws the layer as if
+    // these were 0. Packed RGB(A) under multisample or area (the host sets it for no other layer):
+    // the taps are averaged in linear light, each texel through the sRGB transfer, and the mean
+    // goes back to sRGB codes once per sample. linear_tex of an RGB_TEX layer is src[1]'s
+    // counterpart: a texture object over the same array that decodes sRGB before it filters
+    // (rectLinearLightTextureDesc in cuda_rect_sampler.h), 0 if there is none.
+    int linear_light;
+    unsigned long long linear_tex;
 };
