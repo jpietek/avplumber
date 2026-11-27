@@ -368,25 +368,21 @@ class Wipe:
         return self.name or self.id
 
 
-@dataclass(frozen=True)
-class Item:
-    source: str
-    dst: Rect
-    fit: str = "contain"
-    crop: Optional[Rect] = None
-    blend: bool = False           # honour source alpha, e.g. transparent browser graphics
-    rotation: float = 0.0         # degrees, clockwise, about `pivot` (the box's centre when None)
-    pivot: Optional[Tuple[float, float]] = None   # scene-canvas pixels
-    debug: bool = False           # draw the compositor's debug overlay over this item, from its source's metadata
-    flip_h: bool = False          # mirrored left to right in its box, before the rotation
-    flip_v: bool = False          # mirrored top to bottom (both flips: a half turn)
-    filter: str = ""              # SCALE_FILTERS name; "" draws bilinear without naming it
+# The layer model (items of scenes, keys and combos) lives in layer_model.py; these names stay
+# importable from here.
+from .layer_model import Item, cover_crop, item_layer, parse_item   # noqa: E402,F401
 
 
 @dataclass(frozen=True)
 class Scene:
     id: str
     items: Tuple[Item, ...]
+    # Rendered once per tick into an alpha layer of its own size and used under its id wherever a
+    # source is expected (flatten.py). Also set by a downstream key that names the scene.
+    flatten: bool = False
+    size: Optional[Tuple[int, int]] = None   # of that layer; None: the items' bounds
+    pin: str = ""                            # flatten.PINS, for the on-demand rendering to come
+    label: str = ""
 
 
 @dataclass(frozen=True)
@@ -458,6 +454,8 @@ class MixerConfig:
     browser_frame_queue: Optional[int] = None
     max_compositor_layers: int = DEFAULT_MAX_COMPOSITOR_LAYERS
     audio: Any = None   # audio_processors.AudioSection: routing and extras for audio_mixer's own channels
+    # flatten.Flattened per flattened scene; a built one is also a source of kind "scene" in `sources`.
+    flattened: Tuple[Any, ...] = ()
 
     def __post_init__(self):
         if type(self.max_compositor_layers) is not int or not 1 <= self.max_compositor_layers <= 2_147_483_647:
@@ -916,9 +914,6 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
         sources = [replace(s, park_limit=decoder_park_limit) if s.decode_storage == "cuarray" else s for s in sources]
     if not sources:
         raise ConfigError("sources must not be empty")
-    if len(sources) > MAX_SOURCES:
-        raise ConfigError(f"at most {MAX_SOURCES} sources per show: each is a compositor pad "
-                          f"and the pad mask is {MAX_SOURCES} bits")
 
     renditions: List[Rendition] = []
     for i, r in enumerate(doc.get("renditions", [])):
@@ -939,37 +934,14 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
                                    ids={w.id for w in wipes}))
 
     ids = {s.id: s for s in sources}
-    scenes: List[Scene] = []
-    for i, sc in enumerate(doc["scenes"]):
-        where = f"scenes[{i}]"
-        if "id" not in sc or not isinstance(sc.get("items"), list) or not sc["items"]:
-            raise ConfigError(f"{where}: id and a non-empty items list required")
-        items: List[Item] = []
-        for j, it in enumerate(sc["items"]):
-            iw = f"{where}.items[{j}]"
-            if it.get("source") not in ids:
-                raise ConfigError(f"{iw}: unknown source '{it.get('source')}'")
-            fit = it.get("fit", "contain")
-            if fit not in FITS:
-                raise ConfigError(f"{iw}: fit must be one of {FITS}")
-            crop = _rect(it["crop"], iw + ".crop") if "crop" in it else None
-            blend = it.get("blend", False)
-            if not isinstance(blend, bool):
-                raise ConfigError(f"{iw}: blend must be a boolean")
-            rotation, pivot = _rotation(it, iw)
-            debug = it.get("debug", False)
-            if not isinstance(debug, bool):
-                raise ConfigError(f"{iw}: debug must be a boolean")
-            flips = {key: it.get(key, False) for key in ("flip_h", "flip_v")}
-            if not all(isinstance(v, bool) for v in flips.values()):
-                raise ConfigError(f"{iw}: flip_h and flip_v must be booleans")
-            scale_filter = it.get("filter", "")
-            if scale_filter not in ("", *SCALE_FILTERS):
-                raise ConfigError(f"{iw}: filter must be one of {SCALE_FILTERS}")
-            items.append(Item(str(it["source"]), _rect(it["dst"], iw + ".dst"), fit, crop, blend, rotation, pivot, debug,
-                              **flips, filter=scale_filter))
-        scenes.append(Scene(protocol_name(str(sc["id"]), f"{where}: id"), tuple(items)))
-        _unique(scenes, where, "scene id")
+    dsk_doc = doc.get("dsk", {})
+    keyed = {k.get("source") for k in dsk_doc.get("keys", []) if isinstance(k, dict)} if isinstance(dsk_doc, dict) and \
+        isinstance(dsk_doc.get("keys", []), list) else set()
+    scenes, flattened = _parse_scenes(doc["scenes"], ids, keyed, (canvas_w, canvas_h, working_format), fps, latency_ms)
+    sources = list(ids.values())   # with the flattened scenes that are built, after the declared sources
+    if len(sources) > MAX_SOURCES:
+        raise ConfigError(f"at most {MAX_SOURCES} sources per show, flattened scenes included: each is a compositor pad "
+                          f"and the pad mask is {MAX_SOURCES} bits")
     if not scenes:
         raise ConfigError("scenes must not be empty")
 
@@ -987,15 +959,80 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
                        latency_ms=latency_ms, input_poll_ms=input_poll_ms, aux_input_poll_ms=aux_input_poll_ms,
                        source_fan_out=source_fan_out, decoded_frames_ahead=decoded_frames_ahead,
                        raw_pool_frames=raw_pool_frames, decoder_pool_budget_mib=decoder_pool_budget_mib,
-                       decoder_park_limit=decoder_park_limit, out_color=out_color,
+                       decoder_park_limit=decoder_park_limit, out_color=out_color, flattened=flattened,
                        wipe_color=wipe_color, **_parse_control(doc.get("control", {}), wipes))
     from .audio_processors import parse_audio   # it raises this module's ConfigError
     return replace(cfg, aux_buses=parse_aux_buses(doc.get("aux_buses", []), cfg),
                    audio=parse_audio(doc.get("audio")),
-                   **_parse_dsk(doc.get("dsk", {}), ids, canvas_w, canvas_h))
+                   **_parse_dsk(doc.get("dsk", {}), ids, canvas_w, canvas_h, {f.id: f for f in flattened}))
 
 
-def _parse_dsk(dsk: Any, sources: Dict[str, Source], canvas_w: int, canvas_h: int) -> Dict[str, Any]:
+def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, int, str], fps, latency_ms):
+    """The show's scenes and its flattened scenes (flatten.Flattened). A flattened scene that a
+    key or another scene uses joins *ids* as a source of kind "scene" under its own id, so that
+    everything that takes a source takes it. *keyed*: what the downstream keys name as sources;
+    naming a scene turns its flattening on."""
+    from . import flatten as flat   # it raises this module's ConfigError
+    if not isinstance(docs, list):
+        raise ConfigError("scenes must be a list")
+    names: List[str] = []
+    for i, sc in enumerate(docs):
+        if not isinstance(sc, dict) or "id" not in sc or not isinstance(sc.get("items"), list) or not sc["items"]:
+            raise ConfigError(f"scenes[{i}]: id and a non-empty items list required")
+        names.append(protocol_name(str(sc["id"]), f"scenes[{i}]: id"))
+        if names[-1] in names[:-1]:
+            raise ConfigError(f"scenes[{i}]: duplicate scene id '{names[-1]}'")
+        if not isinstance(sc.get("flatten", False), bool):
+            raise ConfigError(f"scenes[{i}]: flatten must be a boolean")
+    # A name that is a source is that source; otherwise an item may name a scene.
+    uses = {name: [it.get("source") for it in sc["items"]
+                   if isinstance(it, dict) and it.get("source") in names and it.get("source") not in ids]
+            for name, sc in zip(names, docs)}
+    flat_ids = {name for name, sc in zip(names, docs) if sc.get("flatten", False) or (name in keyed and name not in ids)}
+    for name in sorted(flat_ids & set(ids)):
+        raise ConfigError(f"scene '{name}' is flattened, which makes its id a source id, and a source is called that already")
+    levels = flat.check_nesting(uses, flat_ids)
+    for name, used in uses.items():
+        for other in used:
+            if other not in flat_ids:
+                raise ConfigError(f"scene '{name}' draws scene '{other}', which is not flattened: a scene's layers drawn "
+                                  f"inline in another scene are not in this version; set \"flatten\": true on '{other}'")
+    referenced = set(keyed) | {other for used in uses.values() for other in used}
+    parsed: Dict[int, Scene] = {}
+    flattened = []
+    placed: Dict[str, Rect] = {}   # a flattened scene's canvas on the program's: where an item without a box draws it
+
+    def parse_scene(i: int) -> Scene:
+        sc, where = docs[i], f"scenes[{i}]"
+        items = [parse_item(it, f"{where}.items[{j}]", ids, canvas=canvas, placements=placed)
+                 for j, it in enumerate(sc["items"])]
+        named = [item.id for item in items if item.id]
+        if len(set(named)) != len(named):
+            raise ConfigError(f"{where}: item ids must be unique within the scene")
+        pin, label = sc.get("pin", ""), sc.get("label", "")
+        if pin not in flat.PINS or not isinstance(label, str):
+            raise ConfigError(f"{where}: pin must be one of {flat.PINS[1:]} and label a string")
+        size = sc.get("size")
+        return Scene(names[i], tuple(items), names[i] in flat_ids, tuple(size) if isinstance(size, list) else size, pin, label)
+
+    # Flattened scenes first: their size, which an item or a key placing one needs, comes from their
+    # own items, and those are plain sources (flatten.MAX_DEPTH).
+    for i, name in enumerate(names):
+        if name not in flat_ids:
+            continue
+        parsed[i] = parse_scene(i)
+        flattened.append(flat.derive(parsed[i], size=parsed[i].size, canvas=canvas[:2], fps=fps, latency_ms=latency_ms,
+                                     level=levels[name], built=name in referenced))
+        if flattened[-1].built:
+            ids[name] = Source(name, "scene", name, flattened[-1].width, flattened[-1].height)
+            placed[name] = Rect(*flattened[-1].origin, flattened[-1].width, flattened[-1].height)
+    for i, name in enumerate(names):
+        if i not in parsed:
+            parsed[i] = parse_scene(i)
+    return [parsed[i] for i in range(len(names))], tuple(flattened)
+
+
+def _parse_dsk(dsk: Any, sources: Dict[str, Source], canvas_w: int, canvas_h: int, flattened=None) -> Dict[str, Any]:
     """Keys are ordinary sources, so scenes may use them too; each one here is
     alpha-blended over the finished program, above transitions and wipes.
     Returns the MixerConfig dsk_* fields."""
@@ -1012,10 +1049,14 @@ def _parse_dsk(dsk: Any, sources: Dict[str, Source], canvas_w: int, canvas_h: in
         on = k.get("on", False)
         if not isinstance(on, bool):
             raise ConfigError(f"{where}: on must be a boolean")
-        bounded = k.get("bounded", False)
+        # A flattened scene is keyed where it was authored, 1:1, unless the key places it, and
+        # composed within the rectangles its graphics cover.
+        flat = (flattened or {}).get(source.id)
+        bounded = k.get("bounded", flat is not None)
         if not isinstance(bounded, bool):
             raise ConfigError(f"{where}: bounded must be a boolean")
-        dst = _rect(k["dst"], where + ".dst") if "dst" in k else Rect(0, 0, canvas_w, canvas_h)
+        dst = _rect(k["dst"], where + ".dst") if "dst" in k else (
+            Rect(*flat.origin, flat.width, flat.height) if flat else Rect(0, 0, canvas_w, canvas_h))
         keys.append(DskKey(str(k["id"]), source.id, dst, on, bounded))
         _unique(keys, where)
     if len(keys) > MAX_DSK_KEYS:
@@ -1251,47 +1292,11 @@ def with_probed_sizes(cfg: MixerConfig, probe=probe_video_size) -> MixerConfig:
     return replace(cfg, sources=sources)
 
 
-def cover_crop(src_w: int, src_h: int, dst: Rect, crop: Optional[Rect]) -> Rect:
-    """The centred region of the (cropped) source with the box's aspect."""
-    base = crop or Rect(0, 0, src_w, src_h)
-    if base.w * dst.h > base.h * dst.w:           # source wider than the box: trim the sides
-        w = max(2, (base.h * dst.w // dst.h) & ~1)
-        return Rect(base.x + (base.w - w) // 2, base.y, w, base.h)
-    h = max(2, (base.w * dst.h // dst.w) & ~1)    # taller: trim top and bottom
-    return Rect(base.x, base.y + (base.h - h) // 2, base.w, h)
-
-
 def scene_layers(cfg: MixerConfig, scene: Scene) -> Dict[str, Dict[str, Any]]:
     """Compositor layers keyed by mixer source name; item order is z-order."""
     layers: Dict[str, Dict[str, Any]] = {}
     seen: Dict[str, int] = {}
     for z, item in enumerate(scene.items):
         seen[item.source] = seen.get(item.source, 0) + 1
-        name = alias_name(item.source, seen[item.source])
-        layer: Dict[str, Any] = {"dst_x": item.dst.x, "dst_y": item.dst.y,
-                                 "dst_w": item.dst.w, "dst_h": item.dst.h, "z": z}
-        if item.blend:
-            layer["blend"] = True
-        crop = item.crop
-        if item.fit == "cover":
-            src = cfg.source(item.source)
-            if not (src.width and src.height):
-                raise ConfigError(f"scene '{scene.id}': cover of '{src.id}' needs its size (see with_probed_sizes)")
-            crop = cover_crop(src.width, src.height, item.dst, crop)
-            layer["fit"] = "stretch"
-        else:
-            layer["fit"] = item.fit
-        if crop is not None:
-            layer["crop"] = {"x": crop.x, "y": crop.y, "w": crop.w, "h": crop.h}
-        if item.rotation:   # only when set: unrotated compositions keep their JSON and revision
-            layer["rotation_deg"] = item.rotation
-            if item.pivot is not None:
-                layer["pivot_x"], layer["pivot_y"] = item.pivot
-        if item.debug:      # only when set, like rotation
-            layer["debug"] = True
-        for key in ("flip_h", "flip_v"):
-            if getattr(item, key):
-                layer[key] = True
-        layer.update(layer_filter(item.filter))   # only when set, like rotation
-        layers[name] = layer
+        layers[alias_name(item.source, seen[item.source])] = item_layer(cfg, item, z, scene_id=scene.id)
     return layers

@@ -782,6 +782,21 @@ def _decoder_params(source: "mixer_config.Source", cfg: "mixer_config.MixerConfi
     return params
 
 
+def _add_flattened_scene(mixer, cfg, source, aliases: int) -> None:
+    """Registers flattened scene *source* with the builder, after its members (flattened scenes come
+    last among the sources)."""
+    from .flatten import POOL_FRAMES, flat_layers
+    flat = next(f for f in cfg.flattened if f.id == source.id)
+    mixer.add_flattened_scene([mixer_config.alias_name(source.id, k) for k in range(1, aliases + 1)], list(flat.members),
+                              flat_layers(cfg, flat), size=(flat.width, flat.height), latency_ms=flat.latency_ms,
+                              pool_frames=POOL_FRAMES)
+
+
+def _register_flatten_commands(avp, mixer, cfg) -> None:
+    from .flatten import register_flatten_commands
+    register_flatten_commands(avp, mixer, cfg)
+
+
 def _input_group(index: int) -> str:
     return f"input_{index}"
 
@@ -1061,6 +1076,9 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     audio_edges: list[tuple[str, str]] = []  # (source.id, audio edge), only sources with has_audio
     live_inputs: list[str] = []
     for index, source in enumerate(cfg.sources):
+        if source.kind == "scene":   # a flattened scene: the mixer renders it, it has no input chain
+            _add_flattened_scene(mixer, cfg, source, aliases[source.id])
+            continue
         group = _input_group(index)
         raw_storage = mixer_config.RAW_STORAGE.get(source.kind)   # what a raw source's frames arrive as
         if source.id in external:
@@ -1239,6 +1257,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     if keyer:
         feeds = {**feeds, **keyer.build(program, clean=any(r.feed == "clean" for r in renditions))}
         register_dsk_commands(avp, keyer)
+    _register_flatten_commands(avp, mixer, cfg)
     monitored = "program_measured"
     # Count the holds that output rate normalization inserts, too. Keeping that
     # normalization before the observer also gives matching-rate renditions the

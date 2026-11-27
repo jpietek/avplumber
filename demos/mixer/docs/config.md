@@ -115,16 +115,49 @@ Starting defaults for the web UI and TUI; operator choices take precedence. Publ
 
 ## scenes
 
-Each scene has an `id` and ordered `items`; later items draw above earlier ones. Padding is black. `cover` requires a known source size.
+Each scene has an `id` and ordered `items`; later items draw above earlier ones. Padding is black. `cover` requires a known source size. A scene may also set `flatten` (below). Scene items and the items of flattened scenes are one model (`pyplumber/mixer/layer_model.py`): every field below means the same in both.
 
 | field | default | meaning |
 | --- | --- | --- |
-| `source` | — | a source id |
-| `dst` | — | `x`, `y`, `w`, `h` on the canvas |
+| `source` | — | a source id, or the id of a [flattened scene](#flattened-scenes-combos) |
+| `dst` | — | `x`, `y`, `w`, `h` on the canvas. Either this or `position`; an item of a flattened scene may give neither and then sits where that scene was authored, unscaled |
+| `position`, `scale` | — | another way to write the box: `position` (`[x, y]`) is its top-left corner and its size is the item's `crop`, else the source's declared size, times `scale` (one number, or `[x, y]`; default 1). The source's size must be known |
+| `pad` | none | a transparent margin inside the box, in pixels: one number or `{"l", "t", "r", "b"}`. The item is fitted into what is left |
 | `fit` | `"contain"` | `stretch`, `contain` (letterbox/pillarbox), `cover` (fill and crop the overflow) |
 | `blend` | `false` | honour source alpha, for example a transparent browser graphic over video; opaque sources remain opaque |
 | `crop` | whole frame | region of the source in source pixels, applied before the fit |
 | `filter` | bilinear | how the compositor resamples the item: `auto`, `bilinear`, `bicubic`, `multisample` (8 samples) or `area`, as the `filter` of a [`cuda_rect_overlay` layer](../../../doc/NODES.md#cuda_rect_overlay). `auto` picks by scale: bilinear up to 2:1 shrink, `multisample` beyond, `area` beyond 4:1, `bicubic` above 1.3x enlarge. YUV sources only: packed RGB (browser, alpha) items stay bilinear, silently for `auto`. One item with a wider filter puts that program or preview compositor's whole frame on its slower filter path. Not the source's `filter` graph. AUX multiview tiles of the scene stay bilinear |
+| `rotation`, `pivot` | 0 | degrees clockwise about `pivot` (`[x, y]` on the canvas; the box's centre when omitted) |
+| `flip_h`, `flip_v` | `false` | mirrored in its box, before the rotation |
+| `id` | — | a name for the item, unique in its scene, without `/`. `mixer.item` controls an item by it; an item without one cannot be controlled |
+| `on` | `true` | `false`: defined but not drawn until `mixer.item` turns it on |
+| `opacity` | 1 | above 0, at most 1. A blended item's alpha is weighted; an opaque item is mixed with what is beneath, which draws it through the slower transformed path while below 1 |
+
+`blend` defaults to `true` for a source declared with `alpha` and for a flattened scene: such a source is drawn for its alpha. A browser page stays opaque unless the item says `"blend": true`.
+
+Change a named item while the show runs with `mixer.item {"scene": "graphics", "item": "bug_right", "on": false}`. `fade_seconds` (default `dsk.fade_seconds`; `0` cuts) and `curve` shape the change; `{"scene", "item", "opacity": 0.6}` applies at once; `{"scene", "item", "reset": true}` returns the item to what the show says. The state belongs to the scene's item, not to an output: Program, Preview, AUX and multiview cells and a flattened scene all show it the same, and it survives takes. Nothing is rebuilt. It is not saved: a restart begins from the show document.
+
+### Flattened scenes (combos)
+
+`"flatten": true` on a scene makes the mixer render it once per frame into one picture with alpha, which can then be used under the scene's `id` wherever a source is expected: as a downstream key's `source`, as an item of another scene. Naming a scene as a key's source turns its flattening on. The scene stays an ordinary scene as well and can be taken to program.
+
+This is how several alpha inputs become one key, a combo: a lower third, a ticker and two corner bugs, each with its own position, scale, crop, rotation, flip, opacity and filter, composed together, then keyed, faded and placed as one. [config.example.json](../config.example.json) has one (`graphics`, key `GFX`).
+
+| field | default | meaning |
+| --- | --- | --- |
+| `flatten` | `false` | render the scene once per frame and share the result |
+| `size` | the items' bounds | `[width, height]`, both even: the flattened picture's own canvas, with the items' coordinates on it. Omitted, it is the rectangle of the program canvas that holds every item, and a key or item without a box draws it there unscaled. Memory and work follow this size, not the program's |
+| `label` | — | a name for control surfaces |
+| `pin` | — | reserved for on-demand rendering: `off`, `warm` or `hot` |
+
+- A flattened scene that no key and no scene uses is not rendered and costs nothing; `mixer.flat_status` lists it with `built: false`.
+- One that is used renders every frame, whether or not it is on air (`state: "always"` in `mixer.flat_status`). Rendering only while something shows it is planned.
+- Its items are plain sources: a flattened scene inside a flattened scene is refused, as is a scene that contains itself (the error names the path). An unflattened scene cannot be an item of another scene yet.
+- A flattened scene is composed only where its items are, and a key shows only those rectangles, so graphics that span the frame but cover little of it cost what they cover.
+- Fading a flattened key fades the group as one graphic: where its items overlap, the lower one does not show through the upper one as it would if each were a key of its own. Per-item changes go through `mixer.item`.
+- Flatten a scene when it is used more than once per frame (a key and a scene item, several outputs) or to key several inputs as one. Used once, it costs one more pass than drawing its items directly; [doc/mixer.md](../../../doc/mixer.md#flattened-scenes) has the measurements.
+- `mixer.flatten {"scene": "graphics"}` answers whether a scene is flattened. Turning it on or off while the show runs is planned; until then the setting is applied when the show starts.
+
 
 ## dsk
 
@@ -139,10 +172,10 @@ Up to four browser keys over the finished program. `feed: "clean"` omits them. K
 | field | default | meaning |
 | --- | --- | --- |
 | `id` | — | unique key name, used by `mixer.dsk` and the control page |
-| `source` | — | a **browser** source id; its alpha is always kept. Scenes may use the same source |
-| `dst` | whole canvas | `x`, `y`, `w`, `h` on the canvas; the window is scaled into it |
+| `source` | — | a **browser** source id, a source declared with `alpha`, or a scene id: the scene is then [flattened](#flattened-scenes-combos) and keyed as one. Alpha is always kept. Scenes may use the same source |
+| `dst` | whole canvas; a flattened scene: where it was authored | `x`, `y`, `w`, `h` on the canvas; the source is scaled into it. A flattened scene keyed unscaled is moved to even coordinates |
 | `on` | `false` | on air at start |
-| `bounded` | `false` | compose only this key's rectangle instead of the whole canvas, while every key on air is `bounded`; for a key that fills a known part of the picture, such as a lower third |
+| `bounded` | `false`; a flattened scene: `true` | compose only this key's rectangle instead of the whole canvas, while every key on air is `bounded`; for a key that fills a known part of the picture, such as a lower third |
 
 ### Runtime key rates and takes
 

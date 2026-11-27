@@ -1427,7 +1427,7 @@ def test_example_configuration_uses_placeholder_locations_and_valid_layers():
     for source in cfg.sources:
         if source.kind == "browser":
             assert source.location == f"https://<host>/{source.id}"
-        else:
+        elif source.kind != "scene":   # a flattened scene is rendered here: it names no place
             assert source.location.startswith("<path>/")
     assert all(w.path.startswith("<path>/") for w in cfg.wipes)
     cfg = mc.with_probed_sizes(cfg, probe=lambda _location: (1920, 1080))
@@ -2481,7 +2481,7 @@ def test_mixer_fade_rejects_an_unknown_curve():
 
 
 @pytest.mark.parametrize("dsk,message", [
-    ({"keys": [{"id": "k", "source": "cam"}]}, "browser source"),
+    ({"keys": [{"id": "k", "source": "cam"}]}, "source must have alpha"),
     ({"keys": [{"id": f"k{i}", "source": "page"} for i in range(5)]}, "at most 4 keys"),
     ({"keys": [{"id": "k", "source": "page"}, {"id": "k", "source": "page"}]}, "duplicate"),
     ({"keys": [{"id": "k", "source": "page", "on": 1}]}, "on must be a boolean"),
@@ -2505,7 +2505,7 @@ def test_a_source_with_alpha_is_a_dsk_key_and_one_without_is_not(graphics):
         return mixer_config.parse({**CONFIG, "sources": [*CONFIG["sources"], {"id": "gfx", **graphics, "alpha": alpha}],
                                    "dsk": {"keys": [{"id": "k", "source": "gfx"}]}})
     assert keyed(True).dsk_keys[0].source == "gfx"
-    with pytest.raises(mixer_config.ConfigError, match="one with alpha"):
+    with pytest.raises(mixer_config.ConfigError, match="source must have alpha"):
         keyed(False)
 
 

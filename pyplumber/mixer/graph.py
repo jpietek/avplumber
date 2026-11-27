@@ -155,10 +155,17 @@ class MixerGraphBuilder:
         self._current_pgm: Optional[str] = None
         self._built = False
         self._aux_routes: Dict[str, List[str]] = {}
+        # Flattened scenes by source name: what add_flattened_scene was given.
+        self._flattened: Dict[str, Dict[str, Any]] = {}
+        # Every compositor made here but the keyer, by node name: the nodes that hold the scene
+        # items' fade state, which items.py sends each of them.
+        self.compositors: List[str] = []
 
     def canvas_compositor(self, params: Dict[str, Any], *, keyer: bool = False, api=None):
         """A compositor node (with *keyer*, the DSK's keyer) on this mixer's GPU, canvas size,
         storage and colour; *params* carries the rest and may override those."""
+        if not keyer and params.get("name") and params["name"] not in self.compositors:
+            self.compositors.append(params["name"])
         return self.backend.compositor({"hwaccel": self.hwaccel, "width": self.canvas_w, "height": self.canvas_h,
                                         "sw_format": self.working_format, "color": self.color.transfer,
                                         **params}, keyer=keyer, api=api)
@@ -169,6 +176,41 @@ class MixerGraphBuilder:
             raise ValueError("Aux destinations need a registered source before build")
         self._aux_routes.setdefault(source, []).append(edge)
 
+    # The same subscription serves AUX buses, the keyer and flattened scenes.
+    add_subscribed_destination = add_aux_destination
+
+    def flatten_node(self, name: str) -> str:
+        """The node that renders flattened scene *name*."""
+        return self._n(f"flat_{name}")
+
+    def add_flattened_scene(self, names: List[str], members: List[str], layers: List[Dict[str, Any]], *,
+                            size: Tuple[int, int], latency_ms: float, pool_frames: int) -> "MixerGraphBuilder":
+        """Register a flattened scene as a source: *names* are its source name and any aliases
+        (``id#2``...), which share its frames. A compositor in flatten mode renders *layers*, each
+        with the index of its member in *members* as ``input``, into an alpha layer of *size* once
+        per tick, *latency_ms* after the tick's time: ahead of the slots, which draw the same tick
+        at the mixer's latency. The members are registered sources; the node subscribes to them
+        like an AUX bus, so it never holds a source back."""
+        if self._built:
+            raise RuntimeError("Cannot add sources after build()")
+        name = names[0]
+        unknown = [m for m in members if m not in self._source_index]
+        if unknown or any(self._sources[self._source_index[m]].route_router for m in members if m in self._source_index):
+            raise ValueError(f"Flattened scene '{name}' needs registered, unrouted members (not {unknown or 'a routed source'})")
+        group = self._n(f"flat_{name}")
+        for alias in names:
+            protocol_name(alias, "source name")
+            if alias in self._source_index:
+                raise ValueError(f"Source '{alias}' already registered")
+            self._source_index[alias] = len(self._sources)
+            self._sources.append(MixerSource(alias, self._e(f"flat_{name}_out"), group, color=self.color, color_tagged=True,
+                                             pixel_format=self.working_format, alpha_layer=True))
+        edges = [self._e(f"flat_{name}_in_{member}") for member in members]
+        for member, edge in zip(members, edges):
+            self.add_subscribed_destination(member, edge)
+        self._flattened[name] = {"edges": edges, "layers": layers, "size": size, "latency_ms": latency_ms,
+                                 "pool_frames": pool_frames, "group": group, "members": list(members)}
+        return self
     # ------------------------------------------------------------------
     # Graph construction API
     # ------------------------------------------------------------------
@@ -357,6 +399,7 @@ class MixerGraphBuilder:
             )
 
         self._build_per_source_nodes()
+        self._build_flatten_nodes()
         self._build_compositors()
         self._build_output_path()
         if self.enable_wipe:
@@ -489,7 +532,8 @@ class MixerGraphBuilder:
             raise RuntimeError(
                 "initial mixer routes must be initialized before starting groups"
             )
-        groups = [f"{self.name}_a", f"{self.name}_b", self.name]
+        # Flattened scenes first: the slots that draw them wait for every active input.
+        groups = [*(flat["group"] for flat in self._flattened.values()), f"{self.name}_a", f"{self.name}_b", self.name]
         if self.enable_wipe and self.cache_wipes_mb is not None:
             # The resident clip player and wipe compositor, parked until a take arms them.
             groups.append(f"{self.name}_wipe")
@@ -569,9 +613,9 @@ class MixerGraphBuilder:
             # A source whose colour is declared and already what the canvas wants needs its frames
             # tagged and nothing else. The fan-out it has anyway does that: no filter graph, and no
             # thread of its own taking every frame from one queue to put it on the next.
-            graph = self._color_graph(first)
-            tags = self._frame_color(first, graph)
-            prepared = edge if tags is not None else self._color_edge(first, edge, first.name, graph)
+            graph = None if first.alpha_layer else self._color_graph(first)
+            tags = None if first.alpha_layer else self._frame_color(first, graph)
+            prepared = edge if tags is not None or first.alpha_layer else self._color_edge(first, edge, first.name, graph)
             outputs = [prepared]
             if len(sources) > 1:
                 outputs = [self._e(f"{s.name}_color_alias") for s in sources]
@@ -675,6 +719,35 @@ class MixerGraphBuilder:
             else:
                 src.pre_filter_edge_a = prepared_edges[(src.name, "a")]
                 src.pre_filter_edge_b = prepared_edges[(src.name, "b")]
+
+    def _build_flatten_nodes(self) -> None:
+        """One compositor in flatten mode per flattened scene, in a group of its own with the
+        scene's fan-out. It renders every tick from the start."""
+        for name, flat in self._flattened.items():
+            for edge in flat["edges"]:
+                # As an AUX bus's inputs: the playout picks each tick by time, so the depth takes
+                # bunched frames without adding latency.
+                self.avp.edges.planCapacity(edge, 3)
+            self.avp.addNode(self.canvas_compositor({
+                "name": self.flatten_node(name), "src": flat["edges"], "subscriptions": flat["edges"],
+                "dst": self._e(f"flat_{name}_out"), "flatten": True,
+                "width": flat["size"][0], "height": flat["size"][1],
+                "fps": self._fps_str(), "latency_ms": flat["latency_ms"], "warmup_timeout_ms": 250,
+                "output_hwaccel": self._n(f"flat_{name}_gpu"), "pool_frames": flat["pool_frames"],
+                "max_layers": max(len(flat["layers"]), 1), "layers": flat["layers"],
+                "active_inputs": source_mask_param((1 << len(flat["edges"])) - 1),
+                "group": flat["group"],
+            }))
+
+    def set_flattened_layers(self, name: str, layers: List[Dict[str, Any]], revision: str = "") -> None:
+        """New layers for flattened scene *name* while the show runs. Its members are fixed when
+        the graph is built: the layers may rearrange them, not add one."""
+        flat = self._flattened[name]
+        if any(not 0 <= layer.get("input", -1) < len(flat["edges"]) for layer in layers):
+            raise ValueError(f"Flattened scene '{name}': its members are fixed when the show starts")
+        flat["layers"] = layers
+        self.avp.executeCommandsFromString(f"node.object.set {self.flatten_node(name)} composition " + json.dumps(
+            {"layers": layers, "active_inputs": source_mask_param((1 << len(flat["edges"])) - 1), "revision": revision}))
 
     def _source_slot_edge(self, source: MixerSource, slot: str) -> str:
         if source.route_router is not None:
