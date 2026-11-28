@@ -61,7 +61,7 @@ def render(n):
 
 
 def encode(ffmpeg, path, frames):
-    raw = b"".join(plane.tobytes() for frame in frames for plane in frame)
+    raw, stderr = b"".join(plane.tobytes() for frame in frames for plane in frame), b""
     for codec in ENCODERS:
         done = subprocess.run([ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{WIDTH}x{HEIGHT}",
                                "-r", str(FPS), "-i", "-", *codec, "-g", str(LENGTH), "-pix_fmt", "yuv420p", "-colorspace", "bt709",
@@ -69,7 +69,8 @@ def encode(ffmpeg, path, frames):
                               input=raw, capture_output=True)
         if done.returncode == 0:
             return
-    raise RuntimeError(f"{ffmpeg} has neither h264_nvenc nor libx264: {done.stderr.decode()[-300:]}")
+        stderr = done.stderr
+    raise RuntimeError(f"{ffmpeg} has neither h264_nvenc nor libx264: {stderr.decode()[-300:]}")
 
 
 def decoded(ffmpeg, path):
@@ -129,31 +130,39 @@ def pair(fill_path, key_path, fills, keys, storage, full, wraps):
                               "auto_restart": "off", "graph": "hwdownload,format=" + ("nv12" if storage == "yuva" else "bgra")})]
     avp.addNode(nodes[0])
     out = avp.getEdge("result", "VideoFrame")
+
+    def measured(frame):
+        """The fill and key picture numbers *frame* carries, and how far it is from the reference of
+        a picture: a function of the picture's number and a label for a failure."""
+        if storage == "yuva":
+            luma = np.frombuffer(frame.data[0], np.uint8).reshape(-1, frame.linesize[0])[:HEIGHT, :WIDTH].astype(np.float64)
+            pairs = np.frombuffer(frame.data[1], np.uint8).reshape(-1, frame.linesize[1])[:HEIGHT // 2, :WIDTH].astype(np.float64)
+
+            def yuva_off(n, label):
+                y, cb, cr = yuva_reference(fills[n], keys[n], full)
+                off = float(max(np.abs(luma - y).max(), np.abs(pairs[:, 0::2] - cb).max(), np.abs(pairs[:, 1::2] - cr).max()))
+                assert off <= 1.0, f"{label} is {off:.2f} codes from the reference"
+                return off
+            return number(luma[8]), number(luma[24]), yuva_off
+        got = read_bgra(frame)
+
+        def bgra_off(n, label):
+            colour, alpha = bgra_reference(fills[n], keys[n], full)
+            return check_bgra(got, colour, alpha, label)
+        return number(got[8, :, 0]), number(got[24, :, 3]), bgra_off
+
     try:
         avp.group("probe").startNodes()
         worst, count, seen_wraps, last, skipped = 0.0, 0, 0, None, 0
         for frame in drain(out, errors, timeout=30 + 2 * wraps, limit=wraps * LENGTH):
-            if storage == "yuva":
-                luma = np.frombuffer(frame.data[0], np.uint8).reshape(-1, frame.linesize[0])[:HEIGHT, :WIDTH].astype(np.float64)
-                pairs = np.frombuffer(frame.data[1], np.uint8).reshape(-1, frame.linesize[1])[:HEIGHT // 2, :WIDTH].astype(np.float64)
-                fill_n, key_n = number(luma[8]), number(luma[24])
-            else:
-                got = read_bgra(frame)
-                fill_n, key_n = number(got[8, :, 0]), number(got[24, :, 3])
+            fill_n, key_n, offset = measured(frame)
             assert fill_n == key_n, f"frame {count}: fill frame {fill_n} left with key frame {key_n}"
             assert fill_n < LENGTH, f"frame {count}: no frame number ({fill_n})"
             if last is not None:
                 seen_wraps += fill_n < last
                 skipped += (fill_n - last) % LENGTH != 1
             last = fill_n
-            if storage == "yuva":
-                y, cb, cr = yuva_reference(fills[fill_n], keys[fill_n], full)
-                off = float(max(np.abs(luma - y).max(), np.abs(pairs[:, 0::2] - cb).max(), np.abs(pairs[:, 1::2] - cr).max()))
-                assert off <= 1.0, f"frame {count} (picture {fill_n}) is {off:.2f} codes from the reference"
-            else:
-                colour, alpha = bgra_reference(fills[fill_n], keys[fill_n], full)
-                off = check_bgra(got, colour, alpha, f"frame {count} (picture {fill_n})")
-            worst = max(worst, off)
+            worst = max(worst, offset(fill_n, f"frame {count} (picture {fill_n})"))
             count += 1
         assert not errors, errors
         assert count == wraps * LENGTH, f"{count} of {wraps * LENGTH} frames"

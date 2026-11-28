@@ -126,7 +126,7 @@ def main():
             # Back on, cut: every compositor again.
             control("mixer.item " + json.dumps({"scene": "X", "item": "lt", "on": True, "fade_seconds": 0}))
             wait_for(lambda: lt_shown(probe.frame(0.1)) > 1, "X/lt back on")
-            assert all(row["target"] is True for row in state("X/lt"))
+            assert all(row is not None and row["target"] is True for row in state("X/lt"))
             wait_for(lambda: in_aux(aux_probe.frame(0.1), "X", LT) > 1, "X/lt back on in the AUX cell")
 
             def held_move(prefix):

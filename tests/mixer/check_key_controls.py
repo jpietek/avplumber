@@ -25,7 +25,7 @@ def check(avp, mixer, output, errors):
         avp.executeCommandsFromString(f'node.object.set test_keyer {key} ' + json.dumps(value))
 
     def wait(predicate, timeout=3):
-        deadline = time.monotonic() + timeout
+        deadline, rows = time.monotonic() + timeout, None
         while time.monotonic() < deadline:
             output.get(100)
             rows = node.getObject('keys')[:2]   # the two keys; the fade to black is the third input

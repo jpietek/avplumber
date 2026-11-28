@@ -249,7 +249,8 @@ class DownstreamKeyer:
             if geometry or source != item.source:
                 doc = {**item_doc(item), "source": source}
                 if "dst" in geometry:
-                    doc.pop("position", None), doc.pop("scale", None)
+                    doc.pop("position", None)
+                    doc.pop("scale", None)
                 if "position" in geometry or "scale" in geometry:
                     doc.pop("dst", None)
                     doc.setdefault("position", [item.dst.x, item.dst.y])

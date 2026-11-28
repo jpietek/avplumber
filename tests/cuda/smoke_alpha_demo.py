@@ -23,7 +23,7 @@ on, and writes the keyed program of each scene as a PNG under MEDIA_DIR/smoke/<r
 Run from the repository root with the CUDA Python module importable; never touches a running show.
 """
 import argparse
-from collections import Counter
+from collections import defaultdict
 from fractions import Fraction
 import json
 import os
@@ -59,7 +59,7 @@ def rgb(luma, chroma):
 
 def thread_cpu():
     """CPU seconds of this process's threads, summed by name with digits dropped (decode_3 -> decode_N)."""
-    ticks, total = os.sysconf("SC_CLK_TCK"), Counter()
+    ticks, total = os.sysconf("SC_CLK_TCK"), defaultdict(float)
     for task in Path("/proc/self/task").iterdir():
         try:
             name = (task / "comm").read_text().strip()

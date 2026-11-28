@@ -41,11 +41,12 @@ import time
 import numpy as np
 
 os.environ["AVP_SYNC_TRACE"] = "1"   # read when the compositors are made
+# The CUDA smokes are scripts, not a package: their directory is put on the path as they put it.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/cuda"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _harness import wait_for
+from _harness import encode_pictures, wait_for  # pyright: ignore[reportMissingImports]  # tests/cuda, on the path above
 from frame_codes import HEIGHT, WIDTH, frame_image, read_code
-from smoke_flatten import Probe, build, control, idle, make_media, node_errors, show
+from smoke_flatten import Probe, build, control, idle, make_media, node_errors, show  # pyright: ignore[reportMissingImports]  # likewise
 
 CODE_SCALE = 0.5
 CODE_INLINE, CODE_FLAT = (300, 200), (660, 200)   # the numbered clip as the scene's item and in the key
@@ -62,15 +63,13 @@ CUT_ON_CYCLES = 20
 def make_coded_clip(root: Path, fps: int, ffmpeg: str = "ffmpeg") -> dict:
     """A looping alpha clip (qtrle, a transparent border) whose every frame carries its number."""
     path = root / "coded.mov"
-    encoder = subprocess.Popen([ffmpeg, "-v", "error", "-nostdin", "-f", "rawvideo", "-pixel_format", "rgba",
-                                "-video_size", f"{WIDTH}x{HEIGHT}", "-framerate", str(fps), "-i", "pipe:0",
-                                "-c:v", "qtrle", "-pix_fmt", "argb", str(path)], stdin=subprocess.PIPE)
     alpha = np.zeros((HEIGHT, WIDTH, 1), np.uint8)
     alpha[8:-8, 8:-8] = 255
-    for frame in range(2 * fps):
-        encoder.stdin.write(np.concatenate((frame_image(1, frame), alpha), axis=2).tobytes())
-    encoder.stdin.close()
-    assert encoder.wait() == 0, "encoding the numbered clip failed"
+    pictures = (np.concatenate((frame_image(1, frame), alpha), axis=2).tobytes() for frame in range(2 * fps))
+    status = encode_pictures([ffmpeg, "-v", "error", "-nostdin", "-f", "rawvideo", "-pixel_format", "rgba",
+                              "-video_size", f"{WIDTH}x{HEIGHT}", "-framerate", str(fps), "-i", "pipe:0",
+                              "-c:v", "qtrle", "-pix_fmt", "argb", str(path)], pictures)
+    assert status == 0, "encoding the numbered clip failed"
     return {"id": "coded", "kind": "video", "path": str(path), "alpha": True, "color": "sdr", "width": WIDTH, "height": HEIGHT}
 
 
@@ -137,7 +136,7 @@ def busy_cpus():
     """Per CPU, processes that spin and more that keep waking: every host thread of the show wakes
     onto a CPU that is taken and has to share it."""
     return [subprocess.Popen([sys.executable, "-c", code]) for code in ("while True: pass", *[WAKER] * WAKERS_PER_CPU)
-            for _ in range(os.cpu_count())]
+            for _ in range(os.cpu_count() or 1)]
 
 
 def run(fps: int, load_binary: str) -> None:

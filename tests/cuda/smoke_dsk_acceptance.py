@@ -31,7 +31,7 @@ import tempfile
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from _harness import wait_for
+from _harness import encode_pictures, wait_for
 import smoke_flatten
 from smoke_flatten import Probe, build, control, idle, node_errors, rect_mask
 from demos.mixer import alpha_test_media as media
@@ -62,12 +62,9 @@ def static_clip(ffmpeg: str, root: Path, pattern: str, frames: int) -> Path:
     losslessly as the patterns' masters are: a picture that does not move."""
     path = root / f"{pattern}_static.mkv"
     picture = media.frame(pattern, 1, 2).tobytes()
-    proc = subprocess.Popen([ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{media.W}x{media.H}",
-                             "-r", str(media.FPS), "-i", "-", "-c:v", "ffv1", "-pix_fmt", "bgra", str(path)], stdin=subprocess.PIPE)
-    for _ in range(frames):
-        proc.stdin.write(picture)
-    proc.stdin.close()
-    assert proc.wait() == 0, f"the static {pattern} clip"
+    status = encode_pictures([ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{media.W}x{media.H}",
+                              "-r", str(media.FPS), "-i", "-", "-c:v", "ffv1", "-pix_fmt", "bgra", str(path)], [picture] * frames)
+    assert status == 0, f"the static {pattern} clip"
     return path
 
 
@@ -82,7 +79,9 @@ def make_media(root: Path, fps: int, ffmpeg: str) -> list:
         subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(src), *media.FORMATS[name][2], str(path)], check=True)
         return path
 
-    alpha = lambda spec=True: {"alpha": spec, "color": "sdr", "width": media.W, "height": media.H}   # noqa: E731
+    def alpha(spec: bool | dict = True) -> dict:
+        return {"alpha": spec, "color": "sdr", "width": media.W, "height": media.H}
+
     sources.append({"id": "lt", "kind": "video", "path": str(encode("prores4444", clip["lower3rd"], root / "lt.mov")), **alpha()})
     sources.append({"id": "bug", "kind": "video", "path": str(encode("qtrle", clip["shapes"], root / "bug.mov")), **alpha()})
     sources.append({"id": "logo", "kind": "video", "path": str(encode("png_still", clip["ramp"], root / "logo.png")), **alpha()})

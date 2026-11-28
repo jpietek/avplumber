@@ -1,6 +1,8 @@
 """Shared scaffolding for the CUDA smokes: AVPlumber setup, the packed-v210
-ingest chain, plane extraction, the frame drain loop and condition polling."""
+ingest chain, plane extraction, the frame drain loop, condition polling and
+encoding pictures through FFmpeg."""
 
+import subprocess
 import time
 
 import numpy as np
@@ -119,3 +121,14 @@ def finish(avp, nodes, timeout=10):
     worker.join(timeout)
     if worker.is_alive():
         print(f"WARNING: avp.shutdown() hung for {timeout}s; leaking the instance", flush=True)
+
+
+def encode_pictures(command, pictures):
+    """Run *command* (an FFmpeg reading raw pictures from its stdin) on the bytes of each of
+    *pictures*; returns its exit status."""
+    process = subprocess.Popen(command, stdin=subprocess.PIPE)
+    assert process.stdin is not None   # stdin=PIPE
+    with process.stdin as pipe:
+        for picture in pictures:
+            pipe.write(picture)
+    return process.wait()

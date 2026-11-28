@@ -92,7 +92,7 @@ def control(command: str):
         connection = AvpConnection("127.0.0.1", CONTROL_PORT)
         await connection.connect()
         try:
-            return json.loads(await connection.command(command))
+            return json.loads(await connection.command(command) or "null")   # a reply without content is None
         finally:
             await connection.disconnect()
     return asyncio.run(read())
@@ -136,7 +136,7 @@ def build(document: dict, root: Path, *, taps: dict | None = None, api=None):
                                          # its canvas's: frames of another pool, which hwdownload refuses until
                                          # its graph is made again.
                                          "auto_restart": "on", "group": groups[probe]}))
-    app.probe_downloads = {f"{probe}_download" for probe in taps.values()}
+    setattr(app, "probe_downloads", {f"{probe}_download" for probe in taps.values()})   # node_errors leaves them out
     return app
 
 
