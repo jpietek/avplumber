@@ -5,9 +5,11 @@
 // slot, scene tile and the NEXT row stay inside their panel; the keys fill as many columns as fit, no card wide enough
 // for two, their names and sources whole; all 8 slots show; the Keys card pages what its room does not hold, a red
 // dot on the arrow towards a key on air; a hover shows a key's details and a combo's item toggles, which a slanted
-// pointer reaches; a slot assigned from the keyboard on another page comes into view.
+// pointer reaches; a slot assigned from the keyboard on another page comes into view. The 192-input show with the
+// graphics pack in the operator's window (1440x790 CSS px at 250 %): no page scroll, the Graphics filter among chips that
+// fit their row, the pack's upstream-keyed scenes under Graphics, its eleven keys within the Keys card's pages.
 const assert = require('node:assert/strict');
-const {launch, openPage, alphaDemoShow} = require('./page_fixture.cjs');
+const {launch, openPage, alphaDemoShow, packShow} = require('./page_fixture.cjs');
 
 const SIZES = [[1800, 1000], [1920, 1080], [1440, 900], [1440, 830], [1280, 800], [1440, 790], [1200, 1700]];
 const DECKS = [null, 780];   // the default deck width, the operator's narrower one
@@ -81,7 +83,7 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
         assert.equal(m.clipped.keys, 0, `${at}: a key card clips its line`);
         assert(m.tiles > 0 && m.grid.y < size[1] && m.grid.b <= size[1] + 0.5, `${at}: the scenes grid is off screen`);
         assert(m.keys === count || m.pager, `${at}: ${m.keys} of ${count} keys shown, no pager`);
-        // From 800 px high all 8 demo keys on one page; a shorter window has 2 rows of them.
+        // From 800 px high at least 8 keys on one page; a shorter window has 2 rows of them.
         assert(count === 0 || m.keys >= Math.min(count, size[1] >= 800 ? 8 : 4), `${at}: only ${m.keys} keys on a page`);
         assert(m.widest < 2 * KEY_MIN + 6, `${at}: a key card ${m.widest} px wide, room for another column`);
         if (count <= 8) assert.deepEqual(m.cut, [], `${at}: the demo's key names or sources cut short`);
@@ -89,7 +91,7 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
       }
     }
 
-    // The Alpha DSK demo in the operator's window: its 8 keys on one page, the scenes grid on screen.
+    // The graphics pack's keys and the four pages, repeated to 32, in a wider window: the Keys card pages them.
     const show = alphaDemoShow({keys: 32});
     const {page, errors, commands} = await openPage(browser, {...show, viewport: {width: 1800, height: 1000}});
     await page.waitForFunction(() => $('keys').children.length === 32);
@@ -153,11 +155,45 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
       await page.keyboard.press('Shift+Digit7');
       await page.waitForFunction(() => $('slots').children[6].checkVisibility());
       assert.equal(await pg.textContent(), '2 / 2');
-      assert.equal(commands.at(-1).scenes[6], 'cam_grid');
+      assert.equal(commands.at(-1).scenes[6], 'gfx_formats');   // the fourth tile: the pack's scenes in id order
       assert.deepEqual(errors, []);
       await page.context().close();
     }
-    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard');
+    // The 192-input show with the graphics pack at the operator's size.
+    {
+      const show = packShow();
+      const {page, errors, context} = await openPage(browser, {...show, viewport: {width: 1440, height: 790}, scale: 2.5});
+      await page.waitForFunction(() => state && $('scenes').children.length && $('chips').children.length);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const chips = () => page.locator('#chips button').evaluateAll((all) => all.map((b) => [b.dataset.focus, b.textContent, b.title]));
+      assert.deepEqual((await chips()).map(([g, text]) => `${g} ${text}`),
+                       ['all All 256', 'random Random 48', 'grid Grid 84', 'fullscreen Fullscreen 32', 'pip PiP 48', 'gfx Graphics 12', 'keyed Keyed 32']);
+      assert.match((await chips()).find(([g]) => g === 'gfx')[2], /^12 scenes · the graphics pack's/);
+      const room = () => page.evaluate(() => {
+        const se = document.scrollingElement, f = $('chips');
+        return {overflow: [se.scrollWidth - se.clientWidth, se.scrollHeight - se.clientHeight],
+                fits: f.scrollWidth <= f.clientWidth + 0.5, cut: f.classList.contains('cut'),
+                grid: $('scenes').getBoundingClientRect().bottom, keys: [...$('keys').children].filter((k) => k.checkVisibility()).length,
+                pager: $('keys-card').querySelector('.pager').checkVisibility()};
+      });
+      let m = await room();
+      assert.deepEqual(m.overflow, [0, 0], 'the page scrolls with the graphics pack');
+      assert(m.fits && !m.cut, `the filter chips overflow their row: ${JSON.stringify(m)}`);
+      assert(m.grid <= 790.5, 'the scenes grid is off screen');
+      assert(m.keys === 11 || m.pager && m.keys >= 4, `${m.keys} of the 11 keys on a page, no pager`);
+      // Graphics: the pack's twelve scenes, its two with upstream keys among them, and none of them under Keyed.
+      await page.locator('#chips button[data-focus="gfx"]').click();
+      const shown = () => page.evaluate(() => shownIds);
+      assert.deepEqual([...await shown()].sort(), Object.keys(show.state.settings.scene_info).sort());
+      assert((await shown()).includes('gfx_l3_upstream') && (await shown()).includes('gfx_l3_upstream_live'));
+      await page.locator('#chips button[data-focus="keyed"]').click();
+      assert((await shown()).length === 32 && !(await shown()).some((id) => id.startsWith('gfx_')));
+      m = await room();
+      assert.deepEqual(m.overflow, [0, 0]);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its Graphics filter');
   } finally {
     await browser.close();
   }

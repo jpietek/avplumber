@@ -38,9 +38,9 @@ post(); setInterval(post, 400);
 // `commands` records; `config` fills the page's config placeholder; `storage` seeds the page's own localStorage
 // keys (avplumber.mixer.<key>) where they are not set yet, so a reload keeps what the page stored since. `api` answers
 // other paths: {pathname: (route) => route.fulfill(...)}.
-async function openPage(browser, {state, config = {}, viewport = {width: 1920, height: 1080}, storage = {}, init,
+async function openPage(browser, {state, config = {}, viewport = {width: 1920, height: 1080}, scale = 1, storage = {}, init,
                                   stats = {default: [38, 30, 12]}, api = {}}) {
-  const context = await browser.newContext({viewport});
+  const context = await browser.newContext({viewport, deviceScaleFactor: scale});
   const page = await context.newPage(), errors = [], commands = [], requests = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('request', (r) => requests.push(r.url()));
@@ -133,32 +133,42 @@ function bigShow() {
   return {state, config, stats, storage: {viewers: ['program', 'pvw']}};
 }
 
-// The Alpha DSK demo's deck (demos/mixer_alpha/show.py) over bigShow: its eight keys with their long labels, the first a
-// combo of four items, the first two on air; its 12 labelled scenes and six cameras. `keys` repeats the eight to any
-// count (0 for none); `scenes` other than 12 keeps bigShow's 256 scene ids.
+// The graphics pack's deck (demos/mixer/graphics_pack/show.py) over bigShow: its seven keys with their long labels, the
+// first a combo of four items, the first two on air, and the four key pages; its 12 labelled scenes and six cameras.
+// `keys` repeats the eleven to any count (0 for none); `scenes` other than 12 keeps bigShow's 256 scene ids.
 const ALPHA_KEYS = [
-  ['package', 'Graphics package (combo: L3 + 2 bugs + clock, flattened)', 'gfx_package'],
-  ['ticker', 'Ticker (qtrle ARGB)', 'gfx_ticker'],
-  ['stinger', 'Stinger (ProRes 4444 10-bit, 960x544 scaled 2:1)', 'gfx_stinger'],
-  ['score', 'Score bug (WebM VP9 alpha)', 'gfx_bug_score'],
-  ['weather', 'Weather bug (WebM VP9 alpha, PNG sequence)', 'gfx_bug_weather'],
-  ['guest', 'Guest L3 (ProRes 4444 XQ, animates in and out by itself)', 'gfx_l3_guest'],
-  ['sponsor', 'Sponsor tag (TIFF still, turned 6 degrees, 75 % size)', 'gfx_sponsor'],
-  ['spare', 'Spare key: pick any alpha source (live swap; now PNG in MOV)', 'gfx_station'],
+  ['pack_combo', 'Graphics package (combo: L3 + 2 bugs + clock, flattened)', 'gfx_package'],
+  ['pack_ticker', 'Ticker (qtrle ARGB)', 'gfx_ticker'],
+  ['pack_score', 'Score bug (WebM VP9 alpha)', 'gfx_bug_score'],
+  ['pack_weather', 'Weather bug (WebM VP8 alpha)', 'gfx_bug_weather'],
+  ['pack_guest', 'Guest L3 (ProRes 4444 XQ 10-bit, animates in and out by itself)', 'gfx_l3_guest'],
+  ['pack_sponsor', 'Sponsor tag (TIFF still, turned 6 degrees, 75 % size)', 'gfx_sponsor'],
+  ['pack_spare', 'Spare key: pick any alpha source (live swap; now PNG still)', 'gfx_station'],
+  ['lower_third', 'Lower third page', 'dsk_lower_third'],
+  ['ticker', 'Ticker page', 'dsk_ticker'],
+  ['bug_left', 'Corner bug page', 'dsk_bug_left'],
+  ['bug_right', 'Clock bug page', 'dsk_bug_right'],
 ];
 const ALPHA_SCENES = {
-  cam_full: 'Camera 1 full screen (NVDEC video)', cam_grid: 'Cameras 1-4, 2x2 grid (NVDEC video)',
-  studio_wide: 'Studio wide: camera 2 + camera 3 inset', studio_wide_flat: 'Studio wide, flattened (same items, rendered once)',
-  l3_upstream: 'L3 over camera 1 (upstream key: ProRes 4444)', l3_upstream_live: 'L3 + LIVE over camera 4 (upstream keys: ProRes + key+fill)',
-  pip_inline: 'PiP of "Studio wide" over camera 5 (scene re-entry, inline)', pip_flat: 'PiP of "Studio wide" over camera 6 (scene re-entry, flattened)',
-  two_box: '"Studio wide" twice, left and right (one scene in two places, inline)',
+  gfx_cam_full: 'Camera 1 full screen', gfx_cam_grid: 'Cameras 1-4, 2x2 grid',
+  gfx_studio_wide: 'Studio wide: camera 2 + camera 3 inset', gfx_studio_wide_flat: 'Studio wide, flattened (same items, rendered once)',
+  gfx_l3_upstream: 'L3 over camera 1 (upstream key: ProRes 4444)', gfx_l3_upstream_live: 'L3 + LIVE over camera 4 (upstream keys: ProRes + key+fill)',
+  gfx_pip_inline: 'PiP of "Studio wide" over camera 5 (scene re-entry, inline)', gfx_pip_flat: 'PiP of "Studio wide" over camera 6 (scene re-entry, flattened)',
+  gfx_two_box: '"Studio wide" twice, left and right (one scene in two places, inline)',
   gfx_package: 'Graphics package (combo: L3 + 2 bugs + clock, flattened)',
-  cam_package: 'Camera 3 + Graphics package as a scene layer (flattened scene re-entry)',
-  formats: 'Every alpha format over camera 2 (one card per format)',
+  gfx_cam_package: 'Camera 3 + Graphics package as a scene layer (flattened scene re-entry)',
+  gfx_formats: 'Every alpha format over camera 2 (one card per format)',
 };
-function alphaDemoShow({keys = 8, scenes = 12} = {}) {
+// The pack's two scenes with upstream keys (settings.scene_keys): its lower third, and the LIVE bug beside it.
+const PACK_SCENE_KEYS = {
+  gfx_l3_upstream: [{id: 'l3', source: 'gfx_l3_news', alpha_label: 'clip', on: true, opacity: 1, z: 1}],
+  gfx_l3_upstream_live: [{id: 'l3', source: 'gfx_l3_news', alpha_label: 'clip', on: true, opacity: 1, z: 1},
+                         {id: 'live', source: 'gfx_bug_live', alpha_label: 'clip', on: true, opacity: 1, z: 2}],
+};
+function alphaDemoShow({keys = 11, scenes = 12} = {}) {
   const show = bigShow(), {state} = show;
-  const sources = ALPHA_KEYS.map(([, label, id]) => ({id, kind: id === 'gfx_package' ? 'scene' : 'video', alpha_label: id === 'gfx_package' ? 'scene' : 'clip',
+  const kind = (id) => id === 'gfx_package' ? ['scene', 'scene'] : id.startsWith('dsk_') ? ['browser', 'web'] : ['video', 'clip'];
+  const sources = ALPHA_KEYS.map(([, label, id]) => ({id, kind: kind(id)[0], alpha_label: kind(id)[1],
                                                      label: id, description: label, width: 1920, height: 1080}));
   state.dsk = Array.from({length: keys}, (_, i) => {
     const [id, label, source] = ALPHA_KEYS[i % ALPHA_KEYS.length], n = Math.floor(i / ALPHA_KEYS.length);
@@ -170,13 +180,27 @@ function alphaDemoShow({keys = 8, scenes = 12} = {}) {
   if (scenes === 12) {
     state.scenes = Object.keys(ALPHA_SCENES);
     state.settings.scene_info = Object.fromEntries(Object.entries(ALPHA_SCENES).map(([id, label]) => [id, {label, description: `Items of ${id}.`}]));
-    Object.assign(state.status, {pgm_scene: 'cam_full', pvw_scene: 'cam_full'});
+    Object.assign(state.status, {pgm_scene: 'gfx_cam_full', pvw_scene: 'gfx_cam_full'});
     state.aux_buses[0].scenes = state.aux_buses[0].scenes.map(() => null);
-    state.aux_buses[0].pvw_scene = 'cam_full';
+    state.aux_buses[0].pvw_scene = 'gfx_cam_full';
   }
   Object.assign(state.settings, {alpha_sources: sources, dsk_sources: sources, dsk_max_keys: 32,
                                  dsk_keys: state.dsk.map((k) => ({id: k.id, source: k.source}))});
   return show;
 }
 
-module.exports = {launch, openPage, bigShow, alphaDemoShow};
+// The 192-input show with the graphics pack: bigShow's scene families less 12 grids, then the pack's 12 scenes, two of
+// them with upstream keys beside the overlay family's; the four key pages and the pack's seven keys.
+function packShow() {
+  const show = alphaDemoShow({keys: 11, scenes: 0}), {state} = show;
+  const grids = state.scenes.filter((id) => id.startsWith('grid_')).slice(-12);
+  state.scenes = [...state.scenes.filter((id) => !grids.includes(id)), ...Object.keys(ALPHA_SCENES)];
+  state.settings.scene_info = Object.fromEntries(Object.entries(ALPHA_SCENES).map(([id, label]) => [id, {label, description: `Items of ${id}.`}]));
+  const overlay = [{id: 'lt', source: 'dsk_lower_third', alpha_label: 'web', on: true, opacity: 1, z: 1}];
+  state.settings.scene_keys = {...Object.fromEntries(state.scenes.filter((id) => id.startsWith('alpha_overlay_')).map((id) => [id, overlay])),
+                               ...PACK_SCENE_KEYS};
+  state.scene_keys = {revision: 0, scenes: JSON.parse(JSON.stringify(state.settings.scene_keys))};
+  return show;
+}
+
+module.exports = {launch, openPage, bigShow, alphaDemoShow, packShow};
