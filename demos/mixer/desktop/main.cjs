@@ -39,10 +39,15 @@ function openView(key, address = origin + views[key].route) {
     return existing;
   }
   // Never larger than the work area: at 250 % scaling a 3840x2160 screen is 1536x864, so the Mixer's
-  // 900 would put the window's bottom, and menus opening there, below the screen.
+  // 900 would put the window's bottom, and menus opening there, below the screen. The size is the
+  // window's own: the window manager adds its title bar on top, so leave room for one.
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
+  const titleBar = 48;
+  // The Mixer is one page that must fit without scrolling: give it the whole work area when its
+  // size does not fit, and let the window manager place the title bar.
+  const maximize = key === 'mixer' && (view.width > area.width || view.height + titleBar > area.height);
   const win = new BrowserWindow({
-    title: view.title, width: Math.min(view.width, area.width), height: Math.min(view.height, area.height),
+    title: view.title, width: Math.min(view.width, area.width), height: Math.min(view.height, area.height - titleBar),
     backgroundColor: '#15191c', show: false, icon: path.join(__dirname, 'icon.png'),
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false,
       preload: path.join(__dirname, 'preload.cjs') }
@@ -51,7 +56,10 @@ function openView(key, address = origin + views[key].route) {
   // Keep menu accelerators available in tool windows, including return to Mixer.
   if (key !== 'mixer' && process.platform !== 'darwin') win.setMenuBarVisibility(false);
   if (key === 'mixer') startupSetup?.close();
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    if (maximize) win.maximize();
+    win.show();
+  });
   win.on('page-title-updated', event => event.preventDefault());
   let retry;
   win.on('closed', () => {
