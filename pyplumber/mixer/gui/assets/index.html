@@ -321,7 +321,7 @@
     #deck.upright > * { grid-column: 1 / -1; }
     #deck.upright > #scenes-card { grid-column: 1; grid-row: -2; }
     #deck.upright > #tp { grid-column: 2; grid-row: -2; }
-    .upright .tp { width: 360px; box-sizing: border-box; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, auto) 1fr;
+    .upright .tp { width: 360px; box-sizing: border-box; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto 1fr;
                    grid-template-areas: "side tbar" "ctrl tbar" "take tbar"; }
     .upright .side { flex-direction: column; align-items: stretch; align-self: start; gap: 8px; }
     .upright .side > *, .upright .side .seg button { flex: 1; }
@@ -329,7 +329,7 @@
     .upright .ctrl { flex-direction: column; align-items: stretch; flex-wrap: nowrap; }
     /* Fade and Dip side by side, each key letter at its button's right edge so F and D line up; Dip's colours on their own
        row under them, three small swatches; the wipes two to a row under a label set in the divider. */
-    .upright .types { flex: 0 1 auto; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; align-items: center; }
+    .upright .types { flex: none; display: grid; grid-template-columns: 1fr 1fr; align-items: center; }
     .upright .types > button { justify-content: flex-start; }
     .upright #fade kbd.k, .upright #dip kbd.k { margin-left: auto; }
     .upright .dips { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 3px 8px 5px; }
@@ -338,10 +338,11 @@
     .upright .wipes .grp { position: absolute; top: -8px; left: 8px; padding: 0 6px; background: var(--well); font: 600 9.5px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
     .upright .wipes .grp kbd.k { margin-left: 5px; }
     /* The wipes in equal cells, two to a row: as many rows as the panel has room for once Cut and Auto have their least
-       height (a row at least, three and a peek of the fourth at most), the rest scrolled to inside. */
-    .upright .wipes { --wipe-h: 26px; align-self: stretch; min-height: calc(var(--wipe-h) + 3px); }
+       height (budgetWipes; none where there is no room for one, three and a peek of the fourth at most), the rest
+       scrolled to inside. */
+    .upright .wipes { --wipe-h: 26px; align-self: stretch; }
     .upright .wipes .list { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: var(--wipe-h); gap: 4px; padding-bottom: 3px;
-                            max-height: calc(3.4 * var(--wipe-h) + 3 * 4px); overflow: hidden auto; }
+                            max-height: min(var(--room, 100vh), calc(3.4 * var(--wipe-h) + 3 * 4px)); overflow: hidden auto; }
     .upright .wipes .list.more { mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
     /* How many wipes are out of view, at the divider's right end: a group that ends on a row's edge shows no peek. */
     .upright .wipes .outside { position: absolute; top: -8px; right: 8px; padding: 0 6px; background: var(--well); cursor: pointer;
@@ -378,7 +379,7 @@
   /* A short window (under 860 px): the upright panel tightens before the page scrolls. */
   @media (width > 1150px) and (660px <= height < 860px) {
     .upright .tp { row-gap: 6px; } .upright .side { gap: 5px; } .upright .types button { padding-block: 3px; } .upright .wipes { --wipe-h: 23px; }
-    .upright .takes { grid-template-columns: 1fr 1fr; grid-template-rows: auto; }
+    .upright .takes { grid-template-columns: 1fr 1fr; grid-template-rows: auto; } .upright .key-big { min-height: 40px; }
   }
   /* The upright panel as tall as the scenes beside it, however many wipes: they scroll inside. A window too short even
      for a row of them lets the panel grow and the page scroll, as before. */
@@ -1050,6 +1051,27 @@ const fadeWipes = () => {
   more.title = `${n} more ${n > 1 ? "wipes" : "wipe"}: click, scroll the group or press W`;
   more.dataset.dir = below ? 1 : -1;
 };
+// Upright, the wipe group holds what the panel has room for once everything else has its own and Cut and Auto their
+// least height: measured with the group empty, so a panel above (keys, slots, an error line) that leaves the panel
+// shorter takes rows from the group, never pushes it into Auto again or Cut and Auto. Less room than a row: no row,
+// the divider counts them all. The stylesheet's cap (three rows and a peek) still holds.
+function budgetWipes() {
+  const list = $("wipes");
+  list.style.setProperty("--room", "0px");
+  if (upright()) {
+    const tp = $("tp"), takes = tp.querySelector(".takes"), css = getComputedStyle(takes);
+    const rows = css.gridTemplateRows.split(" ").length, least = parseFloat(getComputedStyle(takes.firstElementChild).minHeight) || 0;
+    const bottom = tp.getBoundingClientRect().bottom - parseFloat(getComputedStyle(tp).paddingBottom) - tp.clientTop;
+    const room = Math.floor(bottom - takes.getBoundingClientRect().top - rows * least - (rows - 1) * (parseFloat(css.rowGap) || 0));
+    const row = parseFloat(getComputedStyle(list).gridAutoRows) || 0;
+    if (room >= row) list.style.setProperty("--room", `${room}px`);
+  }
+  fadeWipes();
+}
+// Again when the panel or any other of the deck changes size: in a window too short for the column the panel is as tall
+// as its content and only moves down when a panel above it grows (an error line).
+const wipeBudget = new ResizeObserver(budgetWipes);
+for (const panel of $("deck").children) wipeBudget.observe(panel);
 // A click on the count scrolls the group a view's height towards the wipes it counts.
 $("wipes-more").onclick = (e) => { const list = $("wipes"); list.scrollBy({top: e.currentTarget.dataset.dir * Math.max(list.clientHeight - 8, 20), behavior: "smooth"}); };
 function renderWipes(library) {
@@ -1067,7 +1089,7 @@ function renderWipes(library) {
     button.onclick = () => selectTransition("wipe", clip);
     return button;
   }));
-  fadeWipes();
+  budgetWipes();
 }
 $("wipes").addEventListener("scroll", fadeWipes);
 new ResizeObserver(fadeWipes).observe($("wipes"));
