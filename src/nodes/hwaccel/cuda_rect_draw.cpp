@@ -786,9 +786,8 @@ bool CudaRectDraw::drawOver(CUstream stream, const std::vector<DrawOp> &whole_op
     mergeViewports(views);
     long long covered = 0;
     for (const RectViewport &view : views) covered += (long long)view.w * view.h;
-    // Past this the copy and the extra launches cost what one launch over the canvas does.
-    if (views.size() > max_viewports_ || covered * 100 > (long long)kMaxViewportPercent * canvas_.width * canvas_.height)
-        return false;
+    // Past this the copy costs what one launch over the canvas does.
+    if (covered * 100 > (long long)kMaxViewportPercent * canvas_.width * canvas_.height) return false;
 
     ensureKernels();
     TableKinds kinds;
@@ -796,6 +795,11 @@ bool CudaRectDraw::drawOver(CUstream stream, const std::vector<DrawOp> &whole_op
     const int n = fillTable(stream, ops, canvas, kinds);   // also orders this stream after every producer
     // A layer left out may be the base this path copies from: draw the whole canvas instead.
     if (bad_sources_ != bad_before) return false;
+    // A table with an alpha layer is drawn by entries that can leave the tiles only the base
+    // reaches (AvpRectAlphaOut::keep): one launch over the copy, however many rectangles. The
+    // others take a launch per rectangle, and past a few of them one launch over the canvas.
+    const bool one_launch = kinds.yuva;
+    if (!one_launch && views.size() > max_viewports_) return false;
     const AVPixFmtDescriptor *cd = av_pix_fmt_desc_get(sw_fmt);
     const int sub_x = cd->log2_chroma_w, sub_y = cd->log2_chroma_h;
     for (int p = 0; p < planes; ++p) {
@@ -812,7 +816,14 @@ bool CudaRectDraw::drawOver(CUstream stream, const std::vector<DrawOp> &whole_op
         if (AVP_CHECK_CU(cuMemcpy2DAsync(&copy, stream)))
             throw Error("cuda_rect_overlay: cannot copy the base frame");
     }
-    for (size_t v = 0; v < views.size(); ++v) {
+    if (one_launch) {
+        AvpRectAlphaOut slot{};
+        slot.keep = 2;   // layer 0 is the base, which the copy above put on the canvas
+        table_host_[n] = AvpRectLayer{};
+        std::memcpy(&table_host_[n], &slot, sizeof(slot));
+        uploadAndLaunch(stream, kinds, 0, n, canvas, color_src, {0, 0, canvas_.width, canvas_.height});
+    }
+    for (size_t v = 0; !one_launch && v < views.size(); ++v) {
         AvpRectLayer *host = table_host_ + tableStride() * (v + 1);
         const CUdeviceptr device = table_device_ + sizeof(AvpRectLayer) * tableStride() * (v + 1);
         // Only the layers that reach this rectangle: with many keys, each viewport's table stays
@@ -835,14 +846,15 @@ bool CudaRectDraw::drawOver(CUstream stream, const std::vector<DrawOp> &whole_op
         over_views_ = views;
         std::ostringstream text;
         for (const RectViewport &view : views) text << " " << view.w << "x" << view.h << "+" << view.x << "+" << view.y;
-        logstream << "cuda_rect_overlay: drawing over the base in " << views.size() << " rectangle(s), "
+        logstream << "cuda_rect_overlay: drawing over the base in " << views.size() << " rectangle(s)"
+                  << (one_launch ? " by one launch, " : ", ")
                   << covered * 100 / ((long long)canvas_.width * canvas_.height) << " % of the canvas:" << text.str();
     }
     return true;
 }
 
-// One launch of drawFlatten(): the table of `n` entries staged at entry `first`, the slot after
-// them included, then the launch over `view`.
+// One launch whose table carries the slot after its layers (AvpRectAlphaOut): the `n` entries
+// staged at entry `first` and that slot, then the launch over `view`.
 void CudaRectDraw::uploadAndLaunch(CUstream stream, const TableKinds &kinds, size_t first, int n, AVFrame *canvas,
                                    const AVFrame *color_src, const RectViewport &view) {
     const CUdeviceptr device = table_device_ + sizeof(AvpRectLayer) * first;
@@ -854,7 +866,7 @@ void CudaRectDraw::uploadAndLaunch(CUstream stream, const TableKinds &kinds, siz
 }
 
 std::vector<RectViewport> CudaRectDraw::drawFlatten(CUstream stream, const std::vector<DrawOp> &whole_ops, AVFrame *canvas,
-                                                    const AVFrame *color_src, const std::vector<RectViewport> &previous) {
+                                                    const AVFrame *color_src, std::vector<RectViewport> &held) {
     YuvaPlanes alpha;
     if (!canvas_.alpha_out || !yuvaPlanes(canvas, &alpha))
         throw Error("cuda_rect_overlay: drawFlatten() needs an alpha canvas and a frame with alpha planes");
@@ -863,56 +875,69 @@ std::vector<RectViewport> CudaRectDraw::drawFlatten(CUstream stream, const std::
     std::vector<DrawOp> split;
     const std::vector<DrawOp> &ops = splitAlphaLayers(whole_ops, split) ? split : whole_ops;
     const RectViewport whole{0, 0, canvas_.width, canvas_.height};
-    std::vector<RectViewport> views;
+    // Where each layer may write: outside these the buffer is clear once this draw is done.
+    std::vector<RectViewport> rects;
     for (const DrawOp &op : ops) {
         if (!op.src || !op.src->raw()) continue;
         const LayerSpec &L = op.layer;   // a transformed layer's dst is its bounds (resolveDrawOps)
         const bool sized = L.dst_w > 0;
         const RectViewport view = alignViewport(L.dst_x, L.dst_y, sized ? L.dst_w : L.crop_w, sized ? L.dst_h : L.crop_h,
                                                 canvas_.width, canvas_.height);
-        if (!view.empty()) views.push_back(view);
+        if (!view.empty()) rects.push_back(view);
     }
-    mergeViewports(views);
-    long long covered = 0;
-    for (const RectViewport &view : views) covered += (long long)view.w * view.h;
-    if (views.size() > max_viewports_ || covered * 100 > (long long)kMaxViewportPercent * canvas_.width * canvas_.height)
-        views = {whole};
     TableKinds kinds;
     kinds.alpha_out = true;
     const int n = fillTable(stream, ops, canvas, kinds);
+    // No occupancy here: a tile it culled would keep what the buffer's last use left there, which
+    // the clearing below takes for redrawn.
+    for (int i = 0; i < n; ++i) table_host_[i].occ = 0;
     const AVPixFmtDescriptor *cd = av_pix_fmt_desc_get(canvas_.sw_fmt);
     const int sub_x = cd->log2_chroma_w, sub_y = cd->log2_chroma_h, bytes = sampleBytes(canvas_.sw_fmt);
     // Where the flatten entry writes A and Ac for a launch over `view`: at its origin, like the colour planes.
-    const auto alphaSlot = [&](AvpRectLayer &slot, const RectViewport &view) {
+    const auto alphaSlot = [&](AvpRectLayer &slot, const RectViewport &view, int keep) {
         AvpRectAlphaOut out{};
         out.dst[0] = alpha.a + (unsigned long long)view.y * alpha.a_pitch + (unsigned long long)view.x * bytes;
         out.dst[1] = alpha.ac + (unsigned long long)(view.y >> sub_y) * alpha.ac_pitch + (unsigned long long)(view.x >> sub_x) * bytes;
         out.pitch[0] = alpha.a_pitch;
         out.pitch[1] = alpha.ac_pitch;
+        out.keep = keep;
+        slot = AvpRectLayer{};
         std::memcpy(&slot, &out, sizeof(out));
     };
-    // What this buffer still shows from its last use and no launch below draws again. A launch
-    // without layers leaves black and alpha 0: the clear, by the entry that draws.
+    // What this buffer still shows from its last use where no layer writes now. A layer's tiles
+    // are written whole, so what one of this draw's rectangles holds needs no clearing.
     std::vector<RectViewport> stale;
-    for (const RectViewport &old : previous) {
-        const bool redrawn = std::any_of(views.begin(), views.end(), [&](const RectViewport &v) {
+    for (const RectViewport &old : held) {
+        const bool redrawn = std::any_of(rects.begin(), rects.end(), [&](const RectViewport &v) {
             return v.x <= old.x && v.y <= old.y && v.x + v.w >= old.x + old.w && v.y + v.h >= old.y + old.h;
         });
         if (!redrawn && !old.empty()) stale.push_back(old);
     }
-    if (stale.size() > max_viewports_) stale = {whole};
+    // One launch over the canvas draws every layer; the tiles no layer reaches it leaves, clear as
+    // they are (AvpRectAlphaOut::keep). A launch per rectangle cost more: the device runs them
+    // one after another, each as long as its slowest tile (tests/cuda/bench_combo.cu). With more
+    // to clear than a few rectangles, the one launch writes every tile instead.
+    const bool write_all = stale.size() > max_viewports_;
+    if (write_all) stale.clear();
     const size_t clear_slots = tableStride() * (1 + max_viewports_);
-    for (size_t v = 0; v < views.size(); ++v) {
-        AvpRectLayer *host = table_host_ + tableStride() * (v + 1);
-        for (int i = 0; i < n; ++i) host[i] = viewportLayer(table_host_[i], views[v], sub_x, sub_y);
-        alphaSlot(host[n], views[v]);
-    }
-    for (size_t c = 0; c < stale.size(); ++c) alphaSlot(table_host_[clear_slots + c], stale[c]);
     // Every table is staged before the first upload is queued: an upload reads the staging when the
-    // stream reaches it.
-    for (size_t c = 0; c < stale.size(); ++c) uploadAndLaunch(stream, kinds, clear_slots + c, 0, canvas, color_src, stale[c]);
-    for (size_t v = 0; v < views.size(); ++v) uploadAndLaunch(stream, kinds, tableStride() * (v + 1), n, canvas, color_src, views[v]);
-    return views;
+    // stream reaches it. A launch without layers leaves black and alpha 0: the clear, by the lean entry.
+    for (size_t c = 0; c < stale.size(); ++c) alphaSlot(table_host_[clear_slots + c], stale[c], 0);
+    alphaSlot(table_host_[n], whole, write_all ? 0 : 1);
+    TableKinds clearing;
+    clearing.alpha_out = true;
+    for (size_t c = 0; c < stale.size(); ++c) uploadAndLaunch(stream, clearing, clear_slots + c, 0, canvas, color_src, stale[c]);
+    if (n > 0 || write_all) uploadAndLaunch(stream, kinds, 0, n, canvas, color_src, whole);
+    // The buffer's rectangles stay one per layer: merged, a layer that moved inside the merged
+    // box would leave its old place undrawn and uncleared.
+    held = rects.size() > kMaxHeldRects ? std::vector<RectViewport>{whole} : rects;
+    // What consumers are told (kAlphaRectsKey) must not overlap, and few rectangles keep their tables small.
+    mergeViewports(rects);
+    long long covered = 0;
+    for (const RectViewport &view : rects) covered += (long long)view.w * view.h;
+    if (rects.size() > max_viewports_ || covered * 100 > (long long)kMaxViewportPercent * canvas_.width * canvas_.height)
+        rects = {whole};
+    return rects;
 }
 
 }

@@ -229,6 +229,11 @@ protected:
             draw_.draw(stream, ops, outf.raw(), color_src);
     }
 
+    /// The node's previous output frame when a tick that resolved to `ops` would draw the same
+    /// picture again, else an empty frame. Only a node that may hand a frame out twice answers (the
+    /// mixer's flatten mode); compose() then stamps and returns it and draws nothing.
+    virtual av::VideoFrame unchangedOutput(const std::vector<DrawOp> &) { return {}; }
+
     std::vector<LayerSpec> mergeLayersForTick(const av::VideoFrame *metadata_source, bool &configured_changed) {
         std::vector<LayerSpec> layers;
         {
@@ -283,7 +288,8 @@ protected:
 
         av::VideoFrame outf = acquire_canvas_ ? acquire_canvas_()
                                        : avp::mixer::canvasFrame(out_frames_ref_.get(), type_);
-        if (outf.isNull()) throw avp::mixer::NoCanvasFrame("every frame of the node's own pool is in use");
+        // isValid(), not isNull(): a default-constructed frame is allocated, only empty.
+        if (!outf.isValid()) throw avp::mixer::NoCanvasFrame("every frame of the node's own pool is in use");
 
         bool configured_changed = false;
         std::vector<LayerSpec> layers = mergeLayersForTick(metadata_src, configured_changed);
@@ -295,6 +301,14 @@ protected:
             }
         const CudaRectDraw::Canvas &cv = draw_.canvas();
         std::vector<DrawOp> ops = avp::mixer::resolveDrawOps(sources, layers, cv.width, cv.height, cv.sw_fmt);
+        if (av::VideoFrame same = unchangedOutput(ops); same.isValid()) {
+            // Nothing is queued: the canvas frame taken above goes back to its pool as it was.
+            same.setPts(pts);
+            issue_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - waited).count();
+            gpu_wait_ns_ = hand_off_ ? std::chrono::duration_cast<std::chrono::nanoseconds>(waited - started).count() : 0;
+            ++frame_counter_;
+            return same;
+        }
         {
             // Log the resolved layer set when a scene or composition sets new layers or what is drawn
             // changes, not when per-frame metadata moves a crop.

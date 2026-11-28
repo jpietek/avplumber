@@ -152,7 +152,8 @@ def run(fps: int, load_binary: str) -> None:
             app.start()
             probe = Probe(app)
             status = lambda: control("mixer.flat_status")[0]
-            wait_for(lambda: status().get("renders", 0) > 2 * fps, "the flatten node", timeout=60)
+            # Its key is off: the node passes its ticks without drawing until the key below is on.
+            wait_for(lambda: status().get("idle_ticks", 0) > 2 * fps, "the flatten node", timeout=60)
             app.mixer.cut("inline")
             idle()
             control('mixer.dsk {"key": "GFX", "on": true}')   # the combo is keyed over its own items: both paths draw

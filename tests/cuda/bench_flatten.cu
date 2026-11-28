@@ -1,9 +1,11 @@
 // Cost of a flattened graphics scene (a combo) on this GPU, at 1080p: the reference combo is one
 // graphics scene of a ticker (1920x80), a lower third (1016x172) and two corner bugs (304x152),
 // packed RGBA with soft edges, about 17 % of the canvas.
-//   flatten     the scene composed into its alpha layer: one launch per content rectangle (what
-//               the flatten node does), and one launch over the whole canvas for comparison;
-//               also with an opaque YUV member mid-fade (the transformed path);
+//   flatten     the scene composed into its alpha layer: one launch that leaves the tiles no layer
+//               reaches (what the flatten node does, by the lean entry it picks for this combo),
+//               one launch per content rectangle (what it did first) and one over the whole
+//               canvas, both by the full pair; also with an opaque YUV member mid-fade (the
+//               transformed path);
 //   key         the flattened scene keyed over a program: whole, and as the keyer does it (a copy
 //               of the program and a launch per content rectangle);
 //   separate    the same four graphics as four packed keys over the program, today's way;
@@ -73,6 +75,7 @@ static bool bench(const Format &format, int transfer, float limit_ms, std::mt199
     Launches per_rect, with_member_rects;
     for (const RectViewport &r : rects) per_rect.push_back(std::make_unique<Launch>(composite_planes_flatten, drawn, combo, transfer, &r));
     Launch one(composite_planes_flatten, drawn, combo, transfer);
+    Launch node(composite_planes_flatten_lean, drawn, combo, transfer, nullptr, 1);   // AvpRectAlphaOut::keep
     {
         // An opaque member at half its fade: a faded layer that is not blended draws transformed.
         AvpRectLayer faded = surfaceEntry(camera, {0, 0, 480, 270}, {720, 300, 480, 270}, false);
@@ -106,7 +109,7 @@ static bool bench(const Format &format, int transfer, float limit_ms, std::mt199
     Launches keys_rects;
     for (const RectViewport &r : rects) keys_rects.push_back(std::make_unique<Launch>(composite_planes, keyed, keys, transfer, &r));
 
-    enum { kFlatten, kFlattenWhole, kFlattenMember, kKeyWhole, kKey, kSeparateWhole, kSeparate, kCopy };
+    enum { kFlatten, kFlattenWhole, kFlattenMember, kKeyWhole, kKey, kSeparateWhole, kSeparate, kCopy, kFlattenNode };
     std::vector<Row> rows{
         {"flatten, a launch per content rectangle (4)", [&] { runAll(per_rect); }, {}},
         {"flatten, one launch over the whole canvas", [&] { one.run(); }, {}},
@@ -116,13 +119,15 @@ static bool bench(const Format &format, int transfer, float limit_ms, std::mt199
         {"control: 4 separate packed keys, one launch over the whole canvas", [&] { keys_whole.run(); }, {}},
         {"control: 4 separate packed keys, program copy + 4 rectangles", [&] { copyProgram(program, keyed); runAll(keys_rects); }, {}},
         {"control: program copy alone", [&] { copyProgram(program, keyed); }, {}},
+        {"flatten, one launch that leaves unreached tiles (the node's way)", [&] { node.run(); }, {}},
     };
     measure(rows);
-    const bool met = verdict("flatten per rectangle", rows[kFlatten], rows[kSeparate], limit_ms);
+    const bool met = verdict("flatten, the node's way", rows[kFlattenNode], rows[kSeparate], limit_ms);
+    verdict("flatten per rectangle", rows[kFlatten], rows[kSeparate], limit_ms);
     verdict("flatten with a member mid-fade", rows[kFlattenMember], rows[kSeparate], limit_ms);
     std::printf("  uses of the graphics per tick: inline (N x separate keys) vs flattened (1 flatten + N x key), median ms\n");
     for (int n = 1; n <= 4; ++n)
-        std::printf("    N=%d  inline %.3f  flattened %.3f\n", n, n * rows[kSeparate].median(), rows[kFlatten].median() + n * rows[kKey].median());
+        std::printf("    N=%d  inline %.3f  flattened %.3f\n", n, n * rows[kSeparate].median(), rows[kFlattenNode].median() + n * rows[kKey].median());
     return met;
 }
 

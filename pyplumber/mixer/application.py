@@ -592,7 +592,14 @@ class MixerApplication:
         counters = {}
         for node in compositors:
             compositor = self.avp.node(node)
-            status = (compositor.getObject("status") if compositor is not None else None) or {}
+            try:
+                status = (compositor.getObject("status") if compositor is not None else None) or {}
+            except RuntimeError:
+                # A compositor that stopped with an error is gone: report why it stopped. A flattened
+                # scene is drawn from the first tick a consumer asks for, so a bus that cannot take
+                # its frame may fail after the preheat, while the start is waiting here.
+                self._check_startup()
+                raise
             if "playout" in status:
                 counters[node] = {"missed_deadlines": status["playout"].get("missed_deadlines", 0),
                                   "output_drops": status.get("output_drops", 0),
@@ -795,7 +802,7 @@ def _add_flattened_scene(mixer, cfg, source, aliases: int) -> None:
     flat = next(f for f in cfg.flattened if f.id == source.id)
     mixer.add_flattened_scene([mixer_config.alias_name(source.id, k) for k in range(1, aliases + 1)], list(flat.members),
                               flat_layers(cfg, flat), size=(flat.width, flat.height), latency_ms=flat.latency_ms,
-                              pool_frames=POOL_FRAMES)
+                              pool_frames=POOL_FRAMES, on_demand=flat.pin != "hot")
 
 
 def _flatten_nodes(mixer) -> tuple:

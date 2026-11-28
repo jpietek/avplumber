@@ -666,6 +666,18 @@ __device__ __forceinline__ void composite_body(
             atomicOr(&hit[i >> 5], 1u << (i & 31));
     }
     __syncthreads();
+    // A launch that says so leaves a tile only its bottom layers reach as it is
+    // (AvpRectAlphaOut::keep): the host then draws a canvas that already holds those tiles in one
+    // launch over all of it instead of a launch per rectangle, which the device runs one after
+    // another. Every thread of the block reads the same words, so the block leaves as one.
+    if (kAlphaOut || kYuva) {
+        const int keep = ((const AvpRectAlphaOut *)(layers + n))->keep;
+        if (keep) {
+            unsigned int reached = 0;
+            for (int w = 0; w < words; ++w) reached |= w ? hit[w] : hit[0] >> (keep - 1);
+            if (!reached) return;
+        }
+    }
 
     const int X0 = tile_x + threadIdx.x * px, Y = tile_y + threadIdx.y;
     if (X0 >= pw || Y >= ph) return;

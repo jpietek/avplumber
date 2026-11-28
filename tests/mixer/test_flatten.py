@@ -198,6 +198,59 @@ def test_graph_renders_the_flattened_scene_in_its_own_compositor(native_boundary
     assert scene["sources"]["graphics"]["blend"] is True
 
 
+def test_a_flattened_scene_only_keys_use_is_rendered_on_demand(native_boundary):
+    key = {"keys": [{"id": "GFX", "source": "graphics"}]}
+    _, nodes = _built(native_boundary, doc(GRAPHICS, dsk=key))
+    flat, keyer = nodes["mixer_flat_graphics"], nodes["dsk_comp"]
+    # It watches whoever may take its frames: the keyer's subscription and the slots' demand, which
+    # the orchestrator switches with the scene routes (a scene defined later may still draw it).
+    pool_edge = keyer["src"][keyer["key_sources"][0]]
+    assert flat["consumers"] == [pool_edge, "mixer_otm_graphics_slots"]
+    assert nodes["mixer_otm_graphics"]["subscribed_outputs"][pool_edge] == pool_edge
+    # The keyer takes its frames only while a key of it shows.
+    assert keyer["demand_inputs"] == [keyer["key_sources"][0]]
+    assert flat["pool_frames"] == flatten.POOL_FRAMES == 9
+
+
+def test_a_flattened_scene_drawn_every_tick_names_no_consumers(native_boundary):
+    key = {"keys": [{"id": "GFX", "source": "graphics"}]}
+    # Pinned hot: the operator pays for a key that shows from the very next frame.
+    _, pinned = _built(native_boundary, doc({**GRAPHICS, "pin": "hot"}, dsk=key))
+    assert "consumers" not in pinned["mixer_flat_graphics"]
+    # An item of a scene of this show: the first program scene's routes are set when the fan-outs
+    # are built, before the orchestrator says which slot draws what.
+    over = {"id": "over", "items": [*FULL["items"], {"source": "graphics", "dst": {"x": 0, "y": 20, "w": 1920, "h": 1028}}]}
+    _, used = _built(native_boundary, doc(GRAPHICS, over, dsk=key))
+    assert "consumers" not in used["mixer_flat_graphics"]
+    # The keyer lets go of its frames while no key shows either way: that costs the scene nothing.
+    assert used["dsk_comp"]["demand_inputs"] == pinned["dsk_comp"]["demand_inputs"] == [used["dsk_comp"]["key_sources"][0]]
+
+
+def test_flat_status_tells_how_a_built_scene_spends_its_ticks(native_boundary, monkeypatch):
+    nodes, builder = native_boundary
+    registered = {}
+    api = _api(nodes, builder)
+    monkeypatch.setattr(api.AVPlumber, "registerControlCommand",
+                        lambda self, name, handler, *rest: registered.__setitem__(name, handler))
+    app = build_application(mixer_config.parse(doc(GRAPHICS, dsk={"keys": [{"id": "GFX", "source": "graphics"}]})),
+                            MixerOptions(), api=api)
+    drawn = {"rects": "0,0,8,8", "pool_frames": 2, "pool_cap": 9, "pool_exhausted": 0, "rendered": 7, "reused": 40,
+             "idle_ticks": 300, "idle": False, "on_demand": True}
+
+    class Node:
+        def getObject(self, key):
+            return {"status": {"playout": {"frames": 347}, "flatten": drawn}, "layer_fades": []}[key]
+
+    monkeypatch.setattr(app.avp, "node", lambda name: Node(), raising=False)
+    row, = json.loads(registered["mixer.flat_status"](""))
+    # `renders` are the ticks it drew, not the ticks it answered.
+    assert (row["state"], row["renders"], row["reused"], row["idle_ticks"]) == ("rendering", 7, 40, 300)
+    drawn.update(idle=True)
+    assert json.loads(registered["mixer.flat_status"](""))[0]["state"] == "idle"
+    drawn.update(on_demand=False, idle=False)
+    assert json.loads(registered["mixer.flat_status"](""))[0]["state"] == "always"
+
+
 def test_an_unused_flattened_scene_adds_nothing_to_the_graph(native_boundary):
     _, with_unused = _built(native_boundary, doc(GRAPHICS))
     assert not any("flat" in name for name in with_unused)

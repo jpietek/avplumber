@@ -22,9 +22,14 @@ from .layer_model import item_bounds, item_layer
 # How deep flattened scenes may nest. One: a flattened scene's members are plain sources. Each
 # further level needs its own head start (flatten_lead_ms) and a start order.
 MAX_DEPTH = 1
-# Frames a flatten node may have out at once: one being drawn, one queued and one held per consumer,
-# two in a keyer's queue. Past it a tick is skipped and counted, not allocated.
-POOL_FRAMES = 8
+# Frames a flatten node may have out at once: one being drawn, the last one handed on (kept to hand
+# on again while nothing changes), one queued and one held per consumer, two in a keyer's queue.
+# Past it a tick is skipped and counted, not allocated.
+POOL_FRAMES = 9
+# A scene's `pin`. "hot": rendered every tick, so a key on it shows from the very next frame.
+# Anything else: rendered while a key, a slot, an AUX bus or another flattened scene takes its
+# frames; its members stay subscribed, so the first tick asked for is drawn from current frames.
+# "off" and "warm" are kept for a state that lets the members go as well.
 PINS = ("", "off", "warm", "hot")
 
 
@@ -130,8 +135,10 @@ def flat_layers(cfg, flat: Flattened) -> List[Dict[str, Any]]:
 
 
 def flat_status(avp, mixer, cfg, items) -> List[Dict[str, Any]]:
-    """One row per flattened scene, built or not: what it is and what it costs. `state` is "always"
-    for a built one: in this version it renders every tick, whether or not something shows it."""
+    """One row per flattened scene, built or not: what it is and what it costs. `state`: "off" (not
+    built), "always" (drawn every tick: pinned hot, or an item of a scene of this show), else
+    "rendering" or "idle" (no consumer: no draw). `renders` counts the ticks it drew, `reused` those
+    it handed its last frame on unchanged, `idle_ticks` those it passed without a consumer."""
     rows = []
     for flat in cfg.flattened:
         row: Dict[str, Any] = {"id": flat.id, "scene": flat.id, "label": flat.label, "width": flat.width, "height": flat.height,
@@ -143,10 +150,12 @@ def flat_status(avp, mixer, cfg, items) -> List[Dict[str, Any]]:
             except Exception:   # not started yet: the description still answers
                 status = {}
             playout, timing = status.get("playout", {}), status.get("playout", {}).get("timing", {})
-            row.update({"renders": playout.get("frames", 0), "missed_deadlines": playout.get("missed_deadlines", 0),
+            drawn = status.get("flatten", {})
+            row.update({"renders": drawn.get("rendered", 0), "missed_deadlines": playout.get("missed_deadlines", 0),
                         "draw_mean_ms": timing.get("draw", {}).get("mean_ms", 0.0),
                         "draw_p95_ms": timing.get("draw", {}).get("p95_ms", 0.0),
-                        "output_drops": status.get("output_drops", 0), **status.get("flatten", {})})
+                        "output_drops": status.get("output_drops", 0), **drawn,
+                        "state": "always" if not drawn.get("on_demand") else "idle" if drawn.get("idle") else "rendering"})
         rows.append(row)
     return rows
 

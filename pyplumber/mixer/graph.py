@@ -188,13 +188,15 @@ class MixerGraphBuilder:
         return [self.flatten_node(name) for name in self._flattened]
 
     def add_flattened_scene(self, names: List[str], members: List[str], layers: List[Dict[str, Any]], *,
-                            size: Tuple[int, int], latency_ms: float, pool_frames: int) -> "MixerGraphBuilder":
+                            size: Tuple[int, int], latency_ms: float, pool_frames: int,
+                            on_demand: bool = False) -> "MixerGraphBuilder":
         """Register a flattened scene as a source: *names* are its source name and any aliases
         (``id#2``...), which share its frames. A compositor in flatten mode renders *layers*, each
         with the index of its member in *members* as ``input``, into an alpha layer of *size* once
         per tick, *latency_ms* after the tick's time: ahead of the slots, which draw the same tick
         at the mixer's latency. The members are registered sources; the node subscribes to them
-        like an AUX bus, so it never holds a source back."""
+        like an AUX bus, so it never holds a source back. *on_demand*: it draws only while a
+        consumer takes its frames (_flatten_consumers); otherwise every tick."""
         if self._built:
             raise RuntimeError("Cannot add sources after build()")
         name = names[0]
@@ -213,7 +215,8 @@ class MixerGraphBuilder:
         for member, edge in zip(members, edges):
             self.add_subscribed_destination(member, edge)
         self._flattened[name] = {"edges": edges, "layers": layers, "size": size, "latency_ms": latency_ms,
-                                 "pool_frames": pool_frames, "group": group, "members": list(members)}
+                                 "pool_frames": pool_frames, "group": group, "members": list(members),
+                                 "names": list(names), "on_demand": on_demand}
         return self
     # ------------------------------------------------------------------
     # Graph construction API
@@ -724,9 +727,23 @@ class MixerGraphBuilder:
                 src.pre_filter_edge_a = prepared_edges[(src.name, "a")]
                 src.pre_filter_edge_b = prepared_edges[(src.name, "b")]
 
+    def _flatten_consumers(self, flat: Dict[str, Any]) -> List[str]:
+        """The subscriptions a flatten node watches to draw only while something takes its frames:
+        every subscribed destination of the scene's source names (the keyer, AUX and thumbnail
+        buses, other flattened scenes) and the slots' demand, which the orchestrator switches with
+        the scene routes (slotDemandName in frame_subscription.hpp). Empty, so it draws every
+        tick, when the scene is not on demand or a scene of this build already draws it: the
+        routes of the first program scene are set when the fan-outs are built, before the
+        orchestrator publishes any."""
+        names = flat["names"]
+        if not flat["on_demand"] or any(alias in scene.sources for scene in self._scenes.values() for alias in names):
+            return []
+        return [*(edge for alias in names for edge in self._aux_routes.get(alias, [])),
+                *(self._n(f"otm_{alias}") + "_slots" for alias in names)]
+
     def _build_flatten_nodes(self) -> None:
         """One compositor in flatten mode per flattened scene, in a group of its own with the
-        scene's fan-out. It renders every tick from the start."""
+        scene's fan-out."""
         for name, flat in self._flattened.items():
             for edge in flat["edges"]:
                 # As an AUX bus's inputs: the playout picks each tick by time, so the depth takes
@@ -740,6 +757,7 @@ class MixerGraphBuilder:
                 "output_hwaccel": self._n(f"flat_{name}_gpu"), "pool_frames": flat["pool_frames"],
                 "max_layers": max(len(flat["layers"]), 1), "layers": flat["layers"],
                 "active_inputs": source_mask_param((1 << len(flat["edges"])) - 1),
+                **({"consumers": consumers} if (consumers := self._flatten_consumers(flat)) else {}),
                 "group": flat["group"],
             }))
 

@@ -90,20 +90,23 @@ public:
     /// As draw(), for a canvas whose bottom layer is `base` unchanged: a frame of the canvas's
     /// format and size drawn whole, unscaled, over the whole canvas. Copies `base` to the canvas
     /// and composes only the rectangles the other layers cover, so a key on a third of the
-    /// picture costs a third of the kernel's work. The result is the one draw() gives.
+    /// picture costs a third of the kernel's work: a launch per rectangle, or, for a table with an
+    /// alpha layer, one launch that leaves the tiles only the base reaches. The result is the one
+    /// draw() gives.
     /// Returns false, having drawn nothing, when the layers are not of that shape or cover so
     /// much that one launch over the canvas is as cheap; the caller then calls draw().
     bool drawOver(CUstream stream, const std::vector<DrawOp> &ops, AVFrame *canvas, const AVFrame *color_src,
                   const AVFrame *base);
     /// Composes a canvas that is an alpha layer (Canvas::alpha_out; `canvas` from a YuvaPool): the
     /// layers premultiplied over video black in the colour planes and their coverage in A and Ac.
-    /// Only the rectangles the layers cover are composed, each in its own launch, so a graphics
-    /// scene that spans the frame costs what its graphics cover. `previous` are the rectangles
-    /// this same buffer was last drawn with (the whole canvas for a new one): those no layer
-    /// covers now are cleared, the rest of the buffer is transparent already. Returns the
-    /// rectangles drawn; outside them the frame is exactly transparent (kAlphaRectsKey).
+    /// One launch over the canvas writes only the tiles a layer reaches, so a graphics scene that
+    /// spans the frame costs what its graphics cover. `held` names where this same buffer holds
+    /// something from its last use (the whole canvas for a new one), a rectangle per layer: those no
+    /// layer covers now are cleared first, the rest of the buffer is transparent already; it is
+    /// set to this draw's. Returns the rectangles drawn, merged so that none overlap; outside them
+    /// the frame is exactly transparent (kAlphaRectsKey).
     std::vector<RectViewport> drawFlatten(CUstream stream, const std::vector<DrawOp> &ops, AVFrame *canvas,
-                                          const AVFrame *color_src, const std::vector<RectViewport> &previous);
+                                          const AVFrame *color_src, std::vector<RectViewport> &held);
     /// Where a source frame's alpha may show (AvpRectLayer::occ): a map on the device, one byte
     /// per AVP_OCC_W x AVP_OCC_H pixels. Empty (map 0): unknown, every tile is drawn.
     struct AlphaOccupancy {
@@ -127,6 +130,8 @@ public:
     /// canvas; drawFlatten() then composes the whole canvas in one launch.
     static constexpr size_t kMaxViewports = 4;
     static constexpr int kMaxViewportPercent = 60;
+    /// The rectangles a flatten buffer remembers (drawFlatten's `held`); past it, the whole canvas.
+    static constexpr size_t kMaxHeldRects = 64;
 
     /// sw_format of a hardware frame, AV_PIX_FMT_NONE when it has no frames context.
     static AVPixelFormat frameSwFormat(const av::VideoFrame &f);

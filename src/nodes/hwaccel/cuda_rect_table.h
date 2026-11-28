@@ -104,9 +104,15 @@ struct AvpRectLayer {
 // luma sample (A) and on each chroma pair (Ac, compounded with the weights the chroma pass blended
 // with, which is not the mean of A where layers overlap inside one chroma block). The host stores
 // this in the table slot after the last layer, with the pointers at the launch's origin like the
-// colour planes, or zeroes when the entry draws an ordinary canvas; the other entries never read
-// that slot.
+// colour planes, or zeroes when the entry draws an ordinary canvas; the entries without an alpha
+// layer never read that slot.
+// `keep`, read by every entry that draws alpha layers or an alpha canvas: 0, the launch writes every
+// tile of its canvas; k > 0, it leaves as they are the tiles that none of the layers from k - 1 on
+// reaches (after occupancy culling). 1: a flatten into a buffer that is clear there. 2: keys over a
+// canvas that already holds layer 0, the program copy. One such launch over the canvas replaces
+// a launch per rectangle, which a device runs one after another whatever their size.
 struct AvpRectAlphaOut {
     unsigned long long dst[2];
     int pitch[2];
+    int keep;
 };

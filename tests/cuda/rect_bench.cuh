@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <random>
 #include <memory>
 #include <string>
 #include <thread>
@@ -82,3 +83,41 @@ static void runAll(const Launches &launches) { for (const auto &l : launches) l-
 static void copyProgram(const Surface &program, Surface &out) {
     for (int p = 0; p < 2; ++p) check(cuMemcpyDtoDAsync(out.device[p], program.device[p], program.host[p].size(), nullptr), "copy");
 }
+
+// Colour noise; alpha opaque inside `box` with an 8-pixel soft edge, 0 elsewhere. Stored straight,
+// or premultiplied as an alpha input's upload makes it.
+static std::unique_ptr<Rgba> graphic(int w, int h, Box box, std::mt19937 &rng, bool premultiplied = false) {
+    return std::make_unique<Rgba>(w, h, premultiplied, [&](int x, int y, unsigned char *px) {
+        for (int c = 0; c < 3; ++c) px[c] = static_cast<unsigned char>(rng());
+        const int edge = std::min(std::min(x - box.x, box.x + box.w - 1 - x), std::min(y - box.y, box.y + box.h - 1 - y));
+        px[3] = static_cast<unsigned char>(edge < 0 ? 0 : std::min(255, (edge + 1) * 32));
+    });
+}
+
+// The occupancy of a width x height source frame, as CudaRectDraw::occupancy makes it.
+struct Occupancy {
+    int stride, rows;
+    CUdeviceptr map = 0;
+    unsigned long long src;
+    int pitch, step;
+    unsigned mask;
+    int width, height;
+    Occupancy(unsigned long long src_, int pitch_, int step_, unsigned mask_, int width_, int height_)
+        : stride((width_ + AVP_OCC_W - 1) / AVP_OCC_W), rows((height_ + AVP_OCC_H - 1) / AVP_OCC_H), src(src_), pitch(pitch_),
+          step(step_), mask(mask_), width(width_), height(height_) {
+        check(cuMemAlloc(&map, size_t(stride) * rows), "allocate occupancy");
+        reduce();
+        check(cuCtxSynchronize(), "reduce");
+    }
+    ~Occupancy() { cuMemFree(map); }
+    void reduce() const {
+        alpha_occupancy<<<dim3(stride, rows), dim3(AVP_OCC_W, 8)>>>(src, 0, pitch, step, mask, width, height,
+                                                                     reinterpret_cast<unsigned char *>(map), stride);
+    }
+    AvpRectLayer with(AvpRectLayer layer) const {
+        layer.occ = map;
+        layer.occ_stride = stride;
+        layer.occ_rows = rows;
+        return layer;
+    }
+};

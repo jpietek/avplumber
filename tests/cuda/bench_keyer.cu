@@ -5,9 +5,10 @@
 //               transparent tiles), and the reduction that makes a page's occupancy;
 //   reference   the reference combo, a ticker, a lower third and two corner bugs: (A) four
 //               separate keys composed within their rectangles over the program copy, today's
-//               way; (B) the same four as one flattened scene, flattened per content rectangle,
-//               then keyed as its content rectangles (B key) and in total (B flatten + key); the
-//               flatten by the lean entry the host picks for such combos, and by the full pair;
+//               way; (B) the same four as one flattened scene, flattened and then keyed (B key)
+//               by one launch each that leaves the tiles nothing reaches, and in total (B flatten
+//               + key); before that, a launch per content rectangle; the flatten by the lean
+//               entry the host picks for such combos, and by the full pair;
 //   clips       (C) four full-canvas, mostly transparent alpha clips (one graphic each): as four
 //               keys without and with occupancy, with the reductions a playing clip needs every
 //               frame, and as one combo (flattened, then keyed with the occupancy of its alpha).
@@ -33,42 +34,6 @@ struct Graphic { const char *name; Box box; };
 static const Graphic kCombo[] = {{"ticker", {0, 968, 1920, 80}}, {"lower third", {32, 764, 1016, 172}},
                                  {"bug left", {32, 32, 304, 152}}, {"bug right", {1584, 32, 304, 152}}};
 
-// Straight colour noise; alpha opaque inside `box` with an 8-pixel soft edge, 0 elsewhere.
-static std::unique_ptr<Rgba> graphic(int w, int h, Box box, std::mt19937 &rng) {
-    return std::make_unique<Rgba>(w, h, false, [&](int x, int y, unsigned char *px) {
-        for (int c = 0; c < 3; ++c) px[c] = static_cast<unsigned char>(rng());
-        const int edge = std::min(std::min(x - box.x, box.x + box.w - 1 - x), std::min(y - box.y, box.y + box.h - 1 - y));
-        px[3] = static_cast<unsigned char>(edge < 0 ? 0 : std::min(255, (edge + 1) * 32));
-    });
-}
-
-// The occupancy of a source frame, as CudaRectDraw::occupancy makes it.
-struct Occupancy {
-    int stride, rows;
-    CUdeviceptr map = 0;
-    unsigned long long src;
-    int pitch, step;
-    unsigned mask;
-    Occupancy(unsigned long long src_, int pitch_, int step_, unsigned mask_)
-        : stride((kW + AVP_OCC_W - 1) / AVP_OCC_W), rows((kH + AVP_OCC_H - 1) / AVP_OCC_H), src(src_), pitch(pitch_), step(step_),
-          mask(mask_) {
-        check(cuMemAlloc(&map, size_t(stride) * rows), "allocate occupancy");
-        reduce();
-        check(cuCtxSynchronize(), "reduce");
-    }
-    ~Occupancy() { cuMemFree(map); }
-    void reduce() const {
-        alpha_occupancy<<<dim3(stride, rows), dim3(AVP_OCC_W, 8)>>>(src, 0, pitch, step, mask, kW, kH,
-                                                                     reinterpret_cast<unsigned char *>(map), stride);
-    }
-    AvpRectLayer with(AvpRectLayer layer) const {
-        layer.occ = map;
-        layer.occ_stride = stride;
-        layer.occ_rows = rows;
-        return layer;
-    }
-};
-
 static bool accept(const char *what, float value, float limit) {
     const bool ok = value <= limit;
     std::printf("  %-58s %.3f <= %.3f ms: %s\n", what, value, limit, ok ? "met" : "MISSED");
@@ -89,7 +54,7 @@ static bool bench(const Format &format, int transfer, std::mt19937 &rng) {
     std::vector<AvpRectLayer> pages_plain{base}, pages_culled{base};
     for (int k = 0; k < 4; ++k) {
         pages.push_back(graphic(kW, kH, {0, 800, kW, 200}, rng));
-        page_occ.push_back(std::make_unique<Occupancy>(pages.back()->device, pages.back()->pitch, 4, straight));
+        page_occ.push_back(std::make_unique<Occupancy>(pages.back()->device, pages.back()->pitch, 4, straight, kW, kH));
         pages_plain.push_back(rgbaEntry(*pages.back(), {0, 0, kW, kH}, {0, 0, kW, kH}, format, true));
         pages_culled.push_back(page_occ.back()->with(pages_plain.back()));
     }
@@ -122,6 +87,9 @@ static bool bench(const Format &format, int transfer, std::mt19937 &rng) {
     std::vector<AvpRectLayer> parts{base};
     for (const RectViewport &r : rects) parts.push_back(surfaceEntry(flat, {r.x, r.y, r.w, r.h}, {r.x, r.y, r.w, r.h}, true));
     for (const RectViewport &r : rects) key_parts.push_back(std::make_unique<Launch>(composite_planes_yuva, keyed, parts, transfer, &r));
+    // As the host draws both now: one launch over the canvas that leaves the tiles no layer (the
+    // flatten) or only the program copy (the key) reaches (AvpRectAlphaOut::keep).
+    Launch flatten_one(flattener, drawn, combo, transfer, nullptr, 1), key_one(composite_planes_yuva, keyed, parts, transfer, nullptr, 2);
 
     // (C): four full-canvas clips, one graphic each where the combo has it.
     std::vector<std::unique_ptr<Rgba>> clips;
@@ -129,7 +97,7 @@ static bool bench(const Format &format, int transfer, std::mt19937 &rng) {
     std::vector<AvpRectLayer> clips_plain{base}, clips_culled{base}, clip_members;
     for (const Graphic &g : kCombo) {
         clips.push_back(graphic(kW, kH, g.box, rng));
-        clip_occ.push_back(std::make_unique<Occupancy>(clips.back()->device, clips.back()->pitch, 4, straight));
+        clip_occ.push_back(std::make_unique<Occupancy>(clips.back()->device, clips.back()->pitch, 4, straight, kW, kH));
         clip_members.push_back(rgbaEntry(*clips.back(), {0, 0, kW, kH}, {0, 0, kW, kH}, format, true));
         clips_plain.push_back(clip_members.back());
         clips_culled.push_back(clip_occ.back()->with(clip_members.back()));
@@ -141,14 +109,15 @@ static bool bench(const Format &format, int transfer, std::mt19937 &rng) {
     std::vector<AvpRectLayer> members_culled;
     for (size_t k = 0; k < clip_members.size(); ++k) members_culled.push_back(clip_occ[k]->with(clip_members[k]));
     Launch(flattener, clip_flat, members_culled, transfer).run();
-    Occupancy flat_occ(clip_flat.device[2], clip_flat.pitch, format.bytes, alpha_plane);
+    Occupancy flat_occ(clip_flat.device[2], clip_flat.pitch, format.bytes, alpha_plane, kW, kH);
     Launch clips_flatten(flattener, drawn, members_culled, transfer);
     Launch clips_key(composite_planes_yuva, keyed, {base, flat_occ.with(surfaceEntry(clip_flat, {0, 0, kW, kH}, {0, 0, kW, kH}, true))},
                      transfer);
     check(cuCtxSynchronize(), "prepare");
 
     const auto reduceAll = [](const std::vector<std::unique_ptr<Occupancy>> &all) { for (const auto &o : all) o->reduce(); };
-    enum { kProgram, kCopy, kPages, kPagesOcc, kReduce, kA, kBFlatten, kBFlattenFull, kBKey, kBTotal, kC, kCOcc, kCOccReduce, kCombo };
+    enum { kProgram, kCopy, kPages, kPagesOcc, kReduce, kA, kBFlattenRects, kBFlattenFull, kBKeyRects, kBFlatten, kBKey, kBTotal, kC,
+           kCOcc, kCOccReduce, kCombo };
     std::vector<Row> rows{
         {"control: program only, 1:1 YUV blit", [&] { program_only.run(); }, {}},
         {"control: program copy", [&] { copyProgram(program, keyed); }, {}},
@@ -156,10 +125,12 @@ static bool bench(const Format &format, int transfer, std::mt19937 &rng) {
         {"pages: 4 full-canvas, one launch, occupancy", [&] { pages_whole_occ.run(); }, {}},
         {"pages: occupancy reduction of one page", [&] { page_occ[0]->reduce(); }, {}},
         {"reference A: 4 separate keys, program copy + 4 rectangles", [&] { copyProgram(program, keyed); runAll(separate); }, {}},
-        {"reference B: flatten, a launch per content rectangle", [&] { runAll(flatten); }, {}},
+        {"reference B: flatten, a launch per content rectangle (before)", [&] { runAll(flatten); }, {}},
         {"reference B: flatten with the full flatten pair (before the lean entry)", [&] { runAll(flatten_full); }, {}},
-        {"reference B: key, program copy + 4 content rectangles", [&] { copyProgram(program, keyed); runAll(key_parts); }, {}},
-        {"reference B: flatten + key", [&] { runAll(flatten); copyProgram(program, keyed); runAll(key_parts); }, {}},
+        {"reference B: key, program copy + 4 content rectangles (before)", [&] { copyProgram(program, keyed); runAll(key_parts); }, {}},
+        {"reference B: flatten, one launch", [&] { flatten_one.run(); }, {}},
+        {"reference B: key, program copy + one launch", [&] { copyProgram(program, keyed); key_one.run(); }, {}},
+        {"reference B: flatten + key", [&] { flatten_one.run(); copyProgram(program, keyed); key_one.run(); }, {}},
         {"clips C: 4 full-canvas keys", [&] { clips_whole.run(); }, {}},
         {"clips C: 4 full-canvas keys, occupancy", [&] { clips_whole_occ.run(); }, {}},
         {"clips C: 4 full-canvas keys, occupancy + 4 reductions", [&] { reduceAll(clip_occ); clips_whole_occ.run(); }, {}},

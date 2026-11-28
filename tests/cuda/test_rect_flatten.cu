@@ -11,6 +11,8 @@
 // The same key with Ac replaced by the box mean of A must FAIL on chroma: where layers overlap
 // inside one chroma block the compounded coverage is not the mean of the luma alphas, which is
 // why the layout carries Ac.
+// One launch that leaves the tiles no layer reaches (AvpRectAlphaOut::keep), as the flatten node and
+// the keyer draw, must give the same frame byte for byte and leave those tiles untouched.
 // Formats NV12, NV16, P010, P210; graphics transfer SDR and PQ.
 //   nvcc -std=c++17 -O2 -gencode arch=compute_89,code=compute_89 -I/usr/local/include \
 //        tests/cuda/test_rect_flatten.cu -lcuda -o /tmp/test_rect_flatten
@@ -126,11 +128,24 @@ static Outcome flattenAndKey(const Format &format, int transfer, const Surface &
     flat.download();
     // A combo of bilinear, untransformed layers takes the lean flatten entry: the same frame.
     bool lean_differs = false;
-    if (std::none_of(combo.begin(), combo.end(), [](const AvpRectLayer &l) { return l.affine || l.filter != AVP_RECT_FILTER_BILINEAR; })) {
+    const bool lean_applies =
+        std::none_of(combo.begin(), combo.end(), [](const AvpRectLayer &l) { return l.affine || l.filter != AVP_RECT_FILTER_BILINEAR; });
+    if (lean_applies) {
         Surface lean(format, kComboW, kComboH, true);
         compose(composite_planes_flatten_lean, lean, combo, transfer);
         lean.download();
         lean_differs = !lean.sameAs(flat);
+    }
+    // One launch that leaves the tiles no layer reaches (AvpRectAlphaOut::keep 1), into a clear
+    // buffer: the same frame, by the full pair and by the lean entry.
+    bool sparse_differs = false;
+    for (Kernel entry : {Kernel(composite_planes_flatten), lean_applies ? Kernel(composite_planes_flatten_lean) : nullptr}) {
+        if (!entry) continue;
+        Surface sparse(format, kComboW, kComboH, true);
+        compose(composite_planes_flatten_lean, sparse, {}, transfer);
+        compose(entry, sparse, combo, transfer, nullptr, 1);
+        sparse.download();
+        sparse_differs = sparse_differs || !sparse.sameAs(flat);
     }
     if (ablate) {
         const int bh = 1 << format.sub_y;
@@ -145,6 +160,15 @@ static Outcome flattenAndKey(const Format &format, int transfer, const Surface &
     compose(composite_planes_yuva, keyed,
             {base, surfaceEntry(flat, {0, 0, kComboW, kComboH}, {kOriginX, kOriginY, kComboW, kComboH}, true)}, transfer);
     keyed.download();
+    // The key as the keyer draws it: over a copy of the program, one launch that leaves the tiles
+    // only the program reaches (keep 2). The same frame as the launch that writes all of them.
+    Surface over_copy(format, kProgramW, kProgramH, false);
+    for (int p = 0; p < 2; ++p) over_copy.host[p] = program.host[p];
+    over_copy.upload();
+    compose(composite_planes_yuva, over_copy,
+            {base, surfaceEntry(flat, {0, 0, kComboW, kComboH}, {kOriginX, kOriginY, kComboW, kComboH}, true)}, transfer, nullptr, 2);
+    over_copy.download();
+    const bool over_copy_differs = !ablate && !over_copy.sameAs(keyed);
 
     std::vector<std::unique_ptr<Surface>> alone;
     std::vector<bool> resampled;
@@ -159,6 +183,8 @@ static Outcome flattenAndKey(const Format &format, int transfer, const Surface &
     Outcome out;
     for (int p = 0; p < 2; ++p) out.planes[p] = comparePlane(p, direct, keyed, program, alone, resampled);
     if (lean_differs) out.planes[0].failure += " the lean flatten entry drew another frame";
+    if (sparse_differs) out.planes[0].failure += " the flatten that leaves unreached tiles drew another frame";
+    if (over_copy_differs) out.planes[0].failure += " the key over a program copy drew another frame";
     return out;
 }
 
@@ -246,6 +272,31 @@ static void runFormat(const Format &format, int transfer, std::mt19937 &rng) {
         throw std::runtime_error(tag + ": the key drawn with the mean of A for Ac passed; the test does not see chroma coverage");
     std::cout << "  without Ac (expected to fail): " << ablated.planes[1].failure << "\n";
 
+    {
+        // keep leaves a tile no layer reaches exactly as it was: noise stays noise beside a drawn blob.
+        Surface kept(format, kComboW, kComboH, true), before(format, kComboW, kComboH, true);
+        kept.noise(rng);
+        for (int p = 0; p < 4; ++p) before.host[p] = kept.host[p];
+        const AvpRectLayer one = rgbaEntry(blob, {0, 0, 16, 16}, {300, 100, 16, 16}, format, true);
+        for (Kernel entry : {Kernel(composite_planes_flatten), Kernel(composite_planes_flatten_lean)}) {
+            compose(entry, kept, {one}, transfer, nullptr, 1);
+            kept.download();
+            // The blob's tiles: 128 x 8 luma samples, and chroma tiles of twice the rows on 4:2:0.
+            size_t drawn = 0;
+            for (int p = 0; p < 4; ++p)
+                for (int y = 0; y < kept.rows(p); ++y)
+                    for (int x = 0; x < kept.groups(p); ++x) {
+                        const int lx = x << (p & 1), ly = p & 1 ? y << format.sub_y : y;
+                        const bool near = lx >= 256 && lx < 384 && ly >= 96 && ly < 128;
+                        for (int c = 0; c < kept.lanes(p); ++c) {
+                            const bool changed = kept.code(p, x, y, c) != before.code(p, x, y, c);
+                            if (!near && changed) throw std::runtime_error(tag + ": a tile no layer reaches was written");
+                            drawn += changed;
+                        }
+                    }
+            if (!drawn) throw std::runtime_error(tag + ": the reached tiles were not drawn");
+        }
+    }
     for (int stack = 0; stack < 6; ++stack) {
         std::vector<AvpRectLayer> layers;
         const int count = 3 + int(rng() % 4);

@@ -1,4 +1,5 @@
 #include "hwaccel/cuda_rect_compositor.hpp"
+#include "../mixer/primitives/held_picture.hpp"
 #include "../mixer/primitives/key_fade.hpp"
 #include "../mixer/primitives/key_slots.hpp"
 #include "../mixer/primitives/MixerState.hpp"
@@ -66,11 +67,15 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
     // rectangle draws changes, so a mostly transparent full-canvas graphic costs what it shows.
     bool occupancy_enabled_ = true;
     struct HeldOccupancy {
-        const void *data = nullptr;
-        int64_t pts = AV_NOPTS_VALUE;
+        avp::mixer::HeldPicture picture;   // the frame `occ` was reduced from, or found not worth reducing
         CudaRectDraw::AlphaOccupancy occ;
     };
     std::vector<HeldOccupancy> occupancy_;
+    bool occupancy_held_ = false;   // some entry holds a frame
+    // Inputs whose producer works only while its frames are taken (`demand_inputs`: flattened
+    // scenes). These are subscribed while a key of them shows or is about to, not while one
+    // merely names them.
+    std::vector<bool> demand_input_;
     struct KeyTally {
         bool known = false, available = false, target = false, moving = false;
         double opacity = 0;
@@ -214,6 +219,15 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
         {
             std::lock_guard<std::mutex> lock(masks_mutex_);
             wanted = slots_.wanted(source_edges_.size());
+            // The Next Transition keys count as about to show: the take must find their frames.
+            std::vector<bool> shown(demand_input_.size(), false);
+            for (size_t l = 0; l < slots_.slots.size(); ++l) {
+                if (!isKeyLayer(l) || !(keyVisible(l) || prepared_.test(int(l)))) continue;
+                for (const auto &input : {slots_.slots[l].input, slots_.slots[l].pending})
+                    if (input && *input < shown.size()) shown[*input] = true;
+            }
+            for (size_t i = 0; i < demand_input_.size(); ++i)
+                if (demand_input_[i] && !shown[i]) wanted[i] = false;
         }
         if (subscriptions_known_ && wanted == subscribed_) return;
         for (size_t i = 0; i < source_edges_.size(); ++i) {
@@ -259,15 +273,28 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
             if (w * h * 8 >= int64_t(cv.width) * cv.height) large[size_t(draw_input_[l])] = true;
         }
         std::vector<std::pair<const AVFrame *, CudaRectDraw::AlphaOccupancy>> occupancy;
+        occupancy_held_ = false;
         for (size_t i = 0; i < sources.size(); ++i) {
-            if (!large[i] || !sources[i] || !sources[i]->raw()) continue;
-            const AVFrame *f = sources[i]->raw();
             HeldOccupancy &held = occupancy_[i];
-            // A frame's pts tells a new picture from the same buffer reused.
-            if (held.data != f->data[0] || held.pts != f->pts) {
+            if (!large[i] || !sources[i] || !sources[i]->raw()) {
+                held = {};   // not drawn large on this frame: its frame is not kept for it
+                continue;
+            }
+            const AVFrame *f = sources[i]->raw();
+            occupancy_held_ = true;
+            // The same picture again (a still, a flattened scene nothing changed in) keeps its map.
+            if (!held.picture.shows(f)) {
                 try {
+                    // A frame that names where it drew (a flattened scene) is cut to those
+                    // rectangles by the draw itself: reducing it as well costs more than the
+                    // tiles inside them it would cull.
+                    std::vector<avp::mixer::RectViewport> rects;
+                    const AVDictionaryEntry *named = av_dict_get(f->metadata, avp::mixer::kAlphaRectsKey, nullptr, 0);
+                    const bool cut = named && avp::mixer::parseViewports(named->value, rects) &&
+                                     !(rects.size() == 1 && rects[0].w >= f->width && rects[0].h >= f->height);
                     draw_.ensureDevice();
-                    held = {f->data[0], f->pts, draw_.occupancy(draw_.stream(), i, f)};
+                    held = {avp::mixer::HeldPicture(*sources[i]),
+                            cut ? CudaRectDraw::AlphaOccupancy{} : draw_.occupancy(draw_.stream(), i, f)};
                 } catch (const std::exception &e) {
                     // Culling only saves work: without it every tile is drawn, as before.
                     logstream << "mixer_keyer: alpha occupancy off: " << e.what();
@@ -311,6 +338,7 @@ public:
           slots_(config.layers.size()),
           draw_input_(config.layers.size(), -1),
           occupancy_(config.inputs),
+          demand_input_(config.inputs, false),
           tally_(config.layers.size()) {}
 
     // Each clock-input frame renders at once, at its own PTS, over every key
@@ -332,7 +360,10 @@ public:
     // key switched on is drawn from the very next program frame instead of waiting for its
     // source's next frame; only keys above level 0 are drawn. The cost is each such source's
     // frames (held plus queued, as for an on key) and a queue step per frame, but no GPU work.
-    // A pool source no key names is not subscribed.
+    // A pool source no key names is not subscribed. A `demand_inputs` source (a flattened scene,
+    // which is rendered for whoever takes its frames) is subscribed only while a key of it shows,
+    // fades or waits for the next take: switched on, such a key may miss the one program frame its
+    // producer needs to start; a scene pinned hot never does.
     void process() override {
         if (parkedAfterEof()) return;   // the program's end is final
         const size_t clock = clock_input_;
@@ -433,6 +464,9 @@ public:
             }
             this->sink_->put(compose(frame.pts(), sources, &frame, nullptr, bounded ? &frame : nullptr));
         } else {
+            // No key drawn: no source frame stays held for its occupancy (a pooled producer's buffer).
+            if (std::exchange(occupancy_held_, false))
+                for (HeldOccupancy &held : occupancy_) held = {};
             ++frame_counter_;
             this->sink_->put(frame);
         }
@@ -694,6 +728,12 @@ std::shared_ptr<MixerKeyer> MixerKeyer::create(NodeCreationInfo &nci) {
         }
     }
     node->occupancy_enabled_ = params.value("occupancy", true);
+    // demand_inputs: the key inputs to take frames from only while a key of them shows.
+    for (const Parameters &input : params.value("demand_inputs", Parameters::array())) {
+        if (!input.is_number_integer() || input.get<int64_t>() < 0 || !node->isPoolInput(input.get<size_t>()))
+            throw Error("mixer_keyer: demand_inputs names subscribed key inputs");
+        node->demand_input_[input.get<size_t>()] = true;
+    }
 
     return node;
 }

@@ -9,6 +9,9 @@ the keyer and downloaded (the download is the verification boundary only).
  - `pgm` with the key on equals `inline` with it off within the rounding bounds of a flattened
    key (at most 3 codes, at most 1 % of the covered samples over 1, mean at most 0.35), and is
    the camera, bit for bit, outside the flattened scene's content rectangles;
+ - the flatten node draws only while its key shows: before the key is on and after it is off its
+   ticks pass with no draw and no buffer;
+ - a flattened scene of a still is drawn once and its frame handed on while nothing changes;
  - `mixer.item` turns one item of the combo off and fades another, with no node rebuilt: the
    flatten node keeps its composition and its frame count keeps growing;
  - the flatten node missed no deadline and never ran out of frames.
@@ -41,6 +44,9 @@ ITEMS = [
     {"id": "bug_right", "source": "bug", "dst": {"x": 1040, "y": 40, "w": 200, "h": 100}, "flip_h": True, "opacity": 0.8},
 ]
 CLIPS = {"ticker": (1280, 60), "lt": (600, 120), "bug": (200, 100)}
+LOGO = (160, 160)
+# The still's scene: rotated and scaled, so the full flatten entries draw it.
+STILL_ITEMS = [{"id": "logo", "source": "logo", "position": [560, 300], "scale": 0.75, "rotation": 10}]
 
 
 def make_media(root: Path, fps: int, ffmpeg: str = "ffmpeg") -> dict:
@@ -59,6 +65,12 @@ def make_media(root: Path, fps: int, ffmpeg: str = "ffmpeg") -> dict:
                         f"color=c=white:s={w}x{h}:r={fps},format=rgba,geq=r='255*X/W':g='80+120*Y/H':b='255-255*X/W':a='{edge}'",
                         "-t", "2", "-c:v", "qtrle", "-pix_fmt", "argb", str(path)], check=True)
         sources.append({"id": name, "kind": "video", "path": str(path), "alpha": True, "color": "sdr", "width": w, "height": h})
+    # A still: one picture, uploaded once and repeated, so a scene of it never changes.
+    logo = root / "logo.png"
+    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"color=c=white:s={LOGO[0]}x{LOGO[1]},format=rgba,"
+                    "geq=r='255*Y/H':g='200':b='255*X/W':a='255*min(1,min(min(X,W-1-X),min(Y,H-1-Y))/8)'",
+                    "-frames:v", "1", str(logo)], check=True)
+    sources.append({"id": "logo", "kind": "video", "path": str(logo), "alpha": True, "color": "sdr", "width": LOGO[0], "height": LOGO[1]})
     return sources
 
 
@@ -67,8 +79,10 @@ def show(sources, fps: int, port: int = 15104) -> dict:
     return {"canvas": {"width": W, "height": H, "fps": fps}, "sources": sources, "initial_scene": "pgm",
             "scenes": [{"id": "pgm", "items": [camera]},
                        {"id": "graphics", "flatten": True, "items": ITEMS},
-                       {"id": "inline", "items": [camera, *ITEMS]}],
-            "dsk": {"fade_seconds": 0, "keys": [{"id": "GFX", "source": "graphics"}]},
+                       {"id": "inline", "items": [camera, *ITEMS]},
+                       {"id": "still", "items": STILL_ITEMS},
+                       {"id": "still_inline", "items": [camera, *STILL_ITEMS]}],
+            "dsk": {"fade_seconds": 0, "keys": [{"id": "GFX", "source": "graphics"}, {"id": "LOGO", "source": "still"}]},
             "renditions": [{"id": "pgm", "target": "janus", "port": port}]}
 
 
@@ -181,15 +195,23 @@ def main():
         try:
             app.start()
             probe = Probe(app)
-            status = lambda: control("mixer.flat_status")[0]
-            wait_for(lambda: status().get("renders", 0) > 2 * args.fps, "the flatten node", timeout=60)
+            status = lambda scene="graphics": next(f for f in control("mixer.flat_status") if f["id"] == scene)
+            # No key shows it: its ticks pass without a draw, a frame or a buffer.
+            wait_for(lambda: status().get("idle_ticks", 0) > 2 * args.fps, "the flatten node", timeout=60)
             flat = status()
-            assert flat["built"] and flat["state"] == "always" and flat["rects"], flat
-            origin = flat["origin"]
+            assert flat["built"] and flat["state"] == "idle" and flat["renders"] == 0 and flat["pool_frames"] == 0, flat
             camera = probe.frame()
             control('mixer.dsk {"key": "GFX", "on": true}')
             keyed = probe.frame()
+            wait_for(lambda: status()["renders"] > 0, "the flatten node to draw for its key")
+            flat = status()
+            assert flat["state"] == "rendering" and flat["rects"], flat
+            origin = flat["origin"]
             control('mixer.dsk {"key": "GFX", "on": false}')
+            wait_for(lambda: status()["state"] == "idle", "the flatten node to stop with its key")
+            stopped = status()["renders"]
+            time.sleep(0.5)
+            assert status()["renders"] == stopped, "a flattened scene no key shows is still drawn"
             app.mixer.cut("inline")
             idle()
             inline = probe.frame()
@@ -236,6 +258,30 @@ def main():
             assert after["renders"] > before["renders"] and after["pool_frames"] == before["pool_frames"], (before, after)
             assert [i["on"] for i in after["items"]] == [True, False, True, False], after["items"]
             assert after["missed_deadlines"] == 0 and after["pool_exhausted"] == 0, after
+            # A scene of a still: drawn once, then the same frame handed on while nothing changes;
+            # an item change draws it again, and the picture is the items' drawn inline.
+            control('mixer.dsk {"key": "GFX", "on": false}')
+            control('mixer.dsk {"key": "LOGO", "on": true}')
+            wait_for(lambda: status("still")["reused"] > args.fps, "the still's scene to be handed on unchanged")
+            still = status("still")
+            wait_for(lambda: status("still")["reused"] > still["reused"], "more ticks of the unchanged scene")   # counters are published every 60 ticks
+            later = status("still")
+            assert later["renders"] == still["renders"], (still, later)
+            assert later["renders"] <= 3, f"a scene of one still was drawn {later['renders']} times"
+            logo_keyed = probe.frame()
+            control("mixer.item " + json.dumps({"scene": "still", "item": "logo", "opacity": 0.5}))
+            wait_for(lambda: status("still")["renders"] > later["renders"], "the changed item to be drawn")
+            faded = probe.frame()
+            assert not np.array_equal(faded[0], logo_keyed[0]), "the item's new opacity is not in the picture"
+            control("mixer.item " + json.dumps({"scene": "still", "item": "logo", "reset": True}))
+            control('mixer.dsk {"key": "LOGO", "on": false}')
+            app.mixer.cut("still_inline")
+            idle()
+            logo_inline = probe.frame()
+            for plane, name in enumerate(("luma", "chroma")):
+                diff = np.abs(logo_keyed[plane] - logo_inline[plane])
+                assert (logo_keyed[plane] != camera[plane]).sum() > 500, f"{name}: the still is not in the picture"
+                assert diff.max() <= 1, f"{name}: the still keyed from an unchanged frame differs from it drawn inline by {int(diff.max())}"
             assert not errors, errors
             print(f"PASS: a combo of {len(ITEMS)} items keyed as one equals its items inline; items turn off and fade live; "
                   f"flatten draw mean {after['draw_mean_ms']:.3f} ms, p95 {after['draw_p95_ms']:.3f} ms, {after['pool_frames']} frames "

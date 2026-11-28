@@ -1,9 +1,9 @@
 #pragma once
 // The frames a flatten node draws into: alpha layers (yuva_frame.hpp) of one canvas, a bounded set
 // of buffers reused whole. A buffer is a canvas frame plus one block for A and Ac, and it remembers
-// the rectangles it was last drawn with: the flatten pass composes only where its layers are
-// (CudaRectDraw::drawFlatten), so before a buffer is reused only what it still shows elsewhere has
-// to be cleared, and FFmpeg's pools, which pair a frame with any free buffer, cannot keep that.
+// the rectangles it was last drawn with, one per layer: the flatten pass writes only where its layers
+// are (CudaRectDraw::drawFlatten), so before a buffer is reused only what it still shows elsewhere
+// has to be cleared, and FFmpeg's pools, which pair a frame with any free buffer, cannot keep that.
 // Bounded because consumers hold frames (a playout's held frame, a keyer's queue): past the cap a
 // tick is skipped and counted instead of the device filling up.
 #include "../../hwaccel.hpp"

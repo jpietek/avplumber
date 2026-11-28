@@ -135,6 +135,9 @@ class DownstreamKeyer:
             "layers": layers, "active_inputs": self._mask(self.on),
             "key_sources": [self.inputs[k.source] for k in self.keys],
             "key_queue": [KEY_QUEUE, *(FLATTENED_KEY_QUEUE if f else KEY_QUEUE for f in flattened), KEY_QUEUE],
+            # A flattened scene is rendered for whoever takes its frames: the keyer takes them only
+            # while a key of it shows, fades or waits for the next take.
+            "demand_inputs": [1 + i for i, f in enumerate(flattened) if f],
             # Every key is composed within its rectangles over a copy of the program while that is
             # cheaper than one launch over the canvas (the same picture either way).
             "bounded_keys": True, "max_viewports": min(MAX_VIEWPORTS, len(self.keys) + 1),

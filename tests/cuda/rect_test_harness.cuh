@@ -392,7 +392,8 @@ using avp::mixer::RectViewport;
 // One launch of `kernel` drawing `layers` into `out`, as CudaRectDraw issues it: over `view` when
 // given (the kernel's canvas is the viewport, the table relative to it), with the slot after the
 // layers naming the alpha planes for a flatten (`out` has them and the kernel is
-// composite_planes_flatten or _lean) and empty otherwise. The table is uploaded once; run() only launches.
+// composite_planes_flatten or _lean) and empty otherwise; `keep` as AvpRectAlphaOut's. The table is
+// uploaded once; run() only launches.
 struct Launch {
     Kernel kernel = nullptr;
     Surface *out = nullptr;
@@ -400,19 +401,21 @@ struct Launch {
     int n = 0, transfer = 2;
     RectViewport v;
 
-    Launch(Kernel k, Surface &surface, std::vector<AvpRectLayer> layers, int transfer_ = 2, const RectViewport *view = nullptr)
+    Launch(Kernel k, Surface &surface, std::vector<AvpRectLayer> layers, int transfer_ = 2, const RectViewport *view = nullptr,
+           int keep = 0)
         : kernel(k), out(&surface), n(int(layers.size())), transfer(transfer_),
           v(view ? *view : RectViewport{0, 0, surface.width, surface.height}) {
         const Format &f = surface.format;
         for (auto &layer : layers) layer = avp::mixer::viewportLayer(layer, v, 1, f.sub_y);
         layers.emplace_back();
+        AvpRectAlphaOut slot{};
         if ((kernel == composite_planes_flatten || kernel == composite_planes_flatten_lean) && surface.alpha) {
-            AvpRectAlphaOut slot{};
             slot.dst[0] = surface.device[2] + size_t(v.y) * surface.pitch + size_t(v.x) * f.bytes;
             slot.dst[1] = surface.device[3] + size_t(v.y >> f.sub_y) * surface.pitch + size_t(v.x >> 1) * f.bytes;
             slot.pitch[0] = slot.pitch[1] = surface.pitch;
-            std::memcpy(&layers[n], &slot, sizeof(slot));
         }
+        slot.keep = keep;   // AvpRectAlphaOut::keep; only the entries that draw alpha read it
+        std::memcpy(&layers[n], &slot, sizeof(slot));
         check(cuMemAlloc(&table, layers.size() * sizeof(AvpRectLayer)), "allocate table");
         check(cuMemcpyHtoD(table, layers.data(), layers.size() * sizeof(AvpRectLayer)), "upload table");
     }
@@ -441,8 +444,8 @@ struct Launch {
 };
 
 static void compose(Kernel kernel, Surface &out, const std::vector<AvpRectLayer> &layers, int transfer = 2,
-                    const RectViewport *view = nullptr) {
-    Launch(kernel, out, layers, transfer, view).run();
+                    const RectViewport *view = nullptr, int keep = 0) {
+    Launch(kernel, out, layers, transfer, view, keep).run();
 }
 
 #endif   // AVP_RECT_ENTRIES_ALPHA
