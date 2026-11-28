@@ -235,16 +235,29 @@ What the frames become is `canvas.alpha_layer`:
 
 Why `auto` differs by depth: keyed 1:1 on a 10-bit canvas, `bgra`'s 8-bit premultiplied colour lands
 up to 2.1 codes from the source picture for 8-bit graphics and 3.6 for a 12-bit ProRes 4444, on
-thousands of samples of a 384x216 test graphic; `yuva` stays within one code of the rounded float64
-blend of the source on every canvas (at most 1.38 from the unrounded one), as `bgra` does on 8-bit
-canvases (`tests/cuda/test_alpha_key_accuracy.cu`). On the 5080 at 1080p (`bench_keyer.cu`, storage
-rows) a 1:1 key costs less as `yuva` (P010 0.026 against 0.037 ms, P210 0.033 against 0.042); in a
-table that also has an area or multisample layer it takes the flatten pair, as a flattened scene
-there does (P010 0.067 against 0.043 ms, P210 0.082 against 0.052); converting a source frame costs
-about 14 us more than into `bgra` on either (an opaque 1080p frame, `bench_alpha_convert.cu`: 37
-against 23 us; a frame that is mostly transparent, 28 against 16 us, the conversion skipping the
-arithmetic of transparent pixels). Thumbnail banks draw sources without blend, so as plain YUV
-either way.
+thousands of samples of a 384x216 test graphic. `yuva` keeps every sample within one code of the
+nearest code to the float64 blend of the source, on every canvas, as `bgra` does on 8-bit canvases;
+from the unrounded blend it is at most 1.38 codes in luma and 1.18 in chroma
+(`tests/cuda/test_alpha_key_accuracy.cu`). That is the limit of a layer stored at canvas depth, not of
+the arithmetic: the layer's colour, its alpha and the canvas are each rounded once (0.5 code, up to
+0.43 in luma and 0.22 in chroma, and 0.5), so the test's bound is 1.45 and 1.25 codes; `bgra` on
+NV12 has the same structure. On the 5080 at 1080p (`bench_keyer.cu`, storage rows) a 1:1 key costs
+less as `yuva` (P010 0.027 against 0.037 ms, P210 0.033 against 0.042). Beside a layer under a filter
+(an area PiP, a multiview cell) or scaled itself, an alpha layer takes `composite_planes_yuva_filter`:
+the lower third cut to its box over an area PiP costs P010 0.048 against 0.042 ms as `bgra`
+(`composite_planes_filter`), P210 0.059 against 0.052, where the flatten pair it replaces cost 0.067
+and 0.083; a full-canvas clip keyed with its occupancy, and a key scaled under `area`, cost less than
+as `bgra` (`bench_canvas_keys.cu`, cases b, e and f below). A turned key, or a key in a table with a
+turned layer or a packed layer under a filter, takes the flatten pair: a turned lower third costs P010 0.067 against 0.054 ms as `bgra`, P210 0.081
+against 0.064 (case g); `canvas.alpha_layer: "bgra"` keeps the packed entries for a 10-bit show that
+prefers that cost to the accuracy. Converting a source frame into `yuva` costs about 12 us more than
+into `bgra` (`bench_alpha_convert.cu`, a 1080p ProRes 4444 frame: 37 against 25 us opaque, 32
+against 17 us for a graphic in a mostly transparent frame, whose transparent pixels skip their
+arithmetic). For a PQ or HLG canvas the conversion takes the transfer's arithmetic per pixel (P010
+PQ 142 us, P210 HLG 110 us opaque; 83 and 57 us for the graphic) in an entry of its own,
+`alpha_to_yuva_hdr`, which holds a frame covered everywhere at its cost; the SDR entry buffers 8 pixels to skip transparent ones and
+would cost such a frame 9 to 14 % more there. Thumbnail banks draw sources without blend, so as
+plain YUV either way.
 
 Every alpha frame leaves its producer tagged premultiplied. A file whose colour is already
 premultiplied (`alpha.mode: "premultiplied"`, or a frame tagged so) is not multiplied again;
@@ -969,11 +982,14 @@ of about 380 program frames at 60 fps.
 **Kernel entries.** Only these entries draw an alpha layer, and the host sends a table there only
 when it holds one, so every other entry keeps its code and its registers:
 `composite_planes_yuva` (bilinear, beside YUV layers: a program with a flattened key),
-`composite_planes_yuva_rgb` (the same beside packed layers and faded keys) and the pair
+`composite_planes_yuva_rgb` (the same beside packed layers and faded keys),
+`composite_planes_yuva_filter` (beside YUV layers under any filter, or under one itself: a key over a
+PiP or a multiview cell; `composite_planes_yuv_wide_filter` with alpha layers, exact taps for decoder
+surfaces) and the pair
 `composite_planes_flatten` (luma) and `composite_planes_flatten_chroma`, which draw everything,
-alpha layers under any filter or transformed included, and write A and Ac when the table names
-alpha planes. They filter a packed member (a browser page, a graphic) under area, multisample or a
-cubic as `composite_planes_rgb_filter` does, so a scene draws the same flattened as inline; like
+alpha layers beside a transformed layer or a packed layer under a filter included, and write A and
+Ac when the table names alpha planes. They filter a packed member (a browser page, a graphic) under
+area, multisample or a cubic as `composite_planes_rgb_filter` does, so a scene draws the same flattened as inline; like
 the affine entries they average a `linear_light` layer on its codes and take a decoder surface's
 taps exactly, without the texture unit. The pair is launched once per plane: as one entry it would be the module's largest
 function, and the memory the driver needs to compile the module on a cold cache follows that. A blended alpha layer that a
@@ -993,37 +1009,72 @@ alpha keeps the full vertical resolution, and the chroma pass covers every canva
 tests compare each format with a float64 reference: an alpha layer within 0.5 code (mean 0.23,
 `tests/cuda/test_rect_yuva.cu`), the conversion into it within 0.54 code
 (`tests/cuda/test_alpha_convert.cu`), and a source converted and keyed 1:1 within one code of the
-float64 blend of the source itself (`tests/cuda/test_alpha_key_accuracy.cu`; on 10-bit canvases with
-`yuva` storage, the `auto` default there). 10-bit canvases take exact taps only. The DSK and scene
+nearest code to the float64 blend of the source itself, at most 1.38 from the blend
+(`tests/cuda/test_alpha_key_accuracy.cu`; on 10-bit canvases with `yuva` storage, the `auto`
+default there). 10-bit canvases take exact taps only. The DSK and scene
 smokes take `--canvas` (`smoke_dsk_acceptance.py`, `smoke_scene_reentry.py`, `smoke_scene_keys.py`)
 and compare in the canvas's codes; the program rendition of a 4:2:2 canvas is encoded 4:2:0 as every
 rendition is (`rendition_format`), which `smoke_dsk_acceptance.py` checks on the RTP stream's SPS.
 
 **Keys by canvas format.** `tests/cuda/bench_canvas_keys.cu` measures what the GPU does for the keys
 of one tick at 1080p on each canvas (the conversion of every playing source from 8-bit RGBA, the
-occupancy reductions, a combo's flatten, the launches) and compares the keyed canvas with the
-float64 blend of the sources themselves. With the storage `canvas.alpha_layer` `auto` picks, on an
-RTX 5080 that other work shared (p50 / p95 ms of 1000 paced frames; codes of the canvas depth):
+occupancy reductions, a combo's flatten, the launches, by the entries the host picks) and compares
+the keyed canvas with the float64 blend of the sources themselves. With the storage
+`canvas.alpha_layer` `auto` picks, on an RTX 5080 that other work shared (p50 / p95 ms of 1000 paced
+frames, median of 3 runs; codes of the canvas depth):
 
 | | nv12 | nv16 | p010le | p210le |
 |---|---|---|---|---|
-| one key 1:1 (a lower third in a full-canvas clip) | 0.066 / 0.081 | 0.074 / 0.088 | 0.064 / 0.078 | 0.071 / 0.084 |
-| one key 3:1 under `area` (a full-canvas page at 640x360) | 0.064 / 0.080 | 0.057 / 0.079 | 0.084 / 0.104 | 0.094 / 0.114 |
-| a combo of 4 full-canvas clips flattened and keyed as one | 0.171 / 0.194 | 0.186 / 0.209 | 0.222 / 0.239 | 0.251 / 0.270 |
-| 8 full-canvas clips keyed at once | 0.343 / 0.367 | 0.356 / 0.382 | 0.329 / 0.350 | 0.367 / 0.396 |
-| worst sample of the four cases, luma / chroma, codes | 1.35 / 1.18 | 1.32 / 1.31 | 1.81 / 1.51 | 1.68 / 1.49 |
+| one key 1:1 (a lower third in a full-canvas clip) | 0.067 / 0.082 | 0.075 / 0.089 | 0.064 / 0.081 | 0.071 / 0.086 |
+| one key 3:1 under `area` (a full-canvas page at 640x360) | 0.065 / 0.095 | 0.058 / 0.094 | 0.073 / 0.092 | 0.082 / 0.101 |
+| a combo of 4 full-canvas clips flattened and keyed as one | 0.172 / 0.215 | 0.186 / 0.231 | 0.221 / 0.251 | 0.251 / 0.270 |
+| 8 full-canvas clips keyed at once | 0.343 / 0.367 | 0.352 / 0.386 | 0.328 / 0.350 | 0.364 / 0.391 |
+| worst sample of the four cases, luma / chroma, codes | 1.35 / 1.18 | 1.40 / 1.23 | 1.68 / 1.55 | 1.82 / 1.54 |
 
-The mean distance is 0.25 to 0.31 code. Every sample is within one code of the rounded reference
-but where two alpha layers overlap on a 10-bit canvas (13 to 15 samples of the 8 keys, of 2 million:
-each stored layer was rounded once).
-The scaled key's reference is the `area` filter's own taps, which at 3:1 weigh a row's three source
-samples 3/8, 1/4, 3/8. 4:2:2 costs up to 13 % over 4:2:0 and depth nothing by itself; a 10-bit canvas
-pays where it differs in path: exact taps for a scaled key (8-bit canvases take them from the
-texture unit) and four planes to convert a combo's members into. Stored as `bgra` on a 10-bit
-canvas the same cases land up to 3.3 codes off, on thousands of samples. Half or more of the 8
-keys' tick is their conversions (0.016 ms a clip to `bgra`, 0.027 to 0.029 to `yuva`), which stills do not pay.
-The four clips of the combo cost less keyed one by one (0.139 ms on nv12, 0.189 on p210le) than
-flattened: flattening pays from the second use of the combo in a tick, as before.
+The draw alone of the lower third beside other layers, which moves its table to another entry
+(`bgra` / `yuva` on every canvas, ms p50; `yuva` is what `auto` picks on p010le and p210le):
+
+| | nv12 | nv16 | p010le | p210le |
+|---|---|---|---|---|
+| e 1:1 over an area PiP (480x270) | 0.077 / 0.063 | 0.089 / 0.077 | 0.078 / 0.067 | 0.090 / 0.082 |
+| f 1:1 over a quad split under area | 0.079 / 0.062 | 0.094 / 0.076 | 0.081 / 0.064 | 0.096 / 0.078 |
+| g cut to its box and turned 5 degrees | 0.053 / 0.067 | 0.063 / 0.081 | 0.054 / 0.067 | 0.064 / 0.081 |
+| h 1:1 beside the PiP turned 5 degrees | 0.092 / 0.084 | 0.110 / 0.104 | 0.094 / 0.086 | 0.114 / 0.108 |
+
+The same tables without the key cost 0.034 to 0.044 ms (e), 0.037 to 0.048 (f) and 0.044 to 0.057 (h).
+`bgra` takes `composite_planes_filter` (e, f) and `composite_planes_affine` (g, h); `yuva`
+`composite_planes_yuva_filter` (e, f, and the scaled key of case b) and the flatten pair (g, h). Here
+only a turned alpha layer costs more as `yuva`, 24 to 29 % (a graphic cut to its box over a scaled
+picture costs 13 % more, above); a dedicated affine entry for alpha layers measured no faster than
+the pair. Before `composite_planes_yuva_filter`, e and f took the pair too:
+P010 0.091 and 0.090 ms, P210 0.109 and 0.108, 11 to 21 % over `bgra`.
+
+The gate (`bench_canvas_keys.cu` and `test_alpha_key_accuracy.cu`, with `yuva` on every canvas and
+`bgra` on the 8-bit ones) counts the soft layers on each sample (0 < alpha < 1; an opaque layer
+restarts the count) and compares with the float64 reference R and its nearest code:
+
+* under at most one soft layer, every sample within one code of round(R), and for a single key
+  within 1.45 codes of R in luma and 1.25 in chroma: three roundings of a layer stored at canvas
+  depth (above). Measured on 10-bit canvases with `yuva`: 1.33 to 1.38 luma, 1.14 to 1.18 chroma;
+  on NV12 with `bgra`, 0.87 and 0.76 (one key) and 1.35 and 1.18 (the combo);
+* where soft layers stack (n of them), within min(n, 3) codes of round(R), with at most 1 % of those
+  samples over one code: each stored layer was rounded once (contracts C2.4, D-TOL). Measured with
+  `yuva`: 4 to 14 of the 51 000 to 68 000 stacked samples (luma and chroma) over one code, none
+  beyond min(n, 3); with `bgra` on NV12 none over one.
+
+The mean distance is 0.25 to 0.31 code. The scaled key's reference is the `area` filter's own taps,
+which at 3:1 weigh a row's three source samples 3/8, 1/4, 3/8. 4:2:2 costs up to 13 % over 4:2:0 and
+depth nothing by itself; a 10-bit canvas pays where it differs in path: exact taps for a scaled key
+(0.073 ms on p010le against 0.065 on nv12, where the texture unit takes them) and four planes to
+convert a combo's members into. Stored as `bgra` on a 10-bit canvas the same cases land up to 3.3
+codes off, on thousands of samples. Half or more of the 8 keys' tick is their conversions (0.016 ms a clip to
+`bgra`, 0.027 to 0.029 to `yuva`), which stills do not pay. The four clips of the combo cost less
+keyed one by one (0.139 ms on nv12, 0.189 on p210le) than flattened: flattening pays from the second
+use of the combo in a tick, as before.
+
+Below one code from R on every sample, on a 10-bit canvas, would take a layer stored with more
+precision than the canvas: P010 and P210 words have 6 low bits the alpha layer leaves at 0. That
+changes the alpha layer's contract (its planes would no longer be canvas codes) and is not done.
 
 **Item state.** `mixer.item` (`pyplumber/mixer/items.py`) turns a named item on or off, fades
 it and sets its opacity. The state is kept under `<scene>/<item>` by every `mixer_compositor`
