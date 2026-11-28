@@ -13,7 +13,9 @@
 // Staged: the block holds a picture in any layout libavutil can lay out (a decoder's own planes),
 // which goes to the device whole, in one transfer, and a DeviceConvert the caller brings turns it
 // into the frame there. The frames may carry extra bytes behind their planes for what the
-// conversion adds (an alpha layer's A and Ac planes, yuva_frame.hpp).
+// conversion adds (an alpha layer's A and Ac planes, yuva_frame.hpp). A staged picture may also
+// be read from wherever its planes are (uploadPlanes): no CPU touches it at all when that is
+// page-locked memory of the device, as a decoder's frames are with avp::PinnedFrameMemory.
 //
 // The sequence is the one FFmpeg's `hwupload_cuda=pinned=1` uses (deps/ffmpeg): copies run on a
 // private stream that first waits for work queued on the device's stream, and finish before the
@@ -183,7 +185,10 @@ class CudaPinnedUploader {
     std::unique_ptr<CudaFramePool> pool_;
     CUstream stream_ = nullptr;
     CUevent readers_done_ = nullptr;
+    // Staged: around the conversion on the stream, which times it on the device without waiting for it.
+    CUevent convert_from_ = nullptr, convert_to_ = nullptr;
     void *block_ = nullptr;
+    size_t block_bytes_ = 0;
     // Packed or staged: the picture on the device, and what makes a frame of it there: the kernel
     // that unpacks a packed one, or the caller's conversion.
     CUdeviceptr staged_ = 0;
@@ -209,7 +214,8 @@ class CudaPinnedUploader {
             if (block_) cuMemFreeHost(block_);
             if (staged_) cuMemFree(staged_);
             if (module_) cuModuleUnload(module_);
-            if (readers_done_) cuEventDestroy(readers_done_);
+            for (CUevent event: {readers_done_, convert_from_, convert_to_})
+                if (event) cuEventDestroy(event);
             if (stream_) cuStreamDestroy(stream_);
             CUcontext previous;
             cuCtxPopCurrent(&previous);
@@ -254,19 +260,21 @@ private:
         if (!device_ || device_->hardwarePixelFormat() != AV_PIX_FMT_CUDA)
             throw Error("pinned upload: a CUDA hwaccel is required");
         if (!pictures) throw Error("pinned upload: the block must hold at least one picture");
-        const size_t block_bytes = size_t(layout_.frame_size) * pictures;
+        block_bytes_ = size_t(layout_.frame_size) * pictures;
         cuda_ = static_cast<AVCUDADeviceContext *>(
             reinterpret_cast<AVHWDeviceContext *>(device_->deviceContext()->data)->hwctx);
         pool_ = std::make_unique<CudaFramePool>(device_, sw_format, width, height, extra_bytes_, pool_frames);
         std::string error;
         if (!failed(cuCtxPushCurrent(cuda_->cuda_ctx), "cuCtxPushCurrent", error)) {
             // The bundled dynamic-loader header omits CU_STREAM_NON_BLOCKING (0x1).
+            // A staged picture's block is made when one is first written (block()): a caller whose
+            // pictures are page-locked where they are never needs it.
             if (!failed(cuStreamCreate(&stream_, 0x1), "cuStreamCreate", error) &&
-                !failed(cuEventCreate(&readers_done_, CU_EVENT_DISABLE_TIMING), "cuEventCreate", error) &&
-                failed(cuMemHostAlloc(&block_, block_bytes, write_combined ? CU_MEMHOSTALLOC_WRITECOMBINED : 0),
-                       "cuMemHostAlloc", error))
-                error += " (" + std::to_string(block_bytes) + " bytes of page-locked memory)";
-            if (convert_ && error.empty())
+                !failed(cuEventCreate(&readers_done_, CU_EVENT_DISABLE_TIMING), "cuEventCreate", error) && !convert_)
+                allocateBlock(write_combined, error);
+            if (convert_ && error.empty() &&
+                !failed(cuEventCreate(&convert_from_, CU_EVENT_DEFAULT), "cuEventCreate", error) &&
+                !failed(cuEventCreate(&convert_to_, CU_EVENT_DEFAULT), "cuEventCreate", error))
                 failed(cuMemAlloc(&staged_, size_t(layout_.frame_size)), "cuMemAlloc", error);
             if (packed != PackedPicture::None && error.empty()) {
 #if HAVE_V210_KERNELS
@@ -295,6 +303,44 @@ private:
         }
     }
 
+    // The context is current.
+    void allocateBlock(bool write_combined, std::string &error) {
+        if (failed(cuMemHostAlloc(&block_, block_bytes_, write_combined ? CU_MEMHOSTALLOC_WRITECOMBINED : 0), "cuMemHostAlloc", error))
+            error += " (" + std::to_string(block_bytes_) + " bytes of page-locked memory)";
+    }
+
+    /// Planes of a picture in host memory, laid out as layout() but for their strides.
+    struct HostPlanes {
+        const uint8_t *data[4];
+        size_t pitch[4];
+    };
+    HostPlanes blockPlanes(size_t picture) {
+        HostPlanes planes{};
+        for (int i = 0; i < 4 && layout_.row_bytes[i]; ++i) {
+            planes.data[i] = block(picture) + layout_.plane_offset[i];
+            planes.pitch[i] = size_t(layout_.row_bytes[i]);
+        }
+        return planes;
+    }
+    // Queues the transfer of every plane from `host` to the device, where plane i is at
+    // `device(i)` with rows `device_pitch(i)` apart. True: a call failed.
+    template<typename Address, typename Pitch>
+    bool transfer(const HostPlanes &host, Address &&device, Pitch &&device_pitch, std::string &error) {
+        for (int i = 0; i < 4 && layout_.row_bytes[i]; ++i) {
+            CUDA_MEMCPY2D copy{};
+            copy.srcMemoryType = CU_MEMORYTYPE_HOST;
+            copy.srcHost = host.data[i];
+            copy.srcPitch = host.pitch[i];
+            copy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+            copy.dstDevice = device(i);
+            copy.dstPitch = device_pitch(i);
+            copy.WidthInBytes = size_t(layout_.row_bytes[i]);
+            copy.Height = size_t(layout_.rows[i]);
+            if (failed(cuMemcpy2DAsync(&copy, stream_), "cuMemcpy2DAsync", error)) return true;
+        }
+        return false;
+    }
+
 public:
     /// Staged: how long the device took for the last picture's conversion, its transfer not counted.
     int64_t convertUs() const { return convert_us_; }
@@ -304,7 +350,18 @@ public:
 
     /// Where a picture goes: `layout().frame_size` bytes, planes at `layout().plane_offset`.
     /// Free to write whenever upload() is not running.
-    uint8_t *block(size_t picture = 0) { return static_cast<uint8_t *>(block_) + picture * size_t(layout_.frame_size); }
+    uint8_t *block(size_t picture = 0) {
+        if (!block_) {
+            std::string error;
+            if (!failed(cuCtxPushCurrent(cuda_->cuda_ctx), "cuCtxPushCurrent", error)) {
+                allocateBlock(false, error);
+                CUcontext previous;
+                cuCtxPopCurrent(&previous);
+            }
+            if (!error.empty()) throw Error("pinned upload: " + error);
+        }
+        return static_cast<uint8_t *>(block_) + picture * size_t(layout_.frame_size);
+    }
     const RawPictureLayout &layout() const { return layout_; }
 
     /// A picture in the block as a CUDA frame from this uploader's pool, its pixels in place.
@@ -313,24 +370,50 @@ public:
     bool upload(av::VideoFrame &out, size_t picture = 0) {
         av::VideoFrame frame;
         if (!pool_->get(frame)) return false;
-        fill(frame, picture);
+        fill(frame, blockPlanes(picture), block(picture));
         out = std::move(frame);
         return true;
     }
     av::VideoFrame upload(size_t picture = 0) {
         av::VideoFrame out;
-        if (!upload(out, picture)) throw Error("pinned upload: av_hwframe_get_buffer: " + av::error2string(AVERROR(ENOMEM)));
+        if (!upload(out, picture)) throw Error(noFrame());
+        return out;
+    }
+    /// Staged: `picture`'s planes (of the staged format and size, rows `linesize` apart) as a CUDA
+    /// frame, read where they are; they must not change until this returns. The device reads
+    /// page-locked planes itself (avp::PinnedFrameMemory tells); pageable ones the driver copies
+    /// first, which costs more than writing them to block().
+    av::VideoFrame uploadPlanes(const AVFrame *picture) {
+        if (!convert_) throw Error("pinned upload: only a staged picture is read from its own planes");
+        HostPlanes planes{};
+        for (int i = 0; i < 4 && layout_.row_bytes[i]; ++i) {
+            if (!picture->data[i] || picture->linesize[i] < layout_.row_bytes[i])
+                throw Error("pinned upload: the picture's planes are not of the staged layout");
+            planes.data[i] = picture->data[i];
+            planes.pitch[i] = size_t(picture->linesize[i]);
+        }
+        av::VideoFrame out;
+        if (!pool_->get(out)) throw Error(noFrame());
+        fill(out, planes, nullptr);
         return out;
     }
 
 private:
-    void fill(av::VideoFrame &out, size_t picture) {
+    static std::string noFrame() { return "pinned upload: av_hwframe_get_buffer: " + av::error2string(AVERROR(ENOMEM)); }
+
+    // `host`: the picture's planes. `flat`: the same picture as layout() lays it out, when it is
+    // (the block): a packed or staged one then goes over in one piece.
+    void fill(av::VideoFrame &out, const HostPlanes &host, const uint8_t *flat) {
         std::string error;
         if (failed(cuCtxPushCurrent(cuda_->cuda_ctx), "cuCtxPushCurrent", error))
             throw Error("pinned upload: " + error);
         // The packed or staged picture is a buffer of this uploader alone, so its transfer need not wait.
-        bool stop = staged_ && failed(cuMemcpyHtoDAsync(staged_, block(picture), size_t(layout_.frame_size), stream_),
-                                      "cuMemcpyHtoDAsync", error);
+        bool stop = false;
+        if (staged_ && flat)
+            stop = failed(cuMemcpyHtoDAsync(staged_, flat, size_t(layout_.frame_size), stream_), "cuMemcpyHtoDAsync", error);
+        else if (staged_)
+            stop = transfer(host, [&](int i) { return staged_ + CUdeviceptr(layout_.plane_offset[i]); },
+                            [&](int i) { return size_t(layout_.row_bytes[i]); }, error);
         // A reader on the device's stream may have let go of this pool frame with its read
         // still queued: the writes wait for everything queued there so far.
         stop = stop || failed(cuEventRecord(readers_done_, cuda_->stream), "cuEventRecord", error) ||
@@ -345,6 +428,7 @@ private:
                                          (frame->height + unpack_rows_ - 1) / unpack_rows_, 1, 32, 8, 1, 0,
                                          stream_, args, nullptr), "cuLaunchKernel", error);
         }
+        bool timed = false;
         if (!stop && convert_) {
             AVFrame *frame = out.raw();
             CUdeviceptr extra = 0;
@@ -353,34 +437,27 @@ private:
             } catch (const std::exception &e) {
                 error = e.what();
             }
-            // The transfer is waited for here only to time the conversion apart from it: the
-            // stream runs them one after the other either way.
-            stop = !error.empty() || failed(cuStreamSynchronize(stream_), "cuStreamSynchronize", error);
-            const auto started = std::chrono::steady_clock::now();
+            // The conversion is timed on the device, between two events of the stream: the one
+            // wait below is all this thread sleeps for a picture.
+            stop = !error.empty() || failed(cuEventRecord(convert_from_, stream_), "cuEventRecord", error);
             try {
                 if (!stop)
                     convert_->launch(stream_, staged_, layout_, frame, extra);
             } catch (const std::exception &e) {
                 error = e.what();
             }
-            failed(cuStreamSynchronize(stream_), "cuStreamSynchronize", error);
-            convert_us_ = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
+            timed = error.empty() && !failed(cuEventRecord(convert_to_, stream_), "cuEventRecord", error);
+            stop = !error.empty();
         }
-        for (int i = 0; !stop && !staged_ && i < 4 && layout_.row_bytes[i]; ++i) {
-            CUDA_MEMCPY2D copy{};
-            copy.srcMemoryType = CU_MEMORYTYPE_HOST;
-            copy.srcHost = block(picture) + layout_.plane_offset[i];
-            copy.srcPitch = size_t(layout_.row_bytes[i]);
-            copy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
-            copy.dstDevice = reinterpret_cast<CUdeviceptr>(out.raw()->data[i]);
-            copy.dstPitch = size_t(out.raw()->linesize[i]);
-            copy.WidthInBytes = size_t(layout_.row_bytes[i]);
-            copy.Height = size_t(layout_.rows[i]);
-            stop = failed(cuMemcpy2DAsync(&copy, stream_), "cuMemcpy2DAsync", error);
-        }
-        // Also after a failure: neither the frame nor the block may be reused while a queued
-        // copy still reads or writes it.
+        if (!stop && !staged_)
+            stop = transfer(host, [&](int i) { return reinterpret_cast<CUdeviceptr>(out.raw()->data[i]); },
+                            [&](int i) { return size_t(out.raw()->linesize[i]); }, error);
+        // Also after a failure: neither the frame nor the picture's memory may be reused while a
+        // queued copy still reads or writes it.
         failed(cuStreamSynchronize(stream_), "cuStreamSynchronize", error);
+        float convert_ms = 0;
+        if (timed && !failed(cuEventElapsedTime(&convert_ms, convert_from_, convert_to_), "cuEventElapsedTime", error))
+            convert_us_ = int64_t(convert_ms * 1000.f + .5f);
         CUcontext previous;
         cuCtxPopCurrent(&previous);
         if (!error.empty()) throw Error("pinned upload: " + error);

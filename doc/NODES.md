@@ -224,6 +224,13 @@ Recommended options for displaying live video:
     specified input stream codecs, useful because apparently setting
     `hw_device_ctx` in normally-software libavcodecs triggers frame
     corruption bugs
+-   `pinned_frames` (bool, default `false`) - allocate software-decoded video frames in
+    page-locked host memory of the CUDA device `hwaccel` names (whether or not that device
+    decodes the stream), so that `host_to_cuda` hands them to the GPU without copying them.
+    The frames are laid out as libavcodec's own and are ordinary memory to every other
+    consumer; as many stay page-locked as are ever out at once. Hardware and paletted frames,
+    and decoders that take no caller's buffers, keep libavcodec's allocation. Needs a
+    `HAVE_CUDA=1` build.
 -   `options` (dictionary) - optional, options passed to libavcodec. For NVDEC CUarray output
     (`pixel_format` `cuarray` with `hwaccel_flags` `unsafe_output`) the decoded frames are the
     decoder's own fixed pool of surfaces, sized by the codec plus `extra_hw_frames`; the node
@@ -1200,9 +1207,11 @@ first. Timestamps, metadata and side data pass through. It needs a `HAVE_NVCC=1`
 
 ### `host_to_cuda`
 
-Frames with alpha in host memory as the mixer's alpha layer on a CUDA device. A frame in the layout
-its decoder made it is copied once, as it is, into page-locked host memory; the device takes it
-from there and one kernel pass converts and premultiplies it. No CPU converts a sample. The layouts
+Frames with alpha in host memory as the mixer's alpha layer on a CUDA device. A frame goes to the
+device in the layout its decoder made it, and one kernel pass converts and premultiplies it there.
+No CPU converts a sample. A frame decoded into page-locked memory of the device (`dec_video`'s
+`pinned_frames`) is read by the device where it is, and the node's thread only queues that and
+waits; any other frame is first copied once, as it is, into page-locked memory. The layouts
 it reads: packed 8-bit RGB(A) in any byte order (`rgba`, `bgra`, `argb`, `abgr` and their opaque
 twins), planar Y'CbCr with or without alpha (4:2:0, 4:2:2, 4:4:4 at 8 to 16 bits, either byte
 order: ProRes 4444's `yuva444p12le`, libvpx's `yuva420p`...), semiplanar Y'CbCr and packed 8-bit
@@ -1227,9 +1236,11 @@ Timestamps, metadata and side data pass through; the frames leave tagged premult
 -   `source` (string) - whose frames these are, for the error that names an unreadable format.
 -   `frame_color` (object) - colour tags to stamp on the frames, as `raw_video_file_cuda`'s.
 
-`stats` (`node.object.get`): `frames`, the last picture's `copy_us`, `upload_us` and `convert_us`,
-the `pixel_format` that arrives, the `storage`, the `alpha_mode` and `premultiplied_source` (the
-last frame's). `conversion` (`node.object.set`): `{"alpha_mode": ...}` from the next frame on.
+`stats` (`node.object.get`): `frames`, `direct_frames` (those read where they were decoded),
+`pinned_mib` (the page-locked decoder frames of the whole device, every source's), the
+last picture's `copy_us` (0 for a direct one), `upload_us` and `convert_us` (the conversion's time
+on the device), the `pixel_format` that arrives, the `storage`, the `alpha_mode` and
+`premultiplied_source` (the last frame's). `conversion` (`node.object.set`): `{"alpha_mode": ...}` from the next frame on.
 
 ### `cuda_alpha_layer`
 

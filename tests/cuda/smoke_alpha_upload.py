@@ -110,8 +110,10 @@ def canvas_yuva(stream, planes):
     return y, chroma[0], chroma[1]
 
 
-def build(source, storage, extra_upload=None, still=False, decoder=None, clocked=False):
+def build(source, storage, extra_upload=None, still=False, decoder=None, clocked=False, pinned=True):
     """input -> demux -> decode (CPU) -> host_to_cuda -> [hold ->] readback. Returns (avp, errors, nodes, edge).
+    *pinned*: the decoder writes its frames into page-locked memory the device reads itself, as
+    the mixer's clips are decoded; without it host_to_cuda copies every frame there first.
     A clip loops, so its nodes are there to ask when the first frames have been read; a still is read once.
     *storage* "fallback": the mixer's fallback chain in host_to_cuda's place, read back as rgba.
     *clocked*: the source's decoder tells no frame rate (raw pictures), so the readback is given one."""
@@ -121,7 +123,8 @@ def build(source, storage, extra_upload=None, still=False, decoder=None, clocked
     reader = api.InputRec if source.get("loop_continuous_ts") else api.Input
     nodes = [reader({"name": "in", "dst": "packets", "loop": not still, **source}),
              api.Demux({"name": "demux", "src": "packets", "routing": {"v:0": "video"}}),
-             api.DecVideo({"name": "decode", "src": "video", "dst": "decoded",
+             api.DecVideo({"name": "decode", "src": "video", "dst": "decoded", "hwaccel": GPU, "hwaccel_only_for_codecs": [],
+                           "pinned_frames": pinned and not still,
                            "options": {"threads": 2, "thread_type": "frame+slice"}, **(decoder or {})}),
              api.FilterVideo({**upload, "graph": ALPHA_UPLOAD}) if storage == "fallback" else
              alpha_inputs._node("host_to_cuda", {**upload, "storage": storage,
@@ -162,17 +165,36 @@ def check_bgra(got, colour, alpha, where):
 
 
 def clip(name, path, ffmpeg, storage="bgra", pattern=None, decoder=None):
-    """*decoder*: the FFmpeg decoder to use by name (a show's alpha.decoder), for a codec whose default one drops alpha."""
+    """*decoder*: the FFmpeg decoder to use by name (a show's alpha.decoder), for a codec whose default one drops alpha.
+    The clip plays twice: decoded into page-locked memory and read from there by the device, as in
+    the mixer, and copied there by host_to_cuda. Both ways give the same bytes."""
     chosen = ("-c:v", decoder) if decoder else ()
     stream = probe(ffmpeg, path, extra=chosen)
     assert alpha_inputs.is_native_layout(stream["pix_fmt"]), f"{name}: the mixer would send {stream['pix_fmt']} to the fallback chain"
     wanted = native_frames(ffmpeg, path, stream, FRAMES, extra=chosen)
-    avp, errors, nodes, out = build({"url": str(path)}, storage, decoder={"codec": decoder} if decoder else None)
+    # FFmpeg's libvpx wrapper puts a picture with alpha in a buffer of its own, whatever allocator
+    # the decoder is given: such frames are copied as before.
+    own_buffers = bool(decoder) and decoder.startswith("libvpx")
+    direct = _play(name, path, stream, wanted, storage, pattern, decoder, pinned=True, direct=not own_buffers)
+    copied = _play(name, path, stream, wanted, storage, pattern, decoder, pinned=False, direct=False)
+    assert direct == copied, f"{name}: frames read from page-locked decoder memory differ from the copied ones"
+    print(f"PASS: {name}: {len(direct)} frames byte for byte the same read where they were decoded and copied", flush=True)
+
+
+def _play(name, path, stream, wanted, storage, pattern, decoder, pinned, direct):
+    """One pass of clip(); returns the read-back frames' bytes. *direct*: the device is to read
+    every frame where it was decoded."""
+    avp, errors, nodes, out = build({"url": str(path)}, storage, decoder={"codec": decoder} if decoder else None, pinned=pinned)
+    pictures = []
     try:
         avp.group("probe").startNodes()
         worst, count = 0.0, 0
         for i, frame in enumerate(drain(out, errors, timeout=30, limit=FRAMES)):
             count += 1
+            # The picture's own bytes, not the padding of its rows: bgra, or nv12's two planes.
+            rows = ((frame.height, frame.width), (frame.height // 2, frame.width)) if storage == "yuva" else ((frame.height, 4 * frame.width),)
+            pictures.append(tuple(np.frombuffer(data, np.uint8).reshape(-1, pitch)[:h, :w].tobytes()
+                                  for data, pitch, (h, w) in zip(frame.data, frame.linesize, rows)))
             if storage == "yuva":
                 y, cb, cr = canvas_yuva(stream, wanted[i])
                 luma = np.frombuffer(frame.data[0], np.uint8).reshape(-1, frame.linesize[0])[:frame.height, :frame.width]
@@ -195,11 +217,16 @@ def clip(name, path, ffmpeg, storage="bgra", pattern=None, decoder=None):
         stats = avp.node("upload").getObject("stats")
         assert stats["pixel_format"] == stream["pix_fmt"] and stats["storage"] == storage, stats
         assert stats["frames"] >= FRAMES, stats
+        # Every frame the device read where it was decoded, or none: a decoder that hands on
+        # buffers of its own would be copied without anyone noticing.
+        assert stats["direct_frames"] == (stats["frames"] if direct else 0), f"{name}: {stats}"
         print(f"PASS: {name}: {stream['pix_fmt']} to {storage}, {count} frames within {worst:.2f} codes"
-              f"{', and of the pattern' if pattern is not None else ''}; copy {stats['copy_us']} us, "
+              f"{', and of the pattern' if pattern is not None else ''}; "
+              f"{'read where decoded' if direct else 'copied'}: copy {stats['copy_us']} us, "
               f"upload {stats['upload_us']} us, convert {stats['convert_us']} us", flush=True)
     finally:
         finish(avp, nodes)
+    return pictures
 
 
 def still(path, ffmpeg):
