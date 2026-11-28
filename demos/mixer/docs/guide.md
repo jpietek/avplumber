@@ -62,7 +62,10 @@ Choose **Fade / F**, **Dip / D**, or a media wipe (**W**, repeated to cycle the 
 press **Auto / Space** to run it. Selecting a transition prepares Auto; it does not take.
 Fade mixes the scenes. Dip goes through black, white or a chosen colour. The curve buttons
 shape a fade or each half of a dip. A wipe uses its clip's duration and cut point; clip
-paths refer to files on the mixer host.
+paths refer to files on the mixer host. With the T-bar upright, wipes that do not fit are
+counted in the group's divider ("▾ 3 more"); click the count to scroll to them. In a window
+too short for even one row of wipes, the divider names the selected wipe (or how many there
+are), and clicking it opens the list over the panel.
 
 **Cut / C** takes immediately, or completes a transition already on air. The **Halt / Complete**
 selector controls a second Auto press during its own transition: Halt pauses it with both

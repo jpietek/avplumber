@@ -333,10 +333,39 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
       return show;
     };
     const overlaps = (a, b) => Math.min(a.r, b.r) - Math.max(a.x, b.x) > 0.5 && Math.min(a.b, b.b) - Math.max(a.y, b.y) > 0.5;
+    // The page's upright wipes whole in the group's view (none while it is folded and shut).
+    const WIPES_IN_VIEW = `window.wipesInView = () => { const l = $('wipes').getBoundingClientRect();
+      return [...$('wipes').children].filter((b) => { const r = b.getBoundingClientRect(); return r.height && r.top >= l.top - 0.5 && r.bottom <= l.bottom + 0.5; }).length; }`;
+    // A folded group's count opens the wipes inside the window, rows of them whole; a click on one selects it, folds
+    // the group again and the count names it (lit); W names the next; Escape and a click elsewhere fold it.
+    const checkFolded = async (page, at, count) => {
+      const where = `${at}, folded`, inView = () => page.evaluate(() => wipesInView());
+      const opened = async () => {
+        await page.click('#wipes-more');
+        const r = await page.evaluate(() => { const r = $('wipes').getBoundingClientRect(); return {open: wipeListOpen(), inside: r.top >= 7.5 && r.bottom <= innerHeight - 7.5, expanded: $('wipes-more').ariaExpanded}; });
+        assert.deepEqual(r, {open: true, inside: true, expanded: 'true'}, `${where}: the wipes opened from the count`);
+        assert(await inView() >= Math.min(count, 4), `${where}: ${await inView()} wipes whole in the opened list`);
+      };
+      await opened();
+      await page.locator('#wipes button').nth(1).click();
+      assert.deepEqual(await page.evaluate(() => [wipeListOpen(), $('wipes-more').textContent, $('wipes-more').classList.contains('on'), currentWipe?.id]),
+                       [false, `▾ ${WIPES[1]}`, true, 'w1'], `${where}: a wipe picked from the opened list`);
+      await page.keyboard.press('w');
+      assert.equal(await page.locator('#wipes-more').textContent(), `▾ ${WIPES[2 % count].split(' (')[0]}`, `${where}: W's wipe named in the count`);
+      await opened();
+      await page.keyboard.press('Escape');
+      assert(!await page.evaluate(() => wipeListOpen()), `${where}: Escape leaves the wipes open`);
+      await opened();
+      await page.mouse.click(4, 4);
+      assert(!await page.evaluate(() => wipeListOpen()), `${where}: a click elsewhere leaves the wipes open`);
+      await page.evaluate(() => selectTransition('fade'));
+    };
+    const foldsChecked = new Set();
     for (const size of KEYED_SIZES) for (const upright of [true, false]) {
       const first = keyedShow({panels: 'keys and slots', pvwKeys: 2, pgmKeys: 6, wipes: 2});
       const {page, context, errors} = await openPage(browser, {...first, viewport: {width: size[0], height: size[1]}, storage: {...first.storage, tbarUpright: upright}});
       await page.waitForFunction(() => state && $('scenes').children.length);
+      await page.evaluate(WIPES_IN_VIEW);
       // The page's state is the poll's: each case marks it (served), so the check waits for the case it measures.
       let served = 0;
       const serve = async (show, error) => {
@@ -355,7 +384,8 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
           return {scroll: [se.scrollWidth - se.clientWidth, se.scrollHeight - se.clientHeight], panels, vh: innerHeight,
                   wipes: box(document.querySelector('#tp .wipes')), types: box(document.querySelector('#tp .types')),
                   controls: ['auto-ctl', 'cut', 'auto'].map((id) => [id, box($(id))]), tp: box($('tp')), track: box(document.querySelector('#tp .track')),
-                  keyIcons: [$('pvw-keys').hidden ? 0 : Number($('pvw-keys').textContent || 1), $('pgm-keys').hidden ? 0 : Number($('pgm-keys').textContent || 1)]};
+                  keyIcons: [$('pvw-keys').hidden ? 0 : Number($('pvw-keys').textContent || 1), $('pgm-keys').hidden ? 0 : Number($('pgm-keys').textContent || 1)],
+                  wipesInView: wipesInView(), folded: $('wipes').parentElement.classList.contains('folded'), count: $('wipes-more').hidden ? null : $('wipes-more').textContent};
         });
         assert.deepEqual(m.scroll, [0, 0], `${at}: the page scrolls`);
         for (let i = 0; i < m.panels.length; i++) for (let j = i + 1; j < m.panels.length; j++)
@@ -365,6 +395,10 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
         assert(m.track.y >= m.tp.y - 0.5 && m.track.b <= m.tp.b + 0.5 && m.track.x >= m.tp.x - 0.5 && m.track.r <= m.tp.r + 0.5 && m.track.b <= m.vh,
                `${at}: the T-bar's track not whole ${JSON.stringify([m.track, m.tp])}`);
         assert.deepEqual(m.keyIcons, [pvwKeys, pgmKeys], `${at}: the Preview and Program key icons`);
+        // Upright, a wipe in view, or no room for a row and the group folded to a count that opens them: never a
+        // count of wipes out of view with none in it.
+        if (upright) assert(m.wipesInView > 0 ? !m.folded : m.folded && m.count === `▾ ${wipes} wipes`, `${at}: ${m.wipesInView} wipes in view, ${m.folded ? 'folded' : 'not folded'}, counted ${m.count}`);
+        if (m.folded && !foldsChecked.has(at.split(',')[0])) { await checkFolded(page, at, wipes); foldsChecked.add(at.split(',')[0]); }
       }
       // The pack's L3 + LIVE scene with 6 keys: its tile's icon counts them, opens them beside the tile in the window,
       // Escape closes them; Program's icon opens the same scene's keys.
@@ -387,7 +421,10 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
       assert.deepEqual(errors, []);
       await context.close();
     }
-    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its Graphics filter, the Scene card inside the window at every size, wipe buttons aligned and bounded, keyed shows with every panel combination: no overlap, the wipe group clear of Auto again, Cut and Auto, the key popover in the window');
+    // 1440x700 with an error line leaves no row: the fold is checked there at least.
+    assert(foldsChecked.size, 'no keyed case folded the wipe group: the fold went unchecked');
+    console.log(`folded wipe group checked at: ${[...foldsChecked].join('; ')}`);
+    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its Graphics filter, the Scene card inside the window at every size, wipe buttons aligned and bounded, keyed shows with every panel combination: no overlap, the wipe group clear of Auto again, Cut and Auto or folded to a count that opens it, the key popover in the window');
   } finally {
     await browser.close();
   }
