@@ -24,6 +24,7 @@ HLG/PQ require 10-bit storage. Browser graphics are SDR; the compositor converts
 | `mxl_reader` | `native` | what reads an `mxl` source: `native` (one `raw_video_file_cuda` node copies each grain once into page-locked memory and the GPU unpacks it) or `demuxer` (FFmpeg's `mxl` demuxer, `dec_video` and `hwupload_cuda=v210_width`: two CPU copies of each grain; the fallback) |
 | `input_routing` | `input` | which node hands a file's video stream to its decoder: `input` (the reading node sends it to the decoder's edge itself) or `demux` (a `demux` node per source between the two, the earlier wiring: one more thread and two more hand-offs per packet) |
 | `color` | `sdr` | canvas color contract: `sdr` (BT.709), `hlg` or `pq` (BT.2020). HLG/PQ need a 10-bit `working_format`. Every source is converted to it on the GPU; renditions convert from it |
+| `alpha_layer` | `auto` | what sources declared with alpha are stored as on the GPU: `bgra` (8-bit premultiplied), `yuva` (the canvas's own format with alpha planes) or `auto`: `yuva` on `p010le`/`p210le`, where `bgra` keys land up to 2 to 3.5 ten-bit codes off, `bgra` on `nv12`/`nv16`. Browser pages stay packed either way |
 | `raw_pool_frames` | unset | `direct` and `resident` raw sources and native MXL sources: at most this many device frames per source. Unset, a source's pool grows to the most frames ever out at once (a stall of the compositors at start sets it) and keeps them; bounded, the source waits for a frame to come back |
 | `decoder_pool_budget_mib` | unset | all CUarray decoder pools of the show together, in MiB. Each decoder sizes its pool when it opens (the codec's references and reorder delay, FFmpeg's working surfaces and `extra_hw_frames`) and fails, naming the totals, when the pools would exceed the budget, before the GPU runs out of memory. The decoders count three surfaces fewer than FFmpeg allocates (the base work surfaces); see [CUarray decoder pools](../../../doc/mixer.md#cuarray-decoder-pools-and-real-feeds) |
 | `decoder_park_limit` | unset | CUarray sources: a decoder that closes during the show (a source leaving, restarting or changing its SPS) is parked with its pool instead of destroyed under the driver lock, which stalls every thread using the GPU, and the next source of that format takes it over. A show that shrinks keeps every decoder it ran; beyond that, at most this many stay parked, the oldest go first. Linear decoders have no pool to park |
@@ -321,9 +322,11 @@ Each bus has an `id`, layouts, scene assignments and Janus renditions (`port`, o
   a fallback that converts each frame to RGBA on the CPU first (more CPU per source; `mixer.alpha_status`
   shows `layout: "fallback"`). A key and fill pair is two video files: a pair of live feeds (NDI, MXL) is not
   supported. WebM VP8/VP9 alpha needs an
-  FFmpeg with libvpx (`alpha.decoder: "libvpx-vp9"`). Converted sources are stored as 8-bit premultiplied BGRA
-  (`canvas.alpha_layer`, default `bgra`), so a 10- or 12-bit ProRes 4444 loses its extra bits; `yuva` stores them
-  in the canvas's own format with alpha planes. Keys draw on every `working_format` (`nv12`, `nv16`, `p010le`,
+  FFmpeg with libvpx (`alpha.decoder: "libvpx-vp9"`). Converted sources are stored as `canvas.alpha_layer` says:
+  `auto` (the default) is `yuva` on `p010le`/`p210le` and `bgra` on `nv12`/`nv16`. `bgra` is 8-bit premultiplied,
+  so a 10- or 12-bit ProRes 4444 loses its extra bits and a key on a 10-bit canvas lands up to 2 to 3.5 codes off;
+  `yuva` stores the canvas's own format with alpha planes, within one code. A `yuva` source placed 1:1 moves to
+  an even x (and y on 4:2:0) by at most one pixel. Keys draw on every `working_format` (`nv12`, `nv16`, `p010le`,
   `p210le`).
 
 More than 256 pads and runtime source addition are not supported.

@@ -222,13 +222,27 @@ sequence costs CPU like a clip does; a single picture is a still.
 
 What the frames become is `canvas.alpha_layer`:
 
-* `bgra` (the default): 8-bit premultiplied BGRA, SDR graphics, which the compositors' packed path
+* `auto` (the default): `yuva` on a 10-bit canvas (P010, P210), `bgra` on an 8-bit one (NV12, NV16).
+* `bgra`: 8-bit premultiplied BGRA, SDR graphics, which the compositors' packed path
   draws like a browser page. Alpha 0 stores zeros whatever colour the file keeps under it, so a
   filter that reads a transparent neighbour adds no fringe.
 * `yuva`: the canvas's own storage and colour (NV12, NV16, P010 or P210; SDR, HLG or PQ) premultiplied
   over video black, with an alpha plane and a chroma alpha plane (`yuva_frame.hpp`). 4:4:4 graphics
   (ProRes 4444, PNG, TGA) are chroma-subsampled once, at source resolution, into the canvas's 4:2:x;
   an upscaled YUVA graphic is therefore softer in chroma than the same graphic drawn through `bgra`.
+  Placed 1:1, such a source sits on the canvas's chroma grid (x even, and y on 4:2:0), as a flattened
+  scene does: its chroma is never resampled by half a sample.
+
+Why `auto` differs by depth: keyed 1:1 on a 10-bit canvas, `bgra`'s 8-bit premultiplied colour lands
+up to 2.1 codes from the source picture for 8-bit graphics and 3.6 for a 12-bit ProRes 4444, on
+thousands of samples of a 384x216 test graphic; `yuva` stays within one code of the rounded float64
+blend of the source on every canvas (at most 1.38 from the unrounded one), as `bgra` does on 8-bit
+canvases (`tests/cuda/test_alpha_key_accuracy.cu`). On the 5080 at 1080p (`bench_keyer.cu`, storage
+rows) a 1:1 key costs less as `yuva` (P010 0.026 against 0.037 ms, P210 0.033 against 0.042); in a
+table that also has an area or multisample layer it takes the flatten pair, as a flattened scene
+there does (P010 0.067 against 0.043 ms, P210 0.082 against 0.052); converting a source frame costs
+about 26 us (P010) and 32 us (P210) more than into `bgra` (`bench_alpha_convert.cu`). Thumbnail
+banks draw sources without blend, so as plain YUV either way.
 
 Every alpha frame leaves its producer tagged premultiplied. A file whose colour is already
 premultiplied (`alpha.mode: "premultiplied"`, or a frame tagged so) is not multiplied again;
@@ -976,9 +990,11 @@ assumes 4:2:0: on 4:2:2 (NV16, P210) Ac has a sample per chroma pair of every ro
 alpha keeps the full vertical resolution, and the chroma pass covers every canvas row. The unit
 tests compare each format with a float64 reference: an alpha layer within 0.5 code (mean 0.23,
 `tests/cuda/test_rect_yuva.cu`), the conversion into it within 0.54 code
-(`tests/cuda/test_alpha_convert.cu`). The DSK and scene smokes take `--canvas`
-(`smoke_dsk_acceptance.py`, `smoke_scene_reentry.py`; `smoke_scene_keys.py --canvas nv16`) and
-compare in the canvas's codes; the program rendition of a 4:2:2 canvas is encoded 4:2:0 as every
+(`tests/cuda/test_alpha_convert.cu`), and a source converted and keyed 1:1 within one code of the
+float64 blend of the source itself (`tests/cuda/test_alpha_key_accuracy.cu`; on 10-bit canvases with
+`yuva` storage, the `auto` default there). 10-bit canvases take exact taps only. The DSK and scene
+smokes take `--canvas` (`smoke_dsk_acceptance.py`, `smoke_scene_reentry.py`, `smoke_scene_keys.py`)
+and compare in the canvas's codes; the program rendition of a 4:2:2 canvas is encoded 4:2:0 as every
 rendition is (`rendition_format`), which `smoke_dsk_acceptance.py` checks on the RTP stream's SPS.
 
 **Item state.** `mixer.item` (`pyplumber/mixer/items.py`) turns a named item on or off, fades
@@ -1144,7 +1160,9 @@ is refused naming the estimate, one of four or fewer builds with a warning.
 An NV16 SDR canvas (8-bit 4:2:2: a third more samples per key area) costs 13 to 17 % more than
 NV12 in the same run of the bench (one run, the GPU shared with other work): pages with occupancy
 0.086 ms (NV12 0.076), reference B flatten + key 0.050 (0.044), C with occupancy and reductions
-0.084 (0.074), C as one combo 0.102 (0.087).
+0.084 (0.074), C as one combo 0.102 (0.087). Depth costs next to nothing beside subsampling: P010 SDR
+is within 0.004 ms of NV12 on every row and P210 SDR of NV16 (pages with occupancy 0.077 and 0.085,
+reference B flatten + key 0.046 and 0.052, C as one combo 0.092 and 0.105).
 
 Milestone acceptance: met are 4 full-canvas pages with occupancy at most 0.12 ms (0.217 ms before
 the slots and the culling, design measurement), B's key pass at most A's, and B's total at most
@@ -1337,8 +1355,8 @@ first key's badge and the number of keys.
 
 **Kinds.** Every alpha input arrives as one of the compositor's layer kinds: browser pages as
 premultiplied BGRA textures, NDI with alpha and the fallback chain as packed RGBA, alpha clips,
-stills, sequences and key and fill pairs as packed BGRA or, with `canvas.alpha_layer: "yuva"`, as
-the alpha layer, and flattened scenes as the alpha layer. The kernel blends each kind in the
+stills, sequences and key and fill pairs as packed BGRA or, with `canvas.alpha_layer: "yuva"` (by
+default on 10-bit canvases), as the alpha layer, and flattened scenes as the alpha layer. The kernel blends each kind in the
 canvas's own code space (`tests/cuda/smoke_scene_keys.py` keys each at 1:1 and half size through
 cut, fade, wipe and move). Setup's "Keyed scenes" (Scene mix) builds keyed scenes over one video
 background from every source with alpha, the pages or the alpha clips, with one to three keys
