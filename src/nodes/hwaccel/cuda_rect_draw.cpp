@@ -119,6 +119,7 @@ void CudaRectDraw::ensureKernels() {
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_filter_kernel_, module_, "composite_planes_yuv_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_array_filter_kernel_, module_, "composite_planes_yuv_array_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_wide_filter_kernel_, module_, "composite_planes_yuv_wide_filter")) ||
+        AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_unit_filter_kernel_, module_, "composite_planes_yuv_unit_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_filter_kernel_, module_, "composite_planes_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_rgb_filter_kernel_, module_, "composite_planes_rgb_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_linear_light_kernel_, module_, "composite_planes_linear_light")) ||
@@ -157,7 +158,8 @@ void CudaRectDraw::unload() {
         composite_kernel_ = composite_yuv_kernel_ = composite_packed_kernel_ = composite_opacity_kernel_ = nullptr;
         composite_array_kernel_ = composite_yuv_array_kernel_ = composite_opacity_array_kernel_ = nullptr;
         composite_yuv_filter_kernel_ = composite_yuv_array_filter_kernel_ = composite_filter_kernel_ = nullptr;
-        composite_yuv_wide_filter_kernel_ = composite_rgb_filter_kernel_ = composite_linear_light_kernel_ = nullptr;
+        composite_yuv_wide_filter_kernel_ = composite_yuv_unit_filter_kernel_ = composite_rgb_filter_kernel_ = nullptr;
+        composite_linear_light_kernel_ = nullptr;
     }
 }
 
@@ -518,6 +520,7 @@ int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, con
         // The 4x4 cubic, the 8 samples and the area are left out of the two lean filter entries.
         kinds.wide = kinds.wide || entry.filter == AVP_RECT_FILTER_BICUBIC || entry.filter == AVP_RECT_FILTER_MULTISAMPLE8 ||
                      entry.filter == AVP_RECT_FILTER_AREA;
+        kinds.unit_taps = kinds.unit_taps || entry.yuv_filtered[0] || entry.yuv_filtered[1];
         // Not an error either; `auto` is not named here, it simply finds nothing to choose.
         const ScaleFilter asked = op.layer.filter.mode;
         if ((asked == ScaleFilter::Bicubic || asked == ScaleFilter::Multisample || asked == ScaleFilter::Area) &&
@@ -579,6 +582,7 @@ void CudaRectDraw::launch(CUstream stream, const TableKinds &kinds, CUdeviceptr 
     case Entry::YuvFilter: kernel = composite_yuv_filter_kernel_; break;
     case Entry::YuvArrayFilter: kernel = composite_yuv_array_filter_kernel_; break;
     case Entry::YuvWideFilter: kernel = composite_yuv_wide_filter_kernel_; break;
+    case Entry::YuvUnitFilter: kernel = composite_yuv_unit_filter_kernel_; break;
     case Entry::Filter: kernel = composite_filter_kernel_; break;
     case Entry::RgbFilter: kernel = composite_rgb_filter_kernel_; break;
     case Entry::LinearLight: kernel = composite_linear_light_kernel_; break;

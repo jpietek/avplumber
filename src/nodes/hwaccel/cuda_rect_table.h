@@ -89,7 +89,8 @@ struct AvpRectLayer {
     // YUV/PROMOTE/DEMOTE with yuv_texture, filter multisample 8 or area, no yuv_lut and no `affine`:
     // per plane, a second texture object over the same array that filters linearly
     // (cuda_rect_sampler.h), 0 if there is none: the kernel then takes that filter's bilinear taps
-    // from the texture unit, as it does for a packed layer's src[1].
+    // from the texture unit, as it does for a packed layer's src[1]. A YUV-only table holding one
+    // takes composite_planes_yuv_unit_filter; composite_planes_yuv_wide_filter draws exact taps.
     unsigned long long yuv_filtered[2];
     // Packed RGB(A) under multisample or area (the host sets it for no other layer), drawn by
     // composite_planes_linear_light; every other entry draws the layer as if these were 0: the taps

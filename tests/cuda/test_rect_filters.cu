@@ -174,6 +174,7 @@ static const Filter filters[] = {
 // The entry CudaRectDraw::draw launches for a table of YUV layers holding this filter: the lean
 // pair has the filters the scaler's defaults use, the wide entry also the 4x4 cubic, 8 samples and
 // the area. (The full entry, which draws all of it too, is the one for tables with packed layers.)
+// A table with a CUarray layer's filtering textures takes composite_planes_yuv_unit_filter instead.
 static Kernel filterKernel(const Filter &filter, bool arrays) {
     if (filter.code == AVP_RECT_FILTER_BICUBIC || filter.code == AVP_RECT_FILTER_MULTISAMPLE8 || filter.code == AVP_RECT_FILTER_AREA)
         return composite_planes_yuv_wide_filter;
@@ -198,22 +199,30 @@ static void verifyFilters(const Frame &source, const Format &canvas_format, cons
             compare(linear, layer, source, what, tally);
             arrays.draw(filterKernel(filter, true), {entry(draw, canvas_format, true)});
             if (arrays.pixels != linear.pixels) throw std::runtime_error(what + ": array and linear sources differ");
-            if (filter.code == AVP_RECT_FILTER_MULTISAMPLE4) {
-                // The lean array entry has no texture path (kFilters 1): filtering textures change nothing.
-                Canvas lean(canvas_format, 512, 288);
-                lean.draw(composite_planes_yuv_array_filter, {entry(draw, canvas_format, true, true)});
-                if (lean.pixels != linear.pixels)
-                    throw std::runtime_error(what + ": the lean array entry read the filtering textures");
+            if (filter.code == AVP_RECT_FILTER_MULTISAMPLE4 || taps) {
+                // The lean array entry (kFilters 1) and the wide one (kUnitTaps false) have no texture
+                // path: filtering textures change nothing there.
+                Canvas plain(canvas_format, 512, 288);
+                plain.draw(filterKernel(filter, true), {entry(draw, canvas_format, true, true)});
+                if (plain.pixels != linear.pixels)
+                    throw std::runtime_error(what + ": an entry without the texture path read the filtering textures");
+            }
+            if (filterKernel(filter, true) == Kernel(composite_planes_yuv_wide_filter)) {
+                // Without filtering textures the entry with them draws as the wide one.
+                Canvas unit(canvas_format, 512, 288);
+                unit.draw(composite_planes_yuv_unit_filter, {entry(draw, canvas_format, true)});
+                if (unit.pixels != linear.pixels)
+                    throw std::runtime_error(what + ": the unit-tap entry differs on exact taps");
             }
             if (!taps) continue;
             const AvpRectLayer filtered = entry(draw, canvas_format, true, true);
             Canvas hardware(canvas_format, 512, 288);
-            hardware.draw(filterKernel(filter, true), {filtered});
+            hardware.draw(composite_planes_yuv_unit_filter, {filtered});
             compareHardware(hardware, linear,
                             [&](int p, int x, int y, int c, double &want) { return reference(layer, source, canvas_format, p, x, y, c, want); },
                             what, unitTapsFor(canvas_format, g.cw, g.ch, g.dw, g.dh) ? hardware_tally : outside_tally);
             // Every entry that draws arrays under this filter takes the same taps.
-            for (Kernel other : {Kernel(composite_planes_yuv_wide_filter), Kernel(composite_planes_filter),
+            for (Kernel other : {Kernel(composite_planes_filter),
                                   Kernel(composite_planes_rgb_filter), Kernel(composite_planes_affine)}) {
                 Canvas again(canvas_format, 512, 288);
                 again.draw(other, {filtered});
@@ -278,6 +287,7 @@ static void verifyEntries(const Frame &left_source, const Frame &right_source, c
             auto keyed = yuv;
             keyed.push_back(key(1.f));
             same(composite_planes_yuv_wide_filter, arrays ? composite_planes_yuv_array : composite_planes_yuv, yuv, "wide yuv filter entry");
+            same(composite_planes_yuv_unit_filter, arrays ? composite_planes_yuv_array : composite_planes_yuv, yuv, "unit-tap yuv filter entry");
             for (Kernel full_entry : kFullEntries) {
                 same(full_entry, arrays ? composite_planes_yuv_array : composite_planes_yuv, yuv, "full filter entry, yuv only");
                 same(full_entry, arrays ? composite_planes_array : composite_planes, keyed, "full filter entry with a key");
@@ -338,6 +348,8 @@ static void verifyDemoteCopy(const Frame &source, const Format &canvas_format) {
         {composite_planes_yuv_array_filter, true, "array"},
         {composite_planes_yuv_wide_filter, false, "linear, wide entry"},
         {composite_planes_yuv_wide_filter, true, "array, wide entry"},
+        {composite_planes_yuv_unit_filter, false, "linear, unit-tap entry"},
+        {composite_planes_yuv_unit_filter, true, "array, unit-tap entry"},
         {composite_planes_filter, false, "linear, full entry"},
         {composite_planes_filter, true, "array, full entry"},
         {composite_planes_rgb_filter, false, "linear, packed-filter entry"},
@@ -1007,9 +1019,9 @@ static void timings(std::mt19937 &rng) {
                           arrays ? composite_planes_yuv_array : composite_planes_yuv, plain, arrays);
                 for (const Filter &filter : filters) {
                     timeLayer(label.c_str(), source, *format, c.cw, c.ch, filterKernel(filter, arrays), filter, arrays);
-                    if (arrays && filter.code >= AVP_RECT_FILTER_MULTISAMPLE4)
-                        timeLayer((label + ", texture unit").c_str(), source, *format, c.cw, c.ch, filterKernel(filter, true),
-                                  filter, true, true);
+                    if (arrays && (filter.code == AVP_RECT_FILTER_MULTISAMPLE8 || filter.code == AVP_RECT_FILTER_AREA))
+                        timeLayer((label + ", texture unit").c_str(), source, *format, c.cw, c.ch,
+                                  composite_planes_yuv_unit_filter, filter, true, true);
                 }
             }
         }

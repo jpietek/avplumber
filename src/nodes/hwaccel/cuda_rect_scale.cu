@@ -692,9 +692,11 @@ __device__ __forceinline__ float sample_alpha_tex(unsigned long long tex, int sx
 // also draws layers whose table entry has `affine` set (draw_affine_*); only the *_affine entries
 // set it. kLinearLight=true also averages packed layers whose table entry has `linear_light` set in
 // linear light (with kFilters 3: packed layers are filtered there only); only
-// composite_planes_linear_light sets it.
+// composite_planes_linear_light sets it. kUnitTaps=false leaves out the texture-unit taps of CUarray
+// YUV planes (table `yuv_filtered`) where kArrays and kFilters above 1 would compile them; only
+// composite_planes_yuv_wide_filter clears it.
 template <bool kRgb, int kLanes, bool kChroma, bool kOpacity = false, bool kArrays = false, int kFilters = 0,
-          bool kAffine = false, bool kLinearLight = false>
+          bool kAffine = false, bool kLinearLight = false, bool kUnitTaps = true>
 __device__ __forceinline__ void composite_body(
     const AvpRectLayer *__restrict__ layers, int n,
     unsigned char *dst_y, int y_pitch, unsigned char *dst_uv, int uv_pitch,
@@ -771,9 +773,10 @@ __device__ __forceinline__ void composite_body(
                     const float gain = L.kind == AVP_RECT_KIND_YUV ? 1.f : mul;
                     // An array source that came with filtering textures takes its 8-sample and area
                     // taps from the texture unit; 0..1 is the whole range of the stored words. Only the
-                    // entries that compile those filters (kFilters above 1) carry this path, so the lean
-                    // array entry keeps its registers; the host sets yuv_filtered for no other filter.
-                    if (kFilters > 1 && kArrays && L.yuv_filtered[plane]) {
+                    // entries that compile those filters (kFilters above 1, kUnitTaps) carry this path,
+                    // so the lean array entry and the wide one keep their registers; the host sets
+                    // yuv_filtered for no other filter.
+                    if (kFilters > 1 && kArrays && kUnitTaps && L.yuv_filtered[plane]) {
                         const FilteredTexturePlane H = {L.yuv_filtered[plane], sx, sy, sw, sh};
                         const float codes = bytes == 2 ? 65535.f / float(1 << shift) : 255.f;
                         if (draw_tap_filtered<px, lanes, kFilters>(acc, H, L.filter, oy, X0, ldx, ldw, ldh, codes * gain, maxv))
@@ -1039,7 +1042,15 @@ extern "C" __global__ void __launch_bounds__(256) composite_planes_yuv_array_fil
 // storage. Without the packed layers' code it fits 80 registers, and so the three blocks per SM
 // that grids under multisample 8 or area need: at composite_planes_rgb_filter's 128 they lose a
 // third of their speed to the lower occupancy. The bound only states that, so ptxas does not aim lower.
+// It draws CUarray planes with exact taps: the texture-unit taps (table `yuv_filtered`) spill more
+// of its registers, which made the NVDEC grids from linear buffers that take it up to 4 % slower.
 extern "C" __global__ void __launch_bounds__(256, 3) composite_planes_yuv_wide_filter(AVP_COMPOSITE_ARGS) {
+    if (blockIdx.z) composite_body<false, 2, true, false, true, 2, false, false, false>(AVP_COMPOSITE_PASS);
+    else composite_body<false, 1, false, false, true, 2, false, false, false>(AVP_COMPOSITE_PASS);
+}
+// The same with those taps, for tables holding a layer with `yuv_filtered` set; the host launches
+// it only for such tables.
+extern "C" __global__ void __launch_bounds__(256, 3) composite_planes_yuv_unit_filter(AVP_COMPOSITE_ARGS) {
     if (blockIdx.z) composite_body<false, 2, true, false, true, 2>(AVP_COMPOSITE_PASS);
     else composite_body<false, 1, false, false, true, 2>(AVP_COMPOSITE_PASS);
 }

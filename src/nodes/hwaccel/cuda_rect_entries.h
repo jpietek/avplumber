@@ -8,17 +8,19 @@
 namespace avp::mixer {
 
 enum class CompositeEntry {
-    Packed4, Yuv, YuvArray, Full, Array, Opacity, OpacityArray, YuvFilter, YuvArrayFilter, YuvWideFilter, Filter,
-    RgbFilter, LinearLight, YuvAffine, Affine
+    Packed4, Yuv, YuvArray, Full, Array, Opacity, OpacityArray, YuvFilter, YuvArrayFilter, YuvWideFilter, YuvUnitFilter,
+    Filter, RgbFilter, LinearLight, YuvAffine, Affine
 };
 
 /// What a table holds: packed RGB(A) layers, faded keys, CUarray sources, filtered or demoted
 /// layers, the 4x4 cubic or 8 samples, transformed (sub-pixel or rotated) layers, packed RGB(A)
 /// layers under a filter other than bilinear (a table with one has `rgb` and `filter` set too),
-/// packed layers averaged in linear light (always filtered ones: `rgb_filter` is set with it).
+/// packed layers averaged in linear light (always filtered ones: `rgb_filter` is set with it),
+/// CUarray YUV planes with texture-unit taps (`yuv_filtered`: only under 8 samples or area, so
+/// `array`, `filter` and `wide` are set with it).
 struct TableKinds {
     bool rgb = false, fade = false, array = false, filter = false, wide = false, affine = false, rgb_filter = false,
-         linear_light = false;
+         linear_light = false, unit_taps = false;
 };
 
 /// The entry for a table on a canvas of `planes` planes. A table without a transformed layer takes
@@ -33,10 +35,12 @@ inline CompositeEntry compositeEntry(const TableKinds &k, int planes) {
     // of its table, so only a table that asks for it pays. A table with a transformed layer does not
     // get it (the check above comes first): an affine entry with that code would be another copy
     // of the module's largest entry, so such a table draws linear_light layers on their codes.
+    // YuvUnitFilter is YuvWideFilter plus the texture-unit taps of CUarray planes, whose spills
+    // would slow the YUV-only grids from linear buffers (NVDEC) if every wide table took them.
     if (k.filter)
         return k.rgb_filter ? (k.linear_light ? CompositeEntry::LinearLight : CompositeEntry::RgbFilter)
              : k.rgb ? CompositeEntry::Filter
-             : k.wide ? CompositeEntry::YuvWideFilter
+             : k.wide ? (k.unit_taps ? CompositeEntry::YuvUnitFilter : CompositeEntry::YuvWideFilter)
              : k.array ? CompositeEntry::YuvArrayFilter : CompositeEntry::YuvFilter;
     if (k.fade) return k.array ? CompositeEntry::OpacityArray : CompositeEntry::Opacity;
     if (k.rgb) return k.array ? CompositeEntry::Array : CompositeEntry::Full;

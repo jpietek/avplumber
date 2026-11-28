@@ -290,20 +290,23 @@ static CompositeEntry before(const TableKinds &k, int planes) {
 }
 
 static void entry_selection() {
-    for (int bits = 0; bits < 128; ++bits) {
+    for (int bits = 0; bits < 256; ++bits) {
         TableKinds k;
         k.rgb = bits & 1; k.fade = bits & 2; k.array = bits & 4; k.filter = bits & 8; k.wide = bits & 16;
-        k.rgb_filter = bits & 32; k.linear_light = bits & 64;
+        k.rgb_filter = bits & 32; k.linear_light = bits & 64; k.unit_taps = bits & 128;
         if (k.rgb_filter && !(k.rgb && k.filter)) continue;   // a filtered packed layer sets all three
         if (k.linear_light && !k.rgb_filter) continue;        // only a filtered packed layer is averaged in linear light
+        // Filtering textures for CUarray planes only under 8 samples or area.
+        if (k.unit_taps && !(k.array && k.filter && k.wide)) continue;
         for (int planes : {1, 2}) {
-            // The one entry that drew every filter on every kind is now four: packed layers under
+            // The one entry that drew every filter on every kind is now five: packed layers under
             // a filter, the same averaged in linear light, packed layers all bilinear, no packed
-            // layer. Nothing else moved.
+            // layer with and without CUarray planes' texture-unit taps. Nothing else moved.
             CompositeEntry want = before(k, planes);
             if (want == CompositeEntry::Filter)
                 want = k.linear_light ? CompositeEntry::LinearLight : k.rgb_filter ? CompositeEntry::RgbFilter
-                     : k.rgb ? CompositeEntry::Filter : CompositeEntry::YuvWideFilter;
+                     : k.rgb ? CompositeEntry::Filter
+                     : k.unit_taps ? CompositeEntry::YuvUnitFilter : CompositeEntry::YuvWideFilter;
             assert(compositeEntry(k, planes) == want);
         }
         k.affine = true;
@@ -332,6 +335,7 @@ static void entry_selection() {
     for (CompositeEntry e : {CompositeEntry::Packed4, CompositeEntry::Yuv, CompositeEntry::YuvArray, CompositeEntry::Full,
                              CompositeEntry::Array, CompositeEntry::Opacity, CompositeEntry::OpacityArray,
                              CompositeEntry::YuvFilter, CompositeEntry::YuvArrayFilter, CompositeEntry::YuvWideFilter,
+                             CompositeEntry::YuvUnitFilter,
                              CompositeEntry::Filter, CompositeEntry::RgbFilter, CompositeEntry::LinearLight,
                              CompositeEntry::YuvAffine, CompositeEntry::Affine})
         assert(avp::mixer::interleavedGrid(e) == (e == CompositeEntry::Filter || e == CompositeEntry::RgbFilter ||
