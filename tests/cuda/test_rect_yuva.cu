@@ -5,6 +5,8 @@
 //     (composite_planes_yuva, _yuva_rgb), every filter and a rotation on composite_planes_flatten
 //     drawing an ordinary canvas, at opacity 1 and below; a sample of alpha 0 leaves the
 //     background bit for bit;
+//   - composite_planes_yuva_filter draws an alpha layer under every filter, and a 1:1 alpha layer
+//     over a picture under every filter, bit for bit as the flatten pair;
 //   - an alpha layer whose alpha is full everywhere draws as the same planes drawn as YUV;
 //   - a flatten composed per viewport, after clearing what the buffer held before, equals one
 //     launch over the whole canvas, transformed layers included;
@@ -179,6 +181,39 @@ static void matches_the_reference(const Format &format, std::mt19937 &rng) {
                 format.name, tally.samples, tally.worst, tally.sum / tally.drawn, tally.drawn, tally.untouched);
 }
 
+// composite_planes_yuva_filter draws the tables the host gives it (cuda_rect_entries.h) as the
+// flatten pair draws them, bit for bit: an alpha layer under each filter, and an alpha layer at 1:1
+// over a picture scaled under each filter (a key over a PiP or a multiview cell).
+static void filter_entry_is_flatten(const Format &format, std::mt19937 &rng) {
+    Surface below(format, kW, kH, false), picture(format, kSW, kSH, false), source(format, kSW, kSH, true);
+    below.noise(rng);
+    picture.noise(rng);
+    premultipliedNoise(source, rng);
+    const AvpRectLayer base = surfaceEntry(below, {0, 0, kW, kH}, {0, 0, kW, kH}, false);
+    const AvpRectLayer key = surfaceEntry(source, {0, 0, kSW, kSH}, {40, 20, kSW, kSH}, true);
+    size_t tables = 0;
+    const auto same = [&](const std::vector<AvpRectLayer> &layers, const std::string &what) {
+        Surface flatten(format, kW, kH, false), filter(format, kW, kH, false);
+        compose(composite_planes_flatten, flatten, layers);
+        compose(composite_planes_yuva_filter, filter, layers);
+        flatten.download();
+        filter.download();
+        if (!flatten.sameAs(filter))
+            throw std::runtime_error(std::string(format.name) + " " + what + ": composite_planes_yuva_filter differs from the flatten pair");
+        ++tables;
+    };
+    for (const Placement &place : kPlacements)
+        for (const FilterCase &filter : kFilters) {
+            const std::string where = std::string(filter.name) + ", " + place.name;
+            for (float opacity : {1.f, 0.4f})
+                same({base, surfaceEntry(source, place.crop, place.dst, true, opacity, filter.code, filter.param)},
+                     "alpha layer, " + where + (opacity < 1.f ? " at 40 %" : ""));
+            same({base, surfaceEntry(picture, place.crop, place.dst, false, 1.f, filter.code, filter.param), key},
+                 "1:1 alpha layer over a picture, " + where);
+        }
+    std::printf("PASS %-4s composite_planes_yuva_filter draws as the flatten pair: %zu tables bit for bit\n", format.name, tables);
+}
+
 static void opaque_alpha_is_yuv(const Format &format, std::mt19937 &rng) {
     Surface below(format, kW, kH, false), source(format, kSW, kSH, true);
     below.noise(rng);
@@ -308,6 +343,7 @@ int main() {
         std::mt19937 rng(20261127);
         for (const Format *format : {&NV12, &NV16, &P010, &P210}) {
             matches_the_reference(*format, rng);
+            filter_entry_is_flatten(*format, rng);
             opaque_alpha_is_yuv(*format, rng);
             viewports_and_content_rects(*format, rng);
         }

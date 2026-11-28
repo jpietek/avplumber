@@ -134,6 +134,7 @@ void CudaRectDraw::ensureKernels() {
         AVP_CHECK_CU(cuModuleGetFunction(&composite_affine_kernel_, module_, "composite_planes_affine")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuva_kernel_, module_, "composite_planes_yuva")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuva_rgb_kernel_, module_, "composite_planes_yuva_rgb")) ||
+        AVP_CHECK_CU(cuModuleGetFunction(&composite_yuva_filter_kernel_, module_, "composite_planes_yuva_filter")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_flatten_kernel_, module_, "composite_planes_flatten")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_flatten_chroma_kernel_, module_, "composite_planes_flatten_chroma")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_flatten_lean_kernel_, module_, "composite_planes_flatten_lean")) ||
@@ -175,7 +176,7 @@ void CudaRectDraw::unload() {
         composite_array_kernel_ = composite_yuv_array_kernel_ = composite_opacity_array_kernel_ = nullptr;
         composite_yuv_filter_kernel_ = composite_yuv_array_filter_kernel_ = composite_filter_kernel_ = nullptr;
         composite_yuv_wide_filter_kernel_ = composite_yuv_unit_filter_kernel_ = composite_rgb_filter_kernel_ = nullptr;
-        composite_linear_light_kernel_ = composite_yuva_kernel_ = composite_yuva_rgb_kernel_ = nullptr;
+        composite_linear_light_kernel_ = composite_yuva_kernel_ = composite_yuva_rgb_kernel_ = composite_yuva_filter_kernel_ = nullptr;
         composite_flatten_kernel_ = composite_flatten_chroma_kernel_ = composite_flatten_lean_kernel_ = nullptr;
         occupancy_kernel_ = nullptr;
     }
@@ -774,6 +775,7 @@ void CudaRectDraw::launch(CUstream stream, const TableKinds &kinds, CUdeviceptr 
     case Entry::Affine: kernel = composite_affine_kernel_; break;
     case Entry::Yuva: kernel = composite_yuva_kernel_; break;
     case Entry::YuvaRgb: kernel = composite_yuva_rgb_kernel_; break;
+    case Entry::YuvaFilter: kernel = composite_yuva_filter_kernel_; break;
     case Entry::Flatten: kernel = composite_flatten_kernel_; break;
     case Entry::FlattenLean: kernel = composite_flatten_lean_kernel_; break;
     }

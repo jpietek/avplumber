@@ -166,9 +166,10 @@ private:
     // Tables with a transformed layer (sub-pixel crop, rotation): YUV from linear buffers, and everything.
     CUfunction composite_yuv_affine_kernel_ = nullptr;
     CUfunction composite_affine_kernel_ = nullptr;
-    // Tables holding an alpha layer: bilinear ones, lean and beside packed layers, and everything,
-    // which also draws an alpha canvas (Canvas::alpha_out).
-    CUfunction composite_yuva_kernel_ = nullptr, composite_yuva_rgb_kernel_ = nullptr, composite_flatten_kernel_ = nullptr,
+    // Tables holding an alpha layer: bilinear ones, lean and beside packed layers, beside YUV layers
+    // under a filter, and everything, which also draws an alpha canvas (Canvas::alpha_out).
+    CUfunction composite_yuva_kernel_ = nullptr, composite_yuva_rgb_kernel_ = nullptr, composite_yuva_filter_kernel_ = nullptr,
+               composite_flatten_kernel_ = nullptr,
                composite_flatten_chroma_kernel_ = nullptr,   // the flatten pair: luma, chroma
                composite_flatten_lean_kernel_ = nullptr;     // an alpha canvas of bilinear, untransformed layers
     CUfunction occupancy_kernel_ = nullptr;   // alpha_occupancy

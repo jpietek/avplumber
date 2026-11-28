@@ -1184,7 +1184,7 @@ __device__ __forceinline__ void composite_body(
 // is first loaded, in time and memory that grow with its size, so a kernel test that draws with a
 // few entries compiles their group only.
 #define AVP_RECT_ENTRIES_CANVAS 1   // every entry that draws tables without an alpha layer
-#define AVP_RECT_ENTRIES_ALPHA 2    // composite_planes_yuva, _yuva_rgb, _flatten and _flatten_chroma
+#define AVP_RECT_ENTRIES_ALPHA 2    // composite_planes_yuva, _yuva_rgb, _yuva_filter, the flatten pair and _flatten_lean
 #ifndef AVP_RECT_ENTRIES
 #define AVP_RECT_ENTRIES (AVP_RECT_ENTRIES_CANVAS | AVP_RECT_ENTRIES_ALPHA)
 #endif
@@ -1324,12 +1324,25 @@ extern "C" __global__ void __launch_bounds__(256) composite_planes_yuva_rgb(AVP_
     if (blockIdx.z) composite_body<true, 2, true, true, true, 0, false, false, false, false, true>(AVP_COMPOSITE_PASS);
     else composite_body<true, 1, false, true, true, 0, false, false, false, false, true>(AVP_COMPOSITE_PASS);
 }
+// Alpha layers beside YUV and PROMOTE/DEMOTE layers under any filter, none of them transformed or
+// packed: composite_planes_yuv_wide_filter with alpha layers. A 1:1 key over a scaled or area-filtered
+// picture (a PiP, a multiview), or a key scaled itself; on a 10-bit canvas, whose alpha inputs are
+// alpha layers (canvas.alpha_layer auto), that is any program with a key and a filtered layer, which
+// the flatten pair below drew 30 to 50 % slower (P010, P210, 1080p, RTX 5080). Its bound states the
+// three blocks per SM the wide filters need, as the entry it copies: without it ptxas aims lower
+// and the same table costs 0.055 ms where it costs 0.047. CUarray planes take exact taps, as there.
+extern "C" __global__ void __launch_bounds__(256, 3) composite_planes_yuva_filter(AVP_COMPOSITE_ARGS) {
+    if (blockIdx.z) composite_body<false, 2, true, false, true, 2, false, false, false, false, true>(AVP_COMPOSITE_PASS);
+    else composite_body<false, 1, false, false, true, 2, false, false, false, false, true>(AVP_COMPOSITE_PASS);
+}
 // Everything, alpha layers under any filter and transformed too, and a canvas that is itself an
 // alpha layer (a flattened scene): with the slot after the layers naming alpha planes
 // (AvpRectAlphaOut) the colour planes are premultiplied over video black and the coverage is written
 // beside them; with the slot empty it is one more full entry. One pair for both: a flatten pass
 // runs once per scene and tick whoever uses the result and composes only the rectangles its layers
-// cover, and a filtered or rotated alpha layer on an ordinary canvas is rare.
+// cover, and an ordinary canvas takes it only for an alpha layer beside a transformed or a
+// filtered packed layer (a turned bug beside a key: 13 to 20 % over the entries without alpha
+// layers on P010/P210, where an affine twin of composite_planes_yuva_filter measured no faster).
 // A pair, one entry per plane, each launched with gridDim.z = 1: both planes in one entry would be
 // the largest function of the module, and what the driver needs to compile the module on a cold
 // cache follows its largest function (2.1 GB for the one entry against 0.8 GB for each of the
