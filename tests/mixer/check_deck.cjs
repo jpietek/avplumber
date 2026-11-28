@@ -174,7 +174,7 @@ const {launch, openPage, bigShow} = require('./page_fixture.cjs');
     // A filter starts again at its first page; with few pages they get buttons.
     await page.locator('#chips button', {hasText: 'PiP'}).click();
     assert.deepEqual(await page.locator('#chips button').evaluateAll((all) => all.map((b) => [b.textContent, b.getAttribute('aria-pressed')])),
-      [['All 256', 'false'], ['Random 48', 'false'], ['Grid 96', 'false'], ['Fullscreen 32', 'false'], ['PiP 48', 'true'], ['Browser 32', 'false']]);
+      [['All 256', 'false'], ['Random 48', 'false'], ['Grid 96', 'false'], ['Fullscreen 32', 'false'], ['PiP 48', 'true'], ['Keyed 32', 'false']]);
     s = await scenesPage();
     assert.equal(s.count, `1–${Math.min(n, 48)} of 48`, 'a filter resets to its first page');
     assert.equal(s.buttons, Math.ceil(48 / n), 'two pages fit as buttons');
