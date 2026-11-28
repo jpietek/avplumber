@@ -1,4 +1,4 @@
-"""Broadcast-style graphics with real transparency for the alpha DSK demo: lower thirds, corner
+"""Broadcast-style graphics with real transparency for the graphics pack: lower thirds, corner
 bugs, a ticker, a transition stinger, stills and a format card. Each is drawn at its own size
 (not full frame) as straight RGBA, with soft edges and drop shadows, so every file has partial
 alpha all around its shapes and not only 0 and 255.
@@ -9,15 +9,18 @@ caption cannot disagree with its file. The stinger's frames carry it only while 
 whole frame, so the wipe is clear where it starts and ends.
 
 Static parts (plates, shadows, text) are built once per graphic; a frame only places, fades,
-wipes or turns them, so a few hundred small frames take seconds.
+wipes or turns them, so a few hundred small frames take seconds. Sizes, loop lengths and rates are
+catalog.py's; a drawing gets the picture's place in its loop (Tick) and moves by its phase or, where
+its motion is timed (the guest lower third, the clock, the ticker's step), by seconds and frames.
 
 Motion is drawn for the frame rate: what scrolls at a steady speed (the ticker) moves a whole
-number of pixels every frame, and what eases (a lower third's slide) is placed between pixels,
+number of pixels every picture, and what eases (a lower third's slide) is placed between pixels,
 so neither steps unevenly (`ticker_step`, `put`).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from functools import lru_cache
 import math
 from typing import Callable, Optional
@@ -26,9 +29,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from demos.mixer.alpha_test_media import _font
+from .catalog import (CARD, CLOCK_SIZE, L3_SIZE, LIVE_SIZE, SCORE_SIZE, SHORT, SPECS, STINGER_SIZE, TICKER_SIZE,
+                      WEATHER_SIZE, Spec)
 
-FPS = 25
-SHORT = 0.25             # the demo's short mode: every loop a quarter as long
 CAPTION_PX = 16          # caption text height: readable on a 1080p program at 1:1
 CAPTION_H = 26           # its pill, kept clear of the animation at the bottom of each canvas
 NAVY, INK, WHITE, GREY = (12, 24, 54), (8, 12, 24), (255, 255, 255), (206, 214, 228)
@@ -36,32 +39,60 @@ ACCENT = {"news": (255, 166, 0), "guest": (0, 196, 180), "breaking": (226, 28, 4
 
 
 @dataclass(frozen=True)
-class Graphic:
-    """One graphic: its canvas size (even), loop length in seconds (0: a still), the role words
-    its caption ends with, and draw(t) -> RGBA image of the canvas at loop phase t in [0, 1).
-    *caption_on_cover*: the caption goes only on frames opaque everywhere (a transition's).
-    *loop_frames*: the frames of one loop where the motion decides them and not *seconds* (the
-    ticker: its text's length over its step), which then only says about how long that is."""
-    size: tuple[int, int]
+class Tick:
+    """Picture *n* of a loop of *frames* pictures that stands for *seconds* of motion, the catalog's
+    loop length. At whole rates the pictures last exactly that long; at 29.97 and 59.94 they last
+    0.1 % longer, as in timecode; in the demo's short mode a quarter of it (the motion plays faster)."""
+    n: int
+    frames: int
     seconds: float
-    role: str
-    draw: Callable[[float], Image.Image]
-    caption_on_cover: bool = False
-    loop_frames: Optional[Callable[[], int]] = None
 
-    def frames(self, scale: float = 1.0) -> int:
-        """Frames in one loop at FPS, its length times *scale* (the demo's short mode); 1 for a still."""
-        if not self.seconds:
-            return 1
-        return max(2, round((self.loop_frames() if self.loop_frames else self.seconds * FPS) * scale))
+    @property
+    def t(self) -> float:
+        """The loop's phase in [0, 1)."""
+        return self.n / self.frames
 
-    def render(self, n: int, frames: int, caption: str) -> np.ndarray:
-        """Frame *n* of *frames* with *caption* burnt in, as an HxWx4 uint8 straight-RGBA array."""
-        img = self.draw(n / frames).copy()
-        if not self.caption_on_cover or img.getchannel("A").getextrema()[0] == 255:
+    @property
+    def s(self) -> Fraction:
+        """Seconds of motion into the loop, exact: a second is a whole number of pictures at whole rates."""
+        return Fraction(self.n, self.frames) * Fraction(self.seconds)
+
+
+@dataclass(frozen=True)
+class Graphic:
+    """A graphic of the catalog and draw(tick) -> RGBA image of its canvas. *loop_frames(fps,
+    scale)*: the pictures of one loop where its motion decides them and not the catalog's seconds
+    (the ticker: its text's length over its step), which then only say about how long that is."""
+    spec: Spec
+    draw: Callable[[Tick], Image.Image]
+    loop_frames: Optional[Callable[[Fraction, float], int]] = None
+
+    @property
+    def size(self) -> tuple[int, int]:
+        return self.spec.size
+
+    def render(self, tick: Tick, caption: str) -> np.ndarray:
+        """The picture at *tick* with *caption* burnt in, as an HxWx4 uint8 straight-RGBA array."""
+        img = self.draw(tick).copy()
+        if not self.spec.caption_on_cover or img.getchannel("A").getextrema()[0] == 255:
             pill = caption_pill(caption, self.size[0] - 8)
             img.alpha_composite(pill, (4, self.size[1] - pill.height - 2))
         return np.asarray(img)
+
+    def frames(self, fps, scale: float = 1.0) -> int:
+        """Pictures in one loop on a canvas of *fps* (Spec.frames, or loop_frames)."""
+        if self.loop_frames and self.spec.seconds:
+            return self.loop_frames(self.spec.clip_rate(fps), scale)
+        return self.spec.frames(fps, scale)
+
+    def loop_seconds(self, fps, scale: float = 1.0) -> Fraction:
+        """The loop's exact length: its pictures over its rate."""
+        return Fraction(self.frames(fps, scale)) / self.spec.clip_rate(fps) if self.spec.seconds else Fraction(0)
+
+    def pictures(self, fps, scale: float, caption: str):
+        """(frames, rate, draw(n)): one loop of it on a canvas of *fps*, for alpha_test_media.master."""
+        frames, rate = self.frames(fps, scale), self.spec.clip_rate(fps)
+        return frames, rate, lambda n: self.render(Tick(n, frames, self.spec.seconds), caption)
 
 
 # ---------- drawing helpers ----------
@@ -153,8 +184,6 @@ def caption_pill(text: str, max_w: int) -> Image.Image:
 
 # ---------- lower thirds (1200 x 224) ----------
 
-L3_SIZE = (1200, 224)
-
 
 @lru_cache(maxsize=None)
 def l3_parts(kind: str, name: str, title: str):
@@ -178,8 +207,9 @@ def l3_parts(kind: str, name: str, title: str):
     return shadowed(name_plate), shadowed(title_plate), shadowed(bar, blur=4, opacity=0.5), text
 
 
-def l3_news(t: float) -> Image.Image:
+def l3_news(k: Tick) -> Image.Image:
     """Always on (a key takes it in and out): a sheen sweeps the name plate once a loop."""
+    t = k.t
     name, title, bar, text = l3_parts("news", "ALEX MORGAN", "Chief Political Correspondent")
     img = blank(L3_SIZE)
     for layer in (name, title, bar, text):
@@ -191,11 +221,11 @@ def l3_news(t: float) -> Image.Image:
     return Image.fromarray(arr.astype(np.uint8))
 
 
-def l3_guest(t: float) -> Image.Image:
+def l3_guest(k: Tick) -> Image.Image:
     """Animates by itself: the bar grows, the plates wipe in, the text slides in, it holds, then
-    slides out and leaves a clear second (with only the caption) before the loop starts again."""
+    slides out and leaves a clear second (with only the caption) before its 6 s loop starts again."""
     name, title, bar, text = l3_parts("guest", "DR. PRIYA RAMAN", "Climate Scientist · Guest")
-    s = t * 6.0                                         # seconds into the 6 s loop
+    s = k.s
     img = blank(L3_SIZE)
     if s >= 5.0:
         return img
@@ -213,13 +243,13 @@ def l3_guest(t: float) -> Image.Image:
     return img
 
 
-def l3_breaking(t: float) -> Image.Image:
+def l3_breaking(k: Tick) -> Image.Image:
     """Always on, part of the graphics package: the red tab's glow pulses twice a loop."""
     name, title, bar, text = l3_parts("breaking", "STORM WARNING", "North coast: gusts up to 120 km/h tonight")
     img = blank(L3_SIZE)
     glow = blank(L3_SIZE)
     ImageDraw.Draw(glow).rounded_rectangle([812, 35, 1018, 95], 10, fill=(*ACCENT["breaking"], 255))
-    pulse = 0.5 + 0.5 * math.sin(4 * math.pi * t)
+    pulse = 0.5 + 0.5 * math.sin(4 * math.pi * k.t)
     img.alpha_composite(faded(glow.filter(ImageFilter.GaussianBlur(10)), 0.35 + 0.5 * pulse))
     for layer in (name, title, bar, text):
         img.alpha_composite(layer)
@@ -244,17 +274,15 @@ def logo_parts():
     return shadowed(disc, blur=6), ring, glow.filter(ImageFilter.GaussianBlur(14))
 
 
-def bug_logo(t: float) -> Image.Image:
+def bug_logo(k: Tick) -> Image.Image:
     """The channel logo: its ring turns once a loop and a soft glow breathes behind it."""
+    t = k.t
     disc, ring, glow = logo_parts()
     img = blank((256, 256))
     img.alpha_composite(faded(glow, 0.25 + 0.35 * (0.5 - 0.5 * math.cos(2 * math.pi * t))))
     img.alpha_composite(disc)
     img.alpha_composite(ring.rotate(-360 * t, Image.BICUBIC, center=(128, 112)))
     return img
-
-
-CLOCK_SIZE = (416, 144)
 
 
 @lru_cache(maxsize=None)
@@ -265,16 +293,12 @@ def clock_plate():
     return shadowed(layer)
 
 
-def bug_clock(t: float, seconds: float = 6.0) -> Image.Image:
+def bug_clock(k: Tick) -> Image.Image:
     """A clock that counts the loop's seconds and blinks its colon: a clip, so it repeats."""
     img = clock_plate().copy()
-    s = t * seconds
-    colon = ":" if (s % 1) < 0.5 else " "
-    ImageDraw.Draw(img).text((166, 56), f"12{colon}00{colon}{int(s):02d}", font=_font(46), fill=(*WHITE, 255), anchor="mm")
+    colon = ":" if k.s % 1 < Fraction(1, 2) else " "
+    ImageDraw.Draw(img).text((166, 56), f"12{colon}00{colon}{int(k.s):02d}", font=_font(46), fill=(*WHITE, 255), anchor="mm")
     return img
-
-
-LIVE_SIZE = (320, 128)   # a key and fill pair: multiples of 16, at least 256 x 128 (NVENC/NVDEC)
 
 
 @lru_cache(maxsize=None)
@@ -287,8 +311,9 @@ def live_parts():
     return shadowed(pill, blur=5), glow.filter(ImageFilter.GaussianBlur(10))
 
 
-def bug_live(t: float) -> Image.Image:
+def bug_live(k: Tick) -> Image.Image:
     """'LIVE' with a blinking dot and a breathing red glow."""
+    t = k.t
     pill, glow = live_parts()
     img = blank(LIVE_SIZE)
     img.alpha_composite(faded(glow, 0.2 + 0.4 * (0.5 - 0.5 * math.cos(2 * math.pi * t))))
@@ -296,9 +321,6 @@ def bug_live(t: float) -> Image.Image:
     if (t * 2) % 1 < 0.6:
         ImageDraw.Draw(img).ellipse([48, 37, 72, 61], fill=(*WHITE, 255))
     return img
-
-
-SCORE_SIZE = (480, 112)
 
 
 @lru_cache(maxsize=None)
@@ -313,8 +335,9 @@ def score_plate():
     return shadowed(layer)
 
 
-def bug_score(t: float) -> Image.Image:
+def bug_score(k: Tick) -> Image.Image:
     """A score bug whose away score flips from 0 to 1 halfway through the loop."""
+    t = k.t
     img = score_plate().copy()
     d = ImageDraw.Draw(img)
     d.text((190, 41), "2", font=_font(32), fill=(*WHITE, 255), anchor="mm")
@@ -326,9 +349,6 @@ def bug_score(t: float) -> Image.Image:
     if squash > 0.05:
         img.alpha_composite(digit.resize((40, max(1, int(44 * squash)))), (378, 19 + int(22 * (1 - squash))))
     return img
-
-
-WEATHER_SIZE = (320, 160)
 
 
 @lru_cache(maxsize=None)
@@ -346,8 +366,9 @@ def weather_parts():
     return shadowed(layer), sun, disc
 
 
-def bug_weather(t: float) -> Image.Image:
+def bug_weather(k: Tick) -> Image.Image:
     """Weather: the sun's rays turn and the temperature fades between Celsius and Fahrenheit."""
+    t = k.t
     layer, sun, disc = weather_parts()
     img = layer.copy()
     img.alpha_composite(sun.rotate(-36 * t, Image.BICUBIC), (28, 14))
@@ -363,17 +384,17 @@ def bug_weather(t: float) -> Image.Image:
 
 # ---------- ticker, stinger, stills, format card ----------
 
-TICKER_SIZE = (1920, 96)
 TICKER_TEXT = ("MARKETS  FTSE 100 +0.8%   ·   DAX -0.2%   ·   WEATHER  Storm warning on the north coast   ·   "
                "SPORT  Home 2 - 1 Away (63')   ·   TRAVEL  Delays on the A1 northbound   ·   ")
 
 
-def ticker_step() -> int:
-    """Pixels the ticker's text moves each frame: a whole number, so every frame moves alike (a
-    fraction rounds to steps of n and n + 1 pixels, a stutter), and small, so the crawl holds
-    together between frames: about 100 px/s at 25 fps and 120 px/s at 60, the HTML ticker's rule
-    (demos/mixer/dsk/ticker.html)."""
-    return 4 if FPS <= 30 else 2
+def ticker_step(rate, scale: float = 1.0) -> int:
+    """Pixels the ticker's text moves each picture at clip *rate*: a whole number, so every picture
+    moves alike (a fraction rounds to steps of n and n + 1 pixels, a stutter), and small, so the
+    crawl holds together between pictures: 4 up to 30 fps (100 px/s at 25) and 2 above (100 px/s at
+    50, 120 at 60), the HTML ticker's rule (demos/mixer/dsk/ticker.html). The short mode (*scale*)
+    moves 1 / *scale* times as far, so its loop is that much shorter."""
+    return round((4 if rate <= 30 else 2) / scale)
 
 
 @lru_cache(maxsize=None)
@@ -382,26 +403,27 @@ def ticker_parts():
     base.alpha_composite(Image.new("RGBA", (TICKER_SIZE[0], 50), (*INK, 200)), (0, 14))
     label = plate((180, 50), (*ACCENT["breaking"], 255), 0)
     ImageDraw.Draw(label).text((90, 25), "NEWS", font=_font(28), fill=(*WHITE, 255), anchor="mm")
-    # One copy of the text, padded so that it is a whole number of steps long in the short mode
-    # too (which scrolls 1 / SHORT steps a frame): the loop's last frame then meets its first.
-    unit = round(ticker_step() / SHORT)
+    # One copy of the text, padded so that it is a whole number of steps long at every rate and in
+    # the short mode too (the largest step divides by every other): the loop's last picture then
+    # meets its first.
+    unit = ticker_step(1, SHORT)
     w = -(-(text_size(TICKER_TEXT, 28)[0] + 4) // unit) * unit
     strip = blank((w, 50))
     ImageDraw.Draw(strip).text((0, 25), TICKER_TEXT, font=_font(28), fill=(*WHITE, 255), anchor="lm")
     return shadowed(base, blur=5, offset=(0, 3)), label, strip
 
 
-def ticker_frames() -> int:
-    """Frames of the ticker's loop: one copy of its text at ticker_step() pixels a frame."""
-    return ticker_parts()[2].width // ticker_step()
+def ticker_frames(rate, scale: float = 1.0) -> int:
+    """Pictures of the ticker's loop at clip *rate*: one copy of its text at ticker_step pixels each."""
+    return ticker_parts()[2].width // ticker_step(rate, scale)
 
 
-def ticker(t: float) -> Image.Image:
-    """The text scrolls exactly one copy of itself per loop, so the loop is seamless, and the
-    same whole number of pixels every frame (ticker_frames)."""
+def ticker(k: Tick) -> Image.Image:
+    """The text scrolls one (padded) copy of itself per loop by the same whole number of pixels on
+    every picture, the last to the first included: no uneven step, and a seamless loop."""
     base, label, strip = ticker_parts()
     img = base.copy()
-    x = 190 - t * strip.width
+    x = 190 - k.n * (strip.width // k.frames)   # ticker_frames: a whole number of steps
     while x < TICKER_SIZE[0]:
         put(img, strip, x, 14)
         x += strip.width
@@ -409,7 +431,6 @@ def ticker(t: float) -> Image.Image:
     return img
 
 
-STINGER_SIZE = (960, 544)   # scaled 2:1 over a 1080p canvas by the wipe: a quarter of the pixels to decode
 # Band width and the lag of each band behind the one before, along the diagonal (frame: 0..1).
 STINGER_BAND, STINGER_STEP = 1.6, 0.12
 # Loop phase the first band enters at, and the last one has left by 1 minus it: clear first and
@@ -417,9 +438,10 @@ STINGER_BAND, STINGER_STEP = 1.6, 0.12
 STINGER_CLEAR = 0.09
 
 
-def stinger(t: float) -> Image.Image:
+def stinger(k: Tick) -> Image.Image:
     """Diagonal bands sweep in, cover the whole frame from about 40 to 60 % of the clip and clear: a
     transition with alpha. A media wipe cuts at the midpoint, under the cover (the show's wipes)."""
+    t = k.t
     w, h = STINGER_SIZE
     y, x = np.mgrid[0:h, 0:w].astype(np.float32)
     pos = (x / w + 0.5 * y / h) / 1.5                 # 0 at the top left, 1 at the bottom right
@@ -437,7 +459,7 @@ def stinger(t: float) -> Image.Image:
 
 
 @lru_cache(maxsize=None)
-def sponsor(_t: float = 0) -> Image.Image:
+def sponsor(_k: Tick | None = None) -> Image.Image:
     layer = blank((384, 128))
     layer.alpha_composite(plate((340, 70), (250, 250, 250, 230), 12), (20, 10))
     d = ImageDraw.Draw(layer)
@@ -447,56 +469,43 @@ def sponsor(_t: float = 0) -> Image.Image:
 
 
 @lru_cache(maxsize=None)
-def station(_t: float = 0) -> Image.Image:
+def station(_k: Tick | None = None) -> Image.Image:
     layer = blank((256, 96))
     layer.alpha_composite(plate((210, 46), (255, 255, 255, 150), 23), (20, 8))
     ImageDraw.Draw(layer).text((125, 31), "AVP ONE HD", font=_font(24), fill=(10, 20, 50, 255), anchor="mm")
     return shadowed(layer, blur=4)
 
 
-CARD_SIZE = (384, 224)   # also a key and fill pair: multiples of 16, so H.264 crops nothing
-
-
-def format_card(label: str) -> Callable[[float], Image.Image]:
+def format_card(label: str) -> Callable[[Tick], Image.Image]:
     """A card that names its format in large type over a soft disc and a sweeping translucent band:
     the gallery shows every alpha format side by side, each card its own file."""
     @lru_cache(maxsize=1)
     def static():
-        layer = blank(CARD_SIZE)
+        layer = blank(CARD.size)
         layer.alpha_composite(plate((344, 140), (*NAVY, 170), 14), (20, 14))   # 67 %: the video shows through
         d = ImageDraw.Draw(layer)
         size = 34
         while size > 16 and text_size(label, size)[0] > 310:
             size -= 1
         d.text((192, 84), label, font=_font(size), fill=(*WHITE, 255), anchor="mm")
-        disc = blank(CARD_SIZE)
+        disc = blank(CARD.size)
         ImageDraw.Draw(disc).ellipse([40, 44, 110, 114], fill=(255, 166, 0, 255))
         return shadowed(layer), disc.filter(ImageFilter.GaussianBlur(12))
 
-    def draw(t: float) -> Image.Image:
+    def draw(k: Tick) -> Image.Image:
         layer, disc = static()
-        img = blank(CARD_SIZE)
-        put(img, disc, 230 * (0.5 - 0.5 * math.cos(2 * math.pi * t)), 0)
+        img = blank(CARD.size)
+        put(img, disc, 230 * (0.5 - 0.5 * math.cos(2 * math.pi * k.t)), 0)
         img.alpha_composite(layer)
         return img
     return draw
 
 
-GRAPHICS = {
-    "l3_news": Graphic(L3_SIZE, 4, "lower third", l3_news),
-    "l3_guest": Graphic(L3_SIZE, 6, "guest L3, animates in/out", l3_guest),
-    "l3_breaking": Graphic(L3_SIZE, 4, "breaking L3", l3_breaking),
-    "bug_logo": Graphic((256, 256), 4, "logo bug", bug_logo),
-    "bug_clock": Graphic(CLOCK_SIZE, 6, "clock bug (loop, not real time)", bug_clock),
-    "bug_live": Graphic(LIVE_SIZE, 2, "LIVE bug", bug_live),
-    "bug_score": Graphic(SCORE_SIZE, 4, "score bug", bug_score),
-    "bug_weather": Graphic(WEATHER_SIZE, 4, "weather bug", bug_weather),
-    "ticker": Graphic(TICKER_SIZE, 23, "ticker", ticker, loop_frames=ticker_frames),
-    "stinger": Graphic(STINGER_SIZE, 2, "stinger", stinger, caption_on_cover=True),
-    "sponsor": Graphic((384, 128), 0, "sponsor tag", sponsor),
-    "station": Graphic((256, 96), 0, "station ID", station),
-}
+DRAW = {"l3_news": l3_news, "l3_guest": l3_guest, "l3_breaking": l3_breaking, "bug_logo": bug_logo,
+        "bug_clock": bug_clock, "bug_live": bug_live, "bug_score": bug_score, "bug_weather": bug_weather,
+        "ticker": ticker, "stinger": stinger, "sponsor": sponsor, "station": station}
+GRAPHICS = {name: Graphic(spec, DRAW[name], ticker_frames if name == "ticker" else None) for name, spec in SPECS.items()}
 
 
 def card(label: str) -> Graphic:
-    return Graphic(CARD_SIZE, 3, "format card", format_card(label))
+    return Graphic(CARD, format_card(label))

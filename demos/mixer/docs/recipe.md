@@ -21,10 +21,10 @@ NumPy and FFmpeg with NVENC. `--runtime-media-dir /media` writes container paths
 | `layouts` | Layout names and relative shares of scenes |
 | `seed` | Reproduces scene selection and geometry |
 | `canvas` | Dimensions, rate, format and color; see [config](config.md#canvas) |
-| `generation` | `seconds` (default 2), optional source `width` and `height`; `short` (alpha DSK demo): quarter-length graphics loops |
+| `generation` | `seconds` (default 2), optional source `width` and `height`; `short`: quarter-length graphics pack loops |
 | `alpha_background` | Allocated video source used behind transparent pages |
 | `renditions`, `clean_rendition`, `aux_buses`, `dsk` | Output/key settings copied into the show |
-| `show` | `"alpha_dsk"`: the [alpha DSK demo](../../mixer_alpha/README.md)'s fixed scenes and keys over six cameras of the `sdr420` input; omitted, the generic show of the counts above |
+| `graphics_pack` | `{"gallery": true \| false}` adds the [broadcast graphics pack](../../mixer_alpha/README.md) (11 file graphics with alpha as sources, 7 keys, 11 scenes, 12 with the format gallery's 16 more sources, and a stinger wipe) over the first six sources without alpha; landscape 8-bit 4:2:0 (`nv12`) canvases only. Its package and ticker keys start on unless `dsk` lists pages. Omitted or `false`: no pack. Setup's **Broadcast graphics pack** toggle |
 | `scene_edits` | Per scene id, edits the web UI's Scene card saves through Setup and the planner applies before the show is parsed: `flatten` (true/false), `nested` (`[{"id", "source": <scene id>, "place": "full" \| "pip_top_right" \| "pip_bottom_left"}]`, scenes added as items) and `removed` (item ids). An edit of a scene the show no longer has is dropped |
 | `browser_frame_queue` | Ordinary capture's outstanding-frame limit: 1–9, default 9. Formerly `browser_ring_size`, still read. See [configuration](config.md) |
 

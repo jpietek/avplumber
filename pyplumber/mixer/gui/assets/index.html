@@ -1980,9 +1980,14 @@ function sceneKeyBox(bus, scene, k, rate) {
 
 // Tile order and filter chips follow the demo's scene families; anything else is "Other". Keyed scenes, those with
 // upstream keys (settings.scene_keys), are a group of their own whatever their name; a mixer that does not list them
-// still has the demo's overlay family, which is keyed by construction.
-const GROUPS = [["random", "Random"], ["grid", "Grid"], ["fullscreen", "Fullscreen"], ["pip", "PiP"], ["other", "Other"], ["keyed", "Keyed"]];
-const groupOf = (id) => (settings().scene_keys ? keyedScene(id) : id.startsWith("alpha_overlay_")) ? "keyed"
+// still has the demo's overlay family, which is keyed by construction. The graphics pack's scenes (gfx_) are Graphics,
+// its upstream-keyed ones included.
+const GROUPS = [["random", "Random"], ["grid", "Grid"], ["fullscreen", "Fullscreen"], ["pip", "PiP"], ["other", "Other"],
+  ["gfx", "Graphics"], ["keyed", "Keyed"]];
+const GROUP_HINTS = {keyed: "with upstream keys: sources with alpha over the scene",
+  gfx: "the graphics pack's: its graphics over the cameras, as upstream keys, a flattened combo and scenes inside scenes"};
+const groupOf = (id) => id.startsWith("gfx_") ? "gfx"
+  : (settings().scene_keys ? keyedScene(id) : id.startsWith("alpha_overlay_")) ? "keyed"
   : id.match(/^(random|grid|fullscreen|pip)_/)?.[1] || "other";
 const groupRank = (id) => GROUPS.findIndex(([g]) => g === groupOf(id));
 function renderChips() {
@@ -1993,7 +1998,7 @@ function renderChips() {
     const chip = el("button", "", `${name} `);
     chip.type = "button";
     chip.dataset.focus = g;
-    chip.title = `${n} scenes${g === "keyed" ? " · with upstream keys: sources with alpha over the scene" : ""}`;
+    chip.title = `${n} scenes${GROUP_HINTS[g] ? ` · ${GROUP_HINTS[g]}` : ""}`;
     chip.setAttribute("aria-pressed", String(filter === g));
     chip.append(el("span", "mono", String(n)));
     chip.onclick = () => { filter = g; store.set("filter", g); scenePage = 0; renderChips(); renderScenes(); };

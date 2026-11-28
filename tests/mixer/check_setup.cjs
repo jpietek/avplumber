@@ -507,26 +507,72 @@ const { chromium } = require('playwright');
     assert.equal(keyed.weights.reduce((a,b)=>a+b,0),keyed.source_count);
     await reset({...low,weights:low.weights.slice(0,9)});
     assert.deepEqual((await apply()).weights,low.weights);
-    // The alpha DSK demo: a button loads its preset, the fixed show's controls lock, the setting
-    // round-trips, and Generic show returns to the counts on the page.
-    const alphaPreset = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c',
-      'import json\nfrom demos.mixer.setup_runtime import alpha_dsk_preset\nprint(json.dumps(alpha_dsk_preset()))'],
+    // The graphics pack: a toggle with what it adds, its sources and scenes out of the limits, its gallery a second
+    // toggle; off and disabled with the reason on a canvas it does not go on; the Alpha DSK demo button loads its
+    // preset, which stays editable; a setup saved as the former fixed demo show loads as the preset. Without the pack's
+    // status (an older backend) its toggles are hidden.
+    assert.equal(await page.locator('#pack-toggles').isHidden(), true);
+    const fromPython = code => JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c',
+      'import json\nfrom demos.mixer.setup_runtime import alpha_dsk_preset, pack_status\nprint(json.dumps(' + code + '))'],
       {cwd: path.join(__dirname, '../..')}));
-    demoStatus = {demos: {alpha_dsk: {label: 'Alpha DSK demo', settings: alphaPreset}}};
+    const alphaPreset = fromPython('alpha_dsk_preset()'), packStatus = fromPython('pack_status()');
+    demoStatus = {demos: {alpha_dsk: {label: 'Alpha DSK demo', settings: alphaPreset}}, graphics_pack: packStatus};
+    const pack = page.locator('#graphics-pack'), gallery = page.locator('#pack-gallery');
+    await reset(high);
+    assert.equal(await pack.isChecked(), false);
+    assert.equal(await page.locator('#gallery-toggle').isHidden(), true);
+    assert.match(await text('pack-note'), /^Adds 11 graphics as sources \(2 NVDEC decodes; the rest decoded on the CPUs, 1 alpha clip unit\), 7 keys and 11 scenes, which the mixer page lists under Graphics/);
+    assert.match(await text('preset-memory'), /Counts include four keys\.$/);
+    await pack.check();
+    assert.equal(await page.locator('#gallery-toggle').isVisible(), true);
+    // The 192-input show at the limit: the pack's 11 come out of the show's own sources, the total stays 192.
+    assert.equal(await sources.inputValue(), '177');
+    assert.equal(await page.locator('#source-total').textContent(), '192');
+    assert.match(await text('source-limit'), /^Maximum 177 unique sources beside the graphics pack's 11 at 25 fps/);
+    assert.match(await text('preset-memory'), /With the graphics pack, 11 more are its graphics: 177 of 192 inputs are the show's own\.$/);
+    assert.match(await text('engine-split'), / \+ 4 key \+ 11 graphics pack \(2 NVDEC\)\./);
+    assert.equal(await page.locator('#scenes').getAttribute('max'), String(profiles.geforce.max_scenes - 11));
+    const withPack = await apply();
+    assert.equal(withPack.graphics_pack, 'on');
+    assert.equal(withPack.source_count + withPack.dsk.length + 11, 192);
+    assert.match(await text('change-list'), /Graphics pack: Off → On/);
+    await gallery.check();
+    assert.equal((await apply()).graphics_pack, 'gallery');
+    await reset({...withPack, graphics_pack: 'gallery'});
+    assert.deepEqual([await pack.isChecked(), await gallery.isChecked()], [true, true]);
+    // A 10-bit or portrait canvas: off, disabled, the reason as its title and in the note.
+    for (const [control, value] of [['#mode', '10:422'], ['#orientation', 'portrait']]) {
+      await reset({...withPack, graphics_pack: 'on'});
+      await page.locator(control).selectOption(value);
+      assert.deepEqual([await pack.isChecked(), await pack.isDisabled()], [false, true], value);
+      const reason = packStatus.refused[`${await page.locator('#orientation').inputValue()} ${await page.locator('#mode').inputValue()}`];
+      assert.ok(reason && await pack.getAttribute('title') === reason, value);
+      assert.equal(await text('pack-note'), `${reason}.`);
+      assert.equal((await apply()).graphics_pack, 'off');
+    }
+    // The Alpha DSK demo preset: six cameras and the pack with its gallery, every control still editable.
     await reset(low);
-    assert.equal(await page.locator('#show-line').textContent(), '');
     await page.locator('#demo-buttons button', {hasText: 'Alpha DSK demo'}).click();
-    assert.match(await text('show-line'), /^Show: Alpha DSK demo · sources, scenes and keys are fixed/);
-    assert.equal(await sources.isDisabled(), true);
-    assert.equal(await page.locator('#dsk-add').isDisabled(), true);
-    const demo = await apply();
-    assert.deepEqual([demo.show, demo.weights[0], demo.clean_feed, demo.orientation, demo.bit_depth],
-                     ['alpha_dsk', 6, true, 'landscape', 8]);
-    await reset(demo);   // a saved demo setup loads as the demo
-    assert.equal(await page.locator('#demo-buttons button[data-show="alpha_dsk"]').getAttribute('aria-pressed'), 'true');
-    await page.locator('#demo-buttons button', {hasText: 'Generic show'}).click();
     assert.equal(await sources.isDisabled(), false);
-    assert.equal((await apply()).show, 'generic');
+    assert.equal(await page.locator('#dsk-add').isDisabled(), false);
+    assert.equal(await page.locator('#source-total').textContent(), String(6 + 27));
+    const demo = await apply();
+    assert.deepEqual([demo.graphics_pack, demo.weights[0], demo.source_count, demo.scene_count, demo.clean_feed, demo.orientation, demo.bit_depth],
+                     ['gallery', 6, 6, 6, true, 'landscape', 8]);
+    const {graphics_pack: omitted, ...former} = {...demo, show: 'alpha_dsk', scene_count: 1};
+    await reset(former);   // saved as the former fixed demo show
+    assert.deepEqual([await pack.isChecked(), await gallery.isChecked()], [true, true]);
+    assert.equal((await apply()).graphics_pack, 'gallery');
+    // An instance with one alpha clip unit at 60 fps (the T4): the gallery's two do not fit, as the server says.
+    instanceType = 'tesla_t4';
+    await reset(alphaPreset);
+    await page.locator('#fps').selectOption('60');
+    assert.equal(await text('error'), 'The graphics pack with its format gallery needs 2 alpha clip units of CPU decoding at 60 fps; this instance has 1.');
+    assert.equal(await page.locator('#apply').isDisabled(), true);
+    await gallery.uncheck();
+    assert.equal(await text('error'), '');
+    assert.equal((await apply()).graphics_pack, 'on');
+    instanceType = 'geforce';
     assert.deepEqual(errors, []);
     console.log('PASS: Balanced source counts, the maximum total, per-output encodes, NVENC budget and extra aux outputs');
   } finally {

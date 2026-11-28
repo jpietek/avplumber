@@ -365,8 +365,8 @@ ARG AVPLUMBER_REVISION=workspace
 # glvnd needs an ICD naming the NVIDIA EGL library the container runtime
 # mounts; without it eglInitialize fails and the DMA-BUF browser inputs
 # (drm_prime_to_egl_image) cannot import. Pillow and a font: Setup prepares
-# media in this container, and the "Alpha clip" sources and the alpha DSK demo
-# (demos/mixer_alpha) draw their graphics with them (alpha_test_media.py).
+# media in this container, and the "Alpha clip" sources and the graphics pack
+# (demos/mixer/graphics_pack) draw their graphics with them (alpha_test_media.py).
 RUN dnf -y install --setopt=install_weak_deps=False \
         boost-thread \
         libcurl \
