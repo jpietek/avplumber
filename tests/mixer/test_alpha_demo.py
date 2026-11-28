@@ -10,13 +10,14 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import numpy as np
 import pytest
 
 pytest.importorskip("PIL")
 
 from demos.mixer import prepare_demo as base   # noqa: E402
 from demos.mixer import setup_runtime as demo_setup   # noqa: E402
-from demos.mixer_alpha import media, prepare_demo   # noqa: E402
+from demos.mixer_alpha import graphics, media, prepare_demo   # noqa: E402
 from pyplumber.mixer import config as mixer_config   # noqa: E402
 from pyplumber.mixer.gui.setup_runtime import SetupRuntime   # noqa: E402
 
@@ -41,20 +42,41 @@ def scene(doc, scene_id):
 def test_the_show_keys_more_than_four_graphics_each_labelled_at_its_own_size(tmp_path):
     doc, _, cfg = planned(tmp_path)
     keys = doc["dsk"]["keys"]
-    assert len(keys) > 4 and all(k.get("label") for k in keys)
+    assert len(keys) == 7 and all(k.get("label") for k in keys)
     assert [k.id for k in cfg.dsk_keys if k.on] == ["package", "ticker"]
-    # Graphics sit at their own size: a corner, not the whole frame. The stinger alone covers it,
-    # from a half-size file, and the combo sits where it was authored.
+    # Graphics sit at their own size: a corner, not the whole frame; the combo sits where it was authored.
     for key in keys:
-        if key["id"] == "stinger":
-            assert key["dst"] == {"x": 0, "y": 0, "w": 1920, "h": 1080} and key["fit"] == "cover"
-        elif key["id"] != "package":
+        if key["id"] != "package":
             assert "position" in key and "dst" not in key
-    stinger = next(w for w in doc["wipes"] if w["id"] == "stinger")
-    assert stinger["path"].endswith("stinger_prores4444.mov") and stinger["duration_seconds"] == 2
     sponsor = next(k for k in keys if k["id"] == "sponsor")
     assert sponsor["rotation"] == -6 and sponsor["scale"] == 0.75
     assert not cfg.dsk_budget.over
+
+
+def test_the_stinger_is_a_media_wipe_only_selected_first_and_never_a_live_source(tmp_path):
+    doc, _, cfg = planned(tmp_path)
+    assert [w["id"] for w in doc["wipes"]] == ["stinger", "diagonal", "panels"]
+    stinger = doc["wipes"][0]
+    # A new file name for the new drawing: a media dir prepared before does not keep the old one.
+    assert stinger["path"].endswith("/stinger_r2_prores4444.mov") and stinger["duration_seconds"] == 2
+    assert stinger["name"] == "Stinger (ProRes 4444 10-bit)"
+    assert cfg.default_wipe == "stinger" and cfg.transition == "cut"
+    assert all(s["path"] != stinger["path"] and "stinger" not in s["id"] for s in doc["sources"])
+    assert all(k["source"] != stinger["path"] and "stinger" not in k["id"] for k in doc["dsk"]["keys"])
+
+
+def test_the_stinger_is_clear_at_both_ends_and_captioned_only_while_it_covers_the_frame():
+    stinger = graphics.GRAPHICS["stinger"]
+    covered = {}
+    for frames in (stinger.frames(), stinger.frames(0.25)):   # full and short
+        rendered = [stinger.render(n, frames, "ProRes 4444 10-bit - stinger") for n in range(frames)]
+        assert not rendered[0][..., 3].any() and not rendered[-1][..., 3].any()
+        assert rendered[frames // 2][..., 3].min() == 255   # the wipe's cut, under the cover
+        covered[frames] = [n for n, frame in enumerate(rendered) if frame[..., 3].min() == 255]
+        for n, frame in enumerate(rendered):
+            assert (frame != np.asarray(stinger.draw(n / frames))).any() == (n in covered[frames]), n
+    # Covered long enough to read the caption and to hide the cut: from 40 to 60 % of the clip.
+    assert covered[50] == list(range(20, 31))
 
 
 def test_the_graphics_package_is_one_flattened_combo_keyed_and_reused_as_a_scene_layer(tmp_path):
@@ -164,10 +186,12 @@ def probe(path):
     return json.loads(out.stdout)["streams"][0]
 
 
-def first_alpha(path, ffmpeg, size, decoder=()):
-    raw = subprocess.run([ffmpeg, "-v", "error", *decoder, "-i", str(path), "-frames:v", "1", "-f", "rawvideo",
+def alphas(path, ffmpeg, size, decoder=(), frames=None):
+    """The alpha plane of each decoded frame, the first *frames* (None: all)."""
+    count = ["-frames:v", str(frames)] if frames else []
+    raw = subprocess.run([ffmpeg, "-v", "error", *decoder, "-i", str(path), *count, "-f", "rawvideo",
                           "-pix_fmt", "rgba", "-"], capture_output=True, check=True).stdout
-    return memoryview(raw)[3::4].tobytes()[: size[0] * size[1]]
+    return np.frombuffer(raw, np.uint8).reshape(-1, size[1], size[0], 4)[..., 3]
 
 
 def test_generated_files_exist_and_decode_with_alpha(tmp_path, nvenc):
@@ -178,9 +202,9 @@ def test_generated_files_exist_and_decode_with_alpha(tmp_path, nvenc):
     for path, writer in jobs.items():
         if "alpha_demo_" in str(path):   # the cameras are the generic demo's, tested there
             base.ensure_asset(path, writer)
-    graphics = [s for s in doc["sources"] if s.get("alpha")]
-    assert len(graphics) >= len(media.SHOW_FORMATS) + len(media.BASELINE)
-    for source in graphics:
+    with_alpha = [s for s in doc["sources"] if s.get("alpha")]
+    assert len(with_alpha) >= len(media.SHOW_FORMATS) + len(media.BASELINE)
+    for source in with_alpha:
         path = Path(source["path"])
         if "%" in path.name:
             assert sorted(path.parent.iterdir()), source["id"]
@@ -196,6 +220,10 @@ def test_generated_files_exist_and_decode_with_alpha(tmp_path, nvenc):
         assert stream.get("tags", {}).get("alpha_mode") == "1" if webm else stream["pix_fmt"].startswith(ALPHA_PIX), \
             (source["id"], stream)
         decoder = ["-c:v", "libvpx-vp9" if "vp9" in path.name else "libvpx"] if webm else []
-        alpha = first_alpha(path, vpx if webm else ffmpeg, (source["width"], source["height"]), decoder)
+        alpha = alphas(path, vpx if webm else ffmpeg, (source["width"], source["height"]), decoder, frames=1)[0]
         # Real transparency: clear, opaque, and soft edges and translucent plates in between.
-        assert min(alpha) == 0 and max(alpha) >= 250 and any(16 < a < 240 for a in alpha), source["id"]
+        assert alpha.min() == 0 and alpha.max() >= 250 and ((alpha > 16) & (alpha < 240)).any(), source["id"]
+    # The stinger wipe as written: clear first and last frames, opaque at its midpoint (the cut).
+    stinger = alphas(doc["wipes"][0]["path"], ffmpeg, graphics.STINGER_SIZE)
+    assert len(stinger) == graphics.GRAPHICS["stinger"].frames(0.25)
+    assert not stinger[0].any() and not stinger[-1].any() and stinger[len(stinger) // 2].min() >= 250

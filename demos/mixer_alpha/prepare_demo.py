@@ -56,10 +56,13 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg", *, vpx_ffmp
     canvas = doc["canvas"]
     doc["scenes"], doc["dsk"], doc["initial_scene"] = show.build(canvas["width"], canvas["height"], cams, gfx, cards)
     doc["renditions"] = base.with_clean_feed(recipe)
-    # The stinger is also a media wipe: the cut happens at its midpoint, where it covers the frame.
-    stinger = next(s for s in sources if s["id"] == gfx["stinger"]["id"])
-    doc["wipes"].append({"id": "stinger", "name": f"Stinger ({gfx['stinger']['label']})", "path": stinger["path"],
-                         "duration_seconds": info[stinger["id"]]["seconds"]})
+    # The stinger is a media wipe, not a source: it plays once per take and the cut happens at its
+    # midpoint, where it covers the frame. First in the list: the web UI preselects the first wipe
+    # (W, and Auto once a wipe is chosen); control.default_wipe names it to the other control surfaces.
+    doc["wipes"][:0] = [{"id": entry["graphic"], "name": f"{entry['graphic'].capitalize()} ({entry['label']})",
+                         "path": entry["path"], "duration_seconds": entry["seconds"]}
+                        for sid, entry in info.items() if sid.startswith("wipe_")]
+    doc["control"]["default_wipe"] = "stinger"
     if skipped:
         print("Alpha formats left out: " + "; ".join(skipped), flush=True)
     base.apply_scene_edits(doc, recipe.get("scene_edits", {}))
