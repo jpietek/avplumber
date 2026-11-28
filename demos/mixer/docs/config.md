@@ -32,7 +32,25 @@ HLG/PQ require 10-bit storage. Browser graphics are SDR; the compositor converts
 | `input_poll_ms` | unset | unset or `0`: each program compositor is woken by every frame any source gives. A number: it sleeps to its next deadline and looks for frames at most that often in between (and at once for a cut). A tick is drawn at its deadline either way, so with many sources this only removes wake-ups; a source's queue (three frames) must hold what arrives within one interval. Setup uses `16` for the L4 CUarray profile (rates up to 60 fps) |
 | `aux_input_poll_ms` | unset | the AUX buses' input polling interval, independent of `input_poll_ms`. Setup uses `16` ms for the L4 CUarray profile. Buses still wake at their output deadlines and immediately for control changes; polling less often reduces queue checks between ticks. Keep the interval below the fastest subscribed input's frame period |
 | `scene_max_depth` | 4 | how deep [scenes inside scenes](#scenes-inside-scenes) may nest, 1 to 8: a scene with no scene among its items has depth 0 |
+| `flatten_spare` | 0 | free flatten slots, 0 to 8, for scenes flattened while the show runs ([live scene edits](#live-scene-edits)). Each is a pad on every compositor with its fan-out, and one subscription (off until a scene is flattened into it) on the fan-out of every source with alpha; cameras without alpha gain nothing. Setup's shows have 2 |
 | `latency_ms` | 2 frames up to 30 fps, 3 at 50/60 | playout buffer between a source frame's arrival and its tick (80 ms at 25 fps, 50 ms at 60). A frame later than that is skipped and the previous one repeated, so set it just above the worst source jitter; must stay below six frames. `--mixer-latency-ms` on the command line overrides it |
+
+## Live scene edits
+
+Every scene edit the web UI's Scene card offers applies to the running show at once, and Setup keeps it for a restart (`scene_edits`, [recipe.md](recipe.md)). One command does it, also for a script:
+
+```
+mixer.scene_edit {"scene": "studio", "add": {"source": "lower_third_page", "place": "lower_third", "id": "lt", "on": false}}
+mixer.scene_edit {"scene": "studio", "add": {"source": "pip_scene", "place": "custom", "box": {"x": 1240, "y": 60, "w": 640, "h": 360}}}
+mixer.scene_edit {"scene": "studio", "remove": "lt"}
+mixer.scene_edit {"scene": "pip_scene", "flatten": true}
+```
+
+An edit is one change of one scene: `flatten`, an item added (another scene, drawn inline or flattened as its own `flatten` says, or a source with alpha of the show: an upstream key, which Scene keys and `mixer.item` then switch) or an item removed by its id. Places are `full` (a scene where it was authored, 1:1; a source over the whole canvas), `lower_third`, `ticker`, the four corners and `custom` with a `box` of even canvas pixels. `"dry_run": true` only checks. The command answers at once: a refusal is its error and changes nothing; otherwise `{"edit", "state": "applying"}`, and `mixer.scene_edit_status` says how it ended (`applied`, or `failed` with the reason, everything undone) and counts the edits applied. `mixer.scene_edit_options {"scene"}` lists what may be added to a scene, flattened and removed now, each with the reason when not.
+
+What is refused, because the running graph cannot take it without a restart: a scene that would contain itself (the path is named) or nest deeper than `scene_max_depth`; a flattened scene inside a flattened one; a source drawn in one scene more times than the show has pads for it (one per use in one scene, fixed at start); a flattened scene whose size would change (give it a `size`, or add within its bounds); flatten on with no free flatten slot, or for a scene drawing a camera no free slot takes; flatten off while a downstream key draws the scene or `dsk.sources` names it; anything over a layer budget or an AUX bus's `max_layers` (the bus is named); a scene's last item; a second edit while one is being applied.
+
+How it applies: the scenes whose layers change are redefined and the scene slots draw them live. The scene on Program switches at the first frame its new inputs are ready (a removed layer keeps moving until then) or keeps what it showed, and the edit fails, if they are not ready within 1.5 s; the Preview slot loads it again; a take landing meanwhile simply shows the edited scene. A scene flattened live gets its node on a free flatten slot before anything draws it, on demand, and a slot freed is released only once nothing draws it. AUX buses and multiviews follow on their own frame boundary. Program, Preview and each AUX output switch at their own frame; there is no same-frame guarantee across outputs, as there is none for takes. `tests/cuda/smoke_live_scenes.py` checks the pictures against scenes authored with the edits, every frame meanwhile, and that no compositor misses a deadline.
 
 ## renditions
 
@@ -161,7 +179,8 @@ This is how several alpha inputs become one key, a combo: a lower third, a ticke
 - A flattened scene is composed only where its items are, and a key shows only those rectangles, so graphics that span the frame but cover little of it cost what they cover.
 - Fading a flattened key fades the group as one graphic: where its items overlap, the lower one does not show through the upper one as it would if each were a key of its own. Per-item changes go through `mixer.item`.
 - Flatten a scene when it is used more than once per frame (a key and a scene item, several outputs) or to key several inputs as one. Used once, it costs one more pass than drawing its items directly; [doc/mixer.md](../../../doc/mixer.md#flattened-scenes) has the measurements.
-- `mixer.flatten {"scene": "graphics"}` answers whether a scene is flattened. Turning it on or off while the show runs is planned; until then the setting is applied when the show starts.
+- `mixer.flatten {"scene": "graphics"}` answers whether a scene is flattened; with `"flatten": true | false` it turns it on or off while the show runs, as a [live scene edit](#live-scene-edits).
+- A flattened scene's frames arrive on a **flatten slot**: a pad of the scene slots, AUX buses and keyer, built at start. The scenes flattened at start take one each, `canvas.flatten_spare` adds free ones; only the slot's flatten node comes and goes with its scene. A slot takes every source with alpha, and other sources only when its scene is flattened at start and draws them, so a scene flattened live draws sources with alpha and scenes inline of them. In `mixer.scene` and the settings' `inputs` a flattened scene is named by its slot's pad, `~flat<k>`; source and scene ids may not start with `~`.
 
 ### Scenes inside scenes
 

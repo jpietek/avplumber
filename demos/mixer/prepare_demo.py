@@ -536,6 +536,7 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg", *, vpx_ffmp
     if "max_compositor_layers" in recipe:
         doc["max_compositor_layers"] = recipe["max_compositor_layers"]
     scene_edits.apply(doc, recipe.get("scene_edits", {}))   # the operator's Scene card edits
+    doc["canvas"] = {**doc["canvas"], "flatten_spare": spare_flatten_slots(doc)}
     parse(doc)   # the whole show, distinct Janus RTP/RTCP port pairs included
     return doc, jobs, allocation
 
@@ -552,6 +553,27 @@ def with_clean_feed(recipe):
             clean["profile"] = "main" if clean.get("codec") == "hevc_nvenc" else "baseline"
         renditions = [*renditions, clean]
     return renditions
+
+
+# Free flatten slots a Setup show has, so the Scene card can flatten a scene while it runs (config.md,
+# canvas.flatten_spare); fewer where every source with alpha would hand its frames to too many places.
+FLATTEN_SPARE = 2
+
+
+def spare_flatten_slots(doc) -> int:
+    """canvas.flatten_spare for *doc*: the recipe's (FLATTEN_SPARE unless it says), lowered to what the
+    fan-out of every source with alpha has room for (config.MAX_FAN_OUT)."""
+    from pyplumber.mixer.config import ConfigError, MAX_FAN_OUT
+    spare = doc["canvas"].get("flatten_spare", FLATTEN_SPARE)
+    while spare > 0:
+        try:
+            parse({**doc, "canvas": {**doc["canvas"], "flatten_spare": spare}})
+            return spare
+        except ConfigError as exc:
+            if f"at most {MAX_FAN_OUT}" not in str(exc):
+                return spare   # another error: parse(doc) names it
+            spare -= 1
+    return 0
 
 
 def prepare(recipe, media_dir: Path, *, runtime_media_dir=None, ffmpeg="ffmpeg", vpx_ffmpeg=None, progress=None) -> Path:

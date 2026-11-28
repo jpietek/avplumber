@@ -54,9 +54,15 @@ and page buttons let you browse the catalogue. After a completed background take
 becomes the scene that left Program.
 
 **Scene** above the tiles (or **I**) opens the selected scene's card at its tile: what the
-scene contains and what uses it, its flatten, and other scenes to add as its sources; picking
-another tile shows that scene, and Escape closes it. Flatten and scenes as sources are saved
-through Setup and apply when **Reload show** restarts the show.
+scene contains and what uses it, its flatten, and what may be added to it: another scene
+(inline or flattened, as its own flatten says) or a source with alpha of the show (a key: a
+browser page, an alpha clip, a key and fill pair, a flattened scene) at a place (full, lower
+third, ticker, a corner or a custom box), under an id, on or off. Every edit applies live to the
+running show, nothing on air interrupted, also to the scene on Program, Preview or an AUX cell,
+and Setup keeps it for a restart. What cannot be applied live is listed disabled with the
+reason (a scene that would contain itself names the path). An added key is switched and faded
+with **Scene keys**; one added to the scene on Program starts off. Picking another tile shows
+that scene, and Escape closes it.
 
 Choose **Fade / F**, **Dip / D**, or a media wipe (**W**, repeated to cycle the list), then
 press **Auto / Space** to run it. Selecting a transition prepares Auto; it does not take.
