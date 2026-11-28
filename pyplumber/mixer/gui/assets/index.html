@@ -417,6 +417,9 @@
   .again b { font: 600 9.5px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); align-self: center; padding: 0 4px 0 6px; }
   .again button { font-size: 11.5px; padding: 6px 8px; }
   @container (max-width: 760px) { .ctrl { flex-wrap: wrap; } .types { flex: 1 1 100%; } .again { margin-left: auto; } }
+  /* Narrower (a 1512 x 860 window): tighter transition buttons and Auto again without its label (its title says it),
+     so two wipes of the library still show side by side. */
+  @container (max-width: 1040px) { .types > button { padding-inline: 8px; } .wipes .grp { padding: 0 4px 0 8px; } .again b { display: none; } }
   @media (prefers-reduced-motion: reduce) { .key-big:active { transform: none; } }
   .error { margin: 0; padding: 7px 12px; border-radius: 8px; background: var(--pgm-dim); color: #ffb3b5; font-size: 12.5px; }
 
