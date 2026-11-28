@@ -191,10 +191,13 @@ time), and a key that goes on does not restart its clip.
   its label and description, then **Flatten** (a switch: the scene rendered once into one
   transparent picture; locked on, naming the key, while a key uses it), **Used by** (the keys and
   scenes that use it), **Contains** (its items, each with a kind icon: camera or video, source with
-  alpha, browser page, scene inline or flattened) and **Add scene as source** (a picker grouped by
-  how each scene is drawn; one that would contain this scene is listed as refused, with the path,
-  and an edit the server refuses shows its words). An added scene has a remove button. Flatten and a
-  scene's items are fixed while the show runs: Setup saves the edit and it applies when you press
-  **Reload show** (a restart of a few seconds). **?** on the card explains scene re-entry, the
-  tile badges (INLINE, FLAT, KEY) and the icons; a tile's tooltip explains its badges too.
+  alpha, browser page, scene inline or flattened; one with an id can be removed) and **Add scene or
+  key** (another scene, or a source with alpha: a page, a clip, a key and fill, a flattened scene, at
+  full, lower third, ticker, a corner or a custom box, under an id, on or off). Every edit applies
+  live, on Program too, with nothing on air interrupted, and Setup keeps it for a restart: try
+  flattening `gfx_studio_wide` while `gfx_pip_inline` is on Program, or adding a page as a lower
+  third and fading it in with **Scene keys**. What the running show cannot take live is in the
+  lists, disabled, with the reason (a scene that would contain itself names the path); an edit the
+  mixer refuses shows its words. **?** on the card explains scene re-entry, the tile badges (INLINE,
+  FLAT, KEY) and the icons; a tile's tooltip explains its badges too.
   Edits are kept across an Apply; an edit of a scene the new show does not have is dropped.
