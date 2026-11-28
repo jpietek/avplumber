@@ -525,6 +525,7 @@ class Scene:
     size: Optional[Tuple[int, int]] = None   # of that layer; None: the items' bounds
     pin: str = ""                            # flatten.PINS, for the on-demand rendering to come
     label: str = ""
+    description: str = ""                    # what its items are, for an operator: shown, never parsed
 
 
 @dataclass(frozen=True)
@@ -702,7 +703,31 @@ class MixerConfig:
                 "wipe_file": default.path if default else "", "default_wipe": self.default_wipe,
                 "wipes": wipes, **keys,
                 **({"aux_buses": [b.id for b in self.aux_buses]} if self.aux_buses else {}),
-                **({"preview_outputs": previews} if previews else {})}
+                **({"preview_outputs": previews} if previews else {}),
+                **({"scene_info": info} if (info := self.scene_info()) else {})}
+
+    def scene_info(self) -> Dict[str, Dict[str, Any]]:
+        """Per scene with a label, a description, flatten or scenes inside or around it: what a
+        control surface shows about it. Scenes with none of these are left out, so a show of plain
+        generated scenes adds nothing to the settings every page polls."""
+        scene_ids = {sc.id for sc in self.scenes}
+        flat = {sc.id: sc.flatten for sc in self.scenes}
+        uses = {sc.id: list(dict.fromkeys(item.source for item in sc.items if item.source in scene_ids)) for sc in self.scenes}
+        keyed = {}
+        for key in self.dsk_keys:
+            keyed.setdefault(key.source, []).append(key.id)
+        info = {}
+        for sc in self.scenes:
+            used_by = [other for other, children in uses.items() if sc.id in children]
+            entry = {**({"label": sc.label} if sc.label else {}), **({"description": sc.description} if sc.description else {}),
+                     **({"flatten": True} if sc.flatten else {}),
+                     # A key naming a scene flattens it: the toggle shows that it cannot be turned off.
+                     **({"keyed_by": keyed[sc.id]} if sc.id in keyed else {}),
+                     **({"uses": [{"scene": c, "flattened": flat[c]} for c in uses[sc.id]]} if uses[sc.id] else {}),
+                     **({"used_by": used_by} if used_by else {})}
+            if entry:
+                info[sc.id] = entry
+        return info
 
     def dsk_settings(self) -> Dict[str, Any]:
         """What a Keys panel needs beyond the keys: how many it may have, the sources a key may be
@@ -1214,13 +1239,14 @@ def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, i
         named = [item.id for item in items if item.id]
         if len(set(named)) != len(named):
             raise ConfigError(f"{where}: item ids must be unique within the scene")
-        pin, label = sc.get("pin", ""), sc.get("label", "")
-        if pin not in flat.PINS or not isinstance(label, str):
-            raise ConfigError(f"{where}: pin must be one of {flat.PINS[1:]} and label a string")
+        pin, label, description = sc.get("pin", ""), sc.get("label", ""), sc.get("description", "")
+        if pin not in flat.PINS or not isinstance(label, str) or not isinstance(description, str):
+            raise ConfigError(f"{where}: pin must be one of {flat.PINS[1:]}, label and description strings")
         size = sc.get("size")
         if size is not None and (names[i] in flat_ids or names[i] in used_by_items):
             size = flat.declared_size(size, f"scene '{names[i]}'")
-        return Scene(names[i], tuple(items), names[i] in flat_ids, tuple(size) if isinstance(size, list) else size, pin, label)
+        return Scene(names[i], tuple(items), names[i] in flat_ids, tuple(size) if isinstance(size, list) else size, pin, label,
+                     description)
 
     # Children first: the size of a scene, which an item placing it needs, comes from its own items.
     for name in scene_refs.children_first(names, uses):
