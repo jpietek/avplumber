@@ -41,10 +41,10 @@ DEFAULT_FPS = 30
 # Instance-owned: a global (@) device survives shutdown until CUDA static teardown.
 HWACCEL = "mixer_gpu"
 # The fallback chain of a CPU-decoded alpha source (alpha.fallback_layout): a layout the GPU
-# conversion has no reader for goes through swscale to RGBA and FFmpeg's upload. hwupload is
-# allowed here, and only here: the owner's rule for CPU-decoded alpha sources overrides AGENTS.md's
-# "no hwupload" for them, so that nothing that played before the native path stops playing. Pinned,
-# so the upload runs on the mixer's own device (see RGBA_UPLOAD).
+# conversion has no reader for goes through swscale to RGBA and FFmpeg's upload, on the mixer's own
+# device (see RGBA_UPLOAD). hwupload is allowed here, and only here: the owner's rule for CPU-decoded
+# alpha sources overrides AGENTS.md's "no hwupload" for them, so that nothing that played before the
+# native path stops playing.
 ALPHA_UPLOAD = RGBA_UPLOAD
 # NDI (FFmpeg's libndi_newtek, ENABLE_NDI=1 images): source discovery waits this long when opening.
 NDI_INPUT_OPTIONS = {"wait_sources": "5"}

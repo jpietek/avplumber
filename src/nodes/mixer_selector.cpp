@@ -57,6 +57,16 @@ public:
             std::lock_guard<std::mutex> lock(state_->mutex);
             return trace_.json();
         }
+        if (key == "scenes") {
+            // The scenes on Program and Preview, as mixer.status names them, for the mixer's own
+            // Python (mixer.item {"bus"}): a control command answers only its TCP client. Same
+            // lock order as MixerOrchestrator::status().
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            Parameters scenes = {{"pgm_scene", state_->pgm_scene_name}, {"pvw_slot_scene", state_->pvw_slot_scene}};
+            std::lock_guard<std::mutex> feed(state_->preview_mutex);
+            scenes["pvw_scene"] = state_->preview.pvw;
+            return scenes;
+        }
         throw Error("mixer_selector: unknown object: " + key);
     }
 

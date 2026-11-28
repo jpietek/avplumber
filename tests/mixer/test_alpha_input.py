@@ -13,10 +13,12 @@ NDI = {"id": "gfx", "kind": "ndi", "name": "HOST (graphics)", "width": 1920, "he
 
 
 def show(*sources, canvas=None, dsk=None):
-    """A show of the camera, a browser page and *sources*, the first of them blended over the camera."""
+    """A show of the camera, a browser page and *sources*, the first of them over the camera, blended when it has alpha."""
     sources = [{"id": f"alpha{i}", "kind": "video", "width": 1920, "height": 1080, **s} for i, s in enumerate(sources)]
     scene = {"id": "keyed", "items": [CONFIG["scenes"][0]["items"][0],
-                                      *([{"source": sources[0]["id"], "dst": {"x": 0, "y": 0, "w": 1920, "h": 1080}, "blend": True}] if sources else [])]}
+                                      *([{"source": sources[0]["id"], "dst": {"x": 0, "y": 0, "w": 1920, "h": 1080},
+                                         # blend on a source without alpha is an error
+                                         **({"blend": True} if "alpha" in sources[0] else {})}] if sources else [])]}
     return config.parse({"canvas": {**CONFIG["canvas"], **(canvas or {})}, "sources": [*CONFIG["sources"], *sources],
                          "scenes": [scene], "renditions": [{"id": "record", "target": "program.ts"}],
                          **({"dsk": dsk} if dsk else {})})

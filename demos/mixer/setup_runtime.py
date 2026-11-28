@@ -14,7 +14,7 @@ import time
 from typing import Any, Literal, TypedDict
 
 from . import gpu_spec, ndi_senders, prepare_demo
-from .demo_recipe import DSK_PAGES, allocate, generated, resolve_ref, validate_dsk
+from .demo_recipe import DEFAULT_KEYED, DSK_PAGES, KEYED_SHARES, allocate, generated, resolve_ref, validate_dsk, validate_keyed
 from .instance_profiles import INSTANCE_PROFILES, InstanceType, geforce_profile, mxl_sources
 from pyplumber.composition.nodes import MAX_INPUTS
 from pyplumber.mixer.color import TRANSFER_TAGS
@@ -41,6 +41,7 @@ class SetupSettings(TypedDict):
     source_count: int
     scene_count: int
     layout: str
+    keyed_scenes: dict[str, Any]   # demo_recipe.DEFAULT_KEYED's keys: the keyed scenes of the mix
     weights: list[int]
     encodes: dict[str, dict[str, Any]]
     dsk: list[str]
@@ -54,7 +55,7 @@ class SetupSettings(TypedDict):
 
 
 DEFAULT_SETTINGS = SetupSettings(orientation="portrait", fps=60, bit_depth=10, chroma="422",
-                                 source_count=16, scene_count=32, layout="balanced", weights=[8, 4, 2, 0, 2, 0, 0, 0, 0, 0],
+                                 source_count=16, scene_count=32, layout="balanced", keyed_scenes=dict(DEFAULT_KEYED), weights=[8, 4, 2, 0, 2, 0, 0, 0, 0, 0],
                                  encodes={}, dsk=[], dsk_keys=[], clean_feed=False, extra_aux=0, browser_motion="static",
                                  decode_mix="profile", source_thumbnails=False, alpha_format="prores4444")
 # The source types a show is mixed of, by their index in "weights". The table is fixed: a new type
@@ -145,7 +146,7 @@ def current_settings(profile, settings):
     encodes = {o: {"codec": "hevc_nvenc" if o == "hdr" else "h264_nvenc", **e} if isinstance(e, dict) else e
                for o, e in encodes.items()}
     return {"extra_aux": 0, "browser_motion": "static", "decode_mix": "profile", "source_thumbnails": False, "dsk_keys": [],
-            "alpha_format": DEFAULT_SETTINGS["alpha_format"],
+            "alpha_format": DEFAULT_SETTINGS["alpha_format"], "keyed_scenes": dict(DEFAULT_KEYED),
             **{k: v for k, v in settings.items() if k not in ("browser_frame_queue", "browser_ring_size", "bitrate_kbps")},
             "encodes": encodes, **({"weights": [*weights, *[0] * (len(SOURCE_TYPES) - len(weights))]}
                                    if isinstance(weights, list) and 7 <= len(weights) < len(SOURCE_TYPES) else {})}
@@ -222,6 +223,7 @@ def recipe_for(profile, settings):
     dsk = settings["dsk"]
     # Only the pages are sources of their own; the rows key sources the show has anyway.
     validate_dsk(dsk, settings["clean_feed"], settings["dsk_keys"])
+    validate_keyed(settings["keyed_scenes"])
     # Key pages are sources too: they take their share of the same budget. A show above the
     # limit of its rate and canvas is scaled down to it, not refused: switching 110 SDR inputs
     # at 30 fps to a 10-bit canvas keeps the mix at the capacity of the new mode.
@@ -320,8 +322,18 @@ def recipe_for(profile, settings):
         if mode == "balanced":
             layouts.update(pip=3, random=3)
             # An overlay is any source with alpha (a page or an alpha clip) over one without.
-            if counts[4] + counts[ALPHA_WEIGHT] and sum(counts[:4]) + sum(counts[5:ALPHA_WEIGHT]):
-                layouts["alpha_overlay"] = 2
+            keyed = settings["keyed_scenes"]
+            # The sources with alpha of each kind a keyed scene can name (demo_recipe.key_sources).
+            alpha = {"all": counts[4] + counts[ALPHA_WEIGHT], "browser": counts[4], "alpha": counts[ALPHA_WEIGHT]}
+            if KEYED_SHARES[keyed["share"]] and keyed["sources"] != "all":
+                refs = keyed["sources"] if isinstance(keyed["sources"], list) else [f"{keyed['sources']}:0"]
+                short = [r for r in refs if int(r.partition(":")[2]) >= alpha[r.partition(":")[0]]]
+                if short:
+                    raise ValueError(f"Keyed scenes draw {', '.join(short)}, which the show does not have: add browser "
+                                     "or Alpha clip sources, or key every source with alpha")
+            if KEYED_SHARES[keyed["share"]] and alpha["all"] and sum(counts[:4]) + sum(counts[5:ALPHA_WEIGHT]):
+                layouts["alpha_overlay"] = KEYED_SHARES[keyed["share"]]
+                recipe["keyed_scenes"] = {k: v for k, v in keyed.items() if k != "share"}
                 for index in (0, 5, 1, 6, 2, 3, 7, 8):
                     if counts[index]:
                         source = recipe["inputs"][index]

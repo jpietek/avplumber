@@ -667,7 +667,7 @@ class MixerConfig:
                       **({"group": "Thumbnails", "width": r.width, "height": r.height}
                          if b.layout.get("preset") == "source_thumbnails" else {})}
                      for b in self.aux_buses for r in b.renditions if r.target == "janus"]
-        aliases = self.alias_counts
+        aliases, upstream = self.alias_counts, scene_keys(self)
         return {"source_count": len(self.sources), "browser_frame_queue": self.browser_frame_queue,
                 "preview_codecs": preview_codecs, **({"program_outputs": programs} if programs else {}),
                 "canvas": {"width": self.canvas_w, "height": self.canvas_h, "fps": rate_number(self.fps),
@@ -696,6 +696,7 @@ class MixerConfig:
                 "transition": self.transition,
                 "wipe_file": default.path if default else "", "default_wipe": self.default_wipe,
                 "wipes": wipes, **keys,
+                **({"scene_keys": upstream} if upstream else {}),
                 **({"aux_buses": [b.id for b in self.aux_buses]} if self.aux_buses else {}),
                 **({"preview_outputs": previews} if previews else {})}
 
@@ -1522,6 +1523,20 @@ def with_probed_sizes(cfg: MixerConfig, probe=probe_video_size) -> MixerConfig:
     sources = tuple(replace(s, **dict(zip(("width", "height"), probe(s.location))))
                     if s.kind == "video" and not (s.width and s.height) else s for s in cfg.sources)
     return replace(cfg, sources=sources)
+
+
+def scene_keys(cfg: MixerConfig) -> Dict[str, List[Dict[str, Any]]]:
+    """The upstream keys of each scene that has any: its items that blend a source with alpha, in
+    draw order (``z``). A key's on/off belongs to its scene (mixer.item), so one without an ``id``
+    is listed but cannot be switched."""
+    keys: Dict[str, List[Dict[str, Any]]] = {}
+    for scene in cfg.scenes:
+        rows = [{"id": item.id, "source": item.source, "alpha_label": cfg.source(item.source).alpha_label,
+                 "on": item.on, "opacity": item.opacity, "z": z}
+                for z, item in enumerate(scene.items) if item.blend]
+        if rows:
+            keys[scene.id] = rows
+    return keys
 
 
 def scene_layers(cfg: MixerConfig, scene: Scene) -> Dict[str, Dict[str, Any]]:

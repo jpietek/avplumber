@@ -318,6 +318,9 @@ class MixerBridge:
                                   if bus.get("id") in static["aux_layouts"] else bus for bus in buses]
         if state["settings"].get("dsk_keys"):
             state.update(self.keys(timeout))
+        if state["settings"].get("scene_keys"):
+            # Upstream keys' on, opacity and level per scene, which the same scene shows on every bus.
+            state["scene_keys"] = json.loads(self.command("mixer.scene_keys_status", timeout) or "{}")
         if state["settings"].get("audio_sources"):
             state["audio_gain"] = self.audio_gain(timeout)
         if state["settings"].get("audio_processors"):

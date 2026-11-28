@@ -415,7 +415,7 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
         jobs[wipe] = lambda out, pattern=pattern: render_wipe(out, wipe_size, fps, ffmpeg, pattern)
         wipes.append({"id": pattern, "name": name, "path": runtime_path(wipe), "duration_seconds": 2})
     scene_list = scenes(sources, width, height, scene_count, recipe["layouts"], seed,
-                        alpha_background=recipe.get("alpha_background"))
+                        alpha_background=recipe.get("alpha_background"), keyed=recipe.get("keyed_scenes"))
     # The MXL and NDI sources also get one scene each of their own, the first on program at start, so
     # they are easy to find.
     for live in ("ndi", "mxl"):

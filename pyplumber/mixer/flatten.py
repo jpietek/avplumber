@@ -161,11 +161,11 @@ def flat_status(avp, mixer, cfg, items) -> List[Dict[str, Any]]:
 
 
 def register_flatten_commands(avp, mixer, cfg) -> None:
-    """``mixer.flat_status`` (polled), ``mixer.item`` (items.py) and ``mixer.flatten``, the per-scene
-    switch. The switch answers the scene's setting; changing it while the show runs needs the graph
+    """``mixer.flat_status`` (polled), ``mixer.item`` and its status (items.py) and ``mixer.flatten``,
+    the per-scene switch. The switch answers the scene's setting; changing it while the show runs needs the graph
     rebuilt, which this version does only at start, so a change is refused with that reason."""
-    from .items import ItemStates
-    items = ItemStates(avp, mixer, cfg)
+    from .items import register_item_commands
+    items = register_item_commands(avp, mixer, cfg)
 
     def switch(arg: str) -> str:
         request = json.loads(arg)
@@ -179,5 +179,4 @@ def register_flatten_commands(avp, mixer, cfg) -> None:
         return json.dumps({"scene": scene.id, "flatten": now}) + "\n"
 
     avp.registerControlCommand("mixer.flat_status", lambda _arg: json.dumps(flat_status(avp, mixer, cfg, items)) + "\n", True, True)
-    avp.registerControlCommand("mixer.item", lambda arg: json.dumps(items.set(json.loads(arg))) + "\n", True)
     avp.registerControlCommand("mixer.flatten", switch, True)

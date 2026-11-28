@@ -93,6 +93,10 @@ summary { cursor: pointer; }
 <label>Unique sources<input id="sources" type="number" min="1" step="1" value="16"></label>
 <label>Scenes<input id="scenes" type="number" min="1" max="192" step="1" value="32"></label>
 <label>Scene mix<select id="layout"><option value="balanced">Balanced · grids, fullscreen, PiP, random</option><option value="grids">Grids · up to your source count</option><option value="fullscreen">Fullscreen only</option></select></label>
+<label title="Balanced mix only: scenes of video with sources with alpha keyed over it (upstream keys), which transition with their scene">Keyed scenes<select id="keyed-share"><option value="none">None</option><option value="some" selected>Some</option><option value="many">Many</option></select></label>
+<label title="Each key can be switched on and off live in the mixer's Scene keys card">Keys per keyed scene<select id="keyed-keys"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
+<label>Key placement<select id="keyed-placement"><option value="full">Full canvas</option><option value="corners">Full canvas, then the top corners</option><option value="mixed">Mixed</option></select></label>
+<label>Key sources<select id="keyed-sources"><option value="all">Every source with alpha</option><option value="browser">Browser pages</option><option value="alpha">Alpha clips</option></select></label>
 </div>
 <div class="canvas-row"><div><b id="canvas-label"></b><p id="canvas-format"></p><p id="input-size"></p></div></div>
 <p class="hint" id="source-limit"></p>
@@ -460,7 +464,7 @@ function update(){
  const portrait=$('orientation').value==='portrait',width=portrait?sourceHeight:sourceWidth,height=portrait?sourceWidth:sourceHeight;
  currentSettings={orientation:$('orientation').value,fps:rateSetting(rate()),source_count:sourceCount,scene_count:sceneCount,layout:$('layout').value,
    bit_depth,chroma,weights:counts,encodes,dsk:dskPages(),dsk_keys:dskKeys(),clean_feed:clean,extra_aux:extra?integer('extra-aux',0,extraLimit):0,source_thumbnails:$('source-thumbnails').checked,
-   browser_motion:$('browser-motion').value,decode_mix:decodeMix,alpha_format:$('alpha-format').value};
+   browser_motion:$('browser-motion').value,decode_mix:decodeMix,alpha_format:$('alpha-format').value,keyed_scenes:keyedScenes()};
  $('allocation').replaceChildren(...sourceGroups.flatMap(([,indices])=>indices).map(i=>{const span=document.createElement('span');span.style.width=`${100*counts[i]/sourceCount}%`;span.style.background=types[i].color;return span}));
  $('allocation-note').textContent=`${sourceCount} independent inputs. NVDEC: ${counts[0]+counts[1]}/${nvdecLimit(fps)} combined SDR + HDR. Upload: ${counts[5]+2*counts[6]+counts[7]}/${rawUploadUnits(fps)} units (NV12 = 1, P010 = 2${mxlLimit()?', MXL = 1':''}). Capacity depends on codec and content.`;
  $('canvas-label').textContent=`${width} × ${height} · ${label} fps · ${portrait?'portrait':'landscape'}`;
@@ -491,7 +495,23 @@ function showStatus(status){
  $('feedback').textContent=status.message;
  setBusy(['preparing','starting'].includes(status.phase));
 }
+// The keyed scenes of the mix (demo_recipe.DEFAULT_KEYED). A list of sources saved from the API, which the page has no
+// control for, is kept as it is, under an option of its own.
+function keyedScenes(){
+ const sources=$('keyed-sources').value;
+ return {share:$('keyed-share').value,keys:Number($('keyed-keys').value),placement:$('keyed-placement').value,
+         sources:sources==='refs'?JSON.parse($('keyed-sources').selectedOptions[0].dataset.refs):sources};
+}
+function loadKeyed(k={}){
+ $('keyed-share').value=k.share??'some';$('keyed-keys').value=String(k.keys??1);$('keyed-placement').value=k.placement??'full';
+ $('keyed-sources').querySelector('[value="refs"]')?.remove();
+ if(Array.isArray(k.sources)){
+  const option=new Option(k.sources.join(', '),'refs');option.dataset.refs=JSON.stringify(k.sources);$('keyed-sources').append(option);
+ }
+ $('keyed-sources').value=Array.isArray(k.sources)?'refs':k.sources??'all';
+}
 function loadSettings(s){
+ loadKeyed(s.keyed_scenes);
  const depth=s.bit_depth??10;
  $('browser-motion').value=s.browser_motion??'static';$('alpha-format').value=s.alpha_format??'prores4444';
  $('mode').value=`${depth}:${s.chroma??(depth===8?'420':'422')}`;

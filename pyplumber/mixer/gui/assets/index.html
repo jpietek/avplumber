@@ -395,10 +395,28 @@
   .tile { position: relative; display: flex; align-items: center; gap: 9px; border: 0; border-radius: 8px; background: var(--cap); padding: 10px 11px; cursor: pointer; text-align: left; min-width: 0; }
   .tile:hover { background: var(--cap-hi); }
   .tile .n { font: 700 10px var(--mono); color: var(--faint); width: 10px; flex: none; }
-  .tile > span:last-child { font: 500 12.5px var(--mono); }
+  .tile > .nm { font: 500 12.5px var(--mono); }
   .tile.pgm { background: linear-gradient(90deg, rgb(229 72 77 / .32), rgb(229 72 77 / .12)); box-shadow: inset 3px 0 0 var(--pgm); }
   .tile.pvw { background: linear-gradient(90deg, rgb(48 164 108 / .32), rgb(48 164 108 / .12)); box-shadow: inset 3px 0 0 var(--pvw); }
   #scenes.armed .tile:hover { box-shadow: inset 0 0 0 1px var(--accent); }   /* the next pick fills the armed slot */
+  /* Upstream keys: a keyed scene's tile and AUX cell carry its first key's badge and how many keys it has; the
+     tile's is dimmed while every key is off. */
+  .skeys, .ovl .tag i.skeys { display: inline-flex; align-items: center; gap: 2px; font: 600 9.5px var(--mono); font-style: normal; color: var(--muted); white-space: nowrap; }
+  .tile .skeys { margin-left: auto; flex: none; }
+  .tile.keysoff .skeys { opacity: .45; }
+  .ovl .tag i.skeys { font-size: 1em; color: #fff; }
+  /* The Scene keys card: a row per bus, Preview's and Program's scene with its keys, each a switch and an opacity. */
+  .skeyrows { display: grid; gap: 6px; padding: 10px 12px 12px; }
+  .skeyrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+  .skeyrow > b { flex: 0 1 auto; max-width: 14em; font: 700 10px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .skeyrow.pgm > b { color: var(--pgm); } .skeyrow.pvw > b { color: var(--pvw); }
+  .skeyrow > .note { color: var(--faint); font-size: 11px; }
+  .skey { flex: 0 1 15em; position: relative; overflow: hidden; }
+  .skey .take:disabled { cursor: default; opacity: .6; }
+  .skeyrow.pvw .key.on { background: linear-gradient(90deg, rgb(48 164 108 / .28), rgb(48 164 108 / .1)); box-shadow: inset 2px 0 0 var(--pvw); }
+  .skey input { flex: none; width: 56px; margin: 0 8px 0 2px; accent-color: var(--accent); }
+  .skey::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--lvl, 0) * 100%); background: var(--muted); }   /* the level, fading */
+  #skeys-card .rt { margin: 0 0 0 auto; background: var(--well); color: var(--text); }
 
   /* ---------- outputs ---------- */
   /* The outputs share the column's height, so the last one ends with the deck; each picture keeps its aspect inside its screen. */
@@ -526,6 +544,7 @@
         <span class="allkeys"><button class="chip" id="all-take" type="button" aria-keyshortcuts="K" title="All keys: off if any is on, otherwise on, each at its own rate (K)">All</button><button class="rt" id="all-rate" type="button" data-focus="all-rate"></button><kbd class="k" title="K takes all keys">K</kbd></span></header><div class="keys" id="keys"></div></section>
       <section class="panel" id="slots-card" aria-labelledby="slots-title slot-note" hidden><header><span class="lbl" id="slots-title">Slots</span><span class="note" id="slot-note"></span><kbd class="k" id="slot-keys"></kbd></header><div class="slots" id="slots"></div></section>
     </div>
+    <section class="panel" id="skeys-card" aria-label="Scene keys" hidden><header><span class="lbl">Scene keys</span><span class="note" title="A key's state belongs to its scene: the scene shows it alike on Preview, Program and in AUX cells, and keeps it through takes">kept by the scene · alike on PVW, PGM, AUX</span><button class="rt" id="skeys-rate" type="button" data-focus="skeys-rate"></button></header><div class="skeyrows" id="skeys"></div></section>
 
     <section class="panel tp" id="tp" aria-label="Transition">
       <div class="takes">
@@ -1645,9 +1664,88 @@ function assignSlot(slot, scene) {
                  () => { armedSlot = null; });
 }
 
-// Tile order and filter chips follow the demo's scene families; anything else is "Other".
-const GROUPS = [["random", "Random"], ["grid", "Grid"], ["fullscreen", "Fullscreen"], ["pip", "PiP"], ["other", "Other"], ["alpha_overlay", "Browser"]];
-const groupOf = (id) => id.match(/^(random|grid|fullscreen|pip|alpha_overlay)_/)?.[1] || "other";
+/* ---------- scene keys (upstream keys) ---------- */
+// settings.scene_keys: per scene, its items that blend a source with alpha, in draw order; state.scene_keys
+// (mixer.scene_keys_status) has their state now. That state belongs to the scene, not to a bus or a slot: the scene
+// shows it alike on Preview, Program and in AUX cells, and keeps it through takes.
+const keyedScene = (scene) => Boolean(settings().scene_keys?.[scene]);
+const sceneKeyList = (scene) => state?.scene_keys?.scenes?.[scene] || settings().scene_keys?.[scene] || [];
+// A key's badge: its source's entry of settings.alpha_sources, or what the key row says of it.
+const keyBadge = (key) => alphaBadge(alphaSource(key.source) || {id: key.source, alpha_label: key.alpha_label});
+// A keyed scene's mark: its first key's badge and the number of keys, the keys in its tip.
+function keyMark(scene, className) {
+  const keys = sceneKeyList(scene);
+  if (!keys.length) return null;
+  const mark = el("i", className);
+  mark.append(keyBadge(keys[0]), ...(keys.length > 1 ? [el("b", "", `×${keys.length}`)] : []));
+  mark.title = [`${scene}: ${keys.length} upstream key${keys.length > 1 ? "s" : ""}`,
+                ...keys.map((k) => `${k.id || "(no id)"} · ${k.source} · ${alphaLabel(k)[0]}${k.on ? "" : " · off"}`)].join("\n");
+  return mark;
+}
+// What the card's switches fade over: this browser's choice, else the show's key fade (dsk fade_seconds).
+let sceneKeyRate = store.get("sceneKeyRate", null);
+const sceneKeyRateNow = () => sceneKeyRate ?? settings().dsk_fade_seconds ?? 0.4;
+function setSceneKeyRate(seconds) { store.set("sceneKeyRate", sceneKeyRate = seconds); renderSceneKeys(); }
+$("skeys-rate").onclick = () => fps() && setSceneKeyRate((nextPreset(sceneKeyRateNow()) ?? 0) / fps());
+wheelSteps($("skeys-rate"), (n) => fps() && setSceneKeyRate(clampFrames(frames(sceneKeyRateNow()) + n) / fps()));
+$("skeys-rate").title = "What a scene key's switch fades over · click: next preset (cut, ¼ s, ½ s, 1 s) · wheel: a frame, with Shift: a second";
+// An opacity slider sends steps while it moves, the last one always; the card is not rebuilt under a held slider.
+// The hold ends with the pointer, not with `change`: change fires only for a new value, so a press released where it
+// started would keep the card frozen on old scenes. On the window, because a release off the slider goes elsewhere.
+let sliderHeld = false, opacityTimer = 0;
+for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => { sliderHeld = false; }, true);
+function sendOpacity(scene, item, opacity) {
+  clearTimeout(opacityTimer);
+  opacityTimer = setTimeout(() => command({command: "item", scene, item, opacity}), 60);
+}
+function renderSceneKeys() {
+  const keyed = settings().scene_keys, {pgm_scene: pgm, pvw_scene: pvw} = state?.status || {};
+  $("skeys-card").hidden = !keyed;
+  if (!keyed) return;
+  const rate = sceneKeyRateNow();
+  $("skeys-rate").textContent = keyRateText(rate);
+  // Preview's scene, then Program's; one row when both buses show the same scene.
+  const rows = [["pvw", pvw], ["pgm", pgm]].filter(([bus, scene]) => scene && !(bus === "pvw" && scene === pgm));
+  const shown = rows.map(([bus, scene]) => [bus, scene, sceneKeyList(scene).map((k) => [k.id, k.source, k.on, k.opacity, k.level])]);
+  if (sliderHeld || !changed($("skeys"), [shown, rate])) return;
+  rebuild($("skeys"), rows.map(([bus, scene]) => {
+    const row = el("div", `skeyrow ${bus}`), keys = sceneKeyList(scene);
+    const name = el("b", bus, `${bus === "pgm" && pvw === pgm ? "PGM · PVW" : bus.toUpperCase()} · ${scene}`);
+    name.title = scene;
+    row.append(name, ...(keys.length ? keys.map((k) => sceneKeyBox(bus, scene, k, rate)) : [el("span", "note", "no keys")]));
+    return row;
+  }));
+}
+function sceneKeyBox(bus, scene, k, rate) {
+  const box = el("div", k.on ? "key skey on" : "key skey"), take = el("button", "take"), level = el("input");
+  box.style.setProperty("--lvl", k.level ?? (k.on ? 1 : 0));
+  take.type = "button";
+  take.dataset.focus = `${bus}:${k.id || k.z}`;
+  take.disabled = level.disabled = !k.id;
+  take.setAttribute("aria-pressed", String(Boolean(k.on)));
+  take.append(keyBadge(k), el("span", "", k.id || k.source));
+  take.title = k.id ? `${scene} / ${k.id} · ${k.source} · ${k.on ? "off" : "on"} at ${keyRateText(rate)} · Shift: cut · ` +
+    "the scene keeps it through takes, alike on every bus" : `${k.source}: give the item an id in the show to switch it here`;
+  take.onclick = (e) => {
+    box.classList.toggle("on", !k.on);   // shown at once; the next poll has the mixer's answer
+    command({command: "item", scene, item: k.id, on: !k.on, fade_seconds: e.shiftKey ? 0 : rate, curve: curves.fade.value});
+  };
+  Object.assign(level, {type: "range", min: "0", max: "100", step: "5", value: String(Math.round((k.opacity ?? 1) * 100))});
+  level.dataset.focus = `${bus}:${k.id || k.z}:opacity`;
+  level.setAttribute("aria-label", `${k.id || k.source} opacity`);
+  level.title = `${k.id || k.source} opacity ${level.value} %`;
+  level.onpointerdown = () => { sliderHeld = true; };
+  level.oninput = () => { level.title = `${k.id} opacity ${level.value} %`; sendOpacity(scene, k.id, Number(level.value) / 100); };
+  box.append(take, level);
+  return box;
+}
+
+// Tile order and filter chips follow the demo's scene families; anything else is "Other". Keyed scenes, those with
+// upstream keys (settings.scene_keys), are a group of their own whatever their name; a mixer that does not list them
+// still has the demo's overlay family, which is keyed by construction.
+const GROUPS = [["random", "Random"], ["grid", "Grid"], ["fullscreen", "Fullscreen"], ["pip", "PiP"], ["other", "Other"], ["keyed", "Keyed"]];
+const groupOf = (id) => (settings().scene_keys ? keyedScene(id) : id.startsWith("alpha_overlay_")) ? "keyed"
+  : id.match(/^(random|grid|fullscreen|pip)_/)?.[1] || "other";
 const groupRank = (id) => GROUPS.findIndex(([g]) => g === groupOf(id));
 function renderChips() {
   const counts = GROUPS.map(([g, name]) => [g, name, scenes.filter((s) => groupOf(s.id) === g).length]).filter(([, , n]) => n);
@@ -1657,7 +1755,7 @@ function renderChips() {
     const chip = el("button", "", `${name} `);
     chip.type = "button";
     chip.dataset.focus = g;
-    chip.title = `${n} scenes${g === "alpha_overlay" ? " · HTML overlay pages keyed over video" : ""}`;
+    chip.title = `${n} scenes${g === "keyed" ? " · with upstream keys: sources with alpha over the scene" : ""}`;
     chip.setAttribute("aria-pressed", String(filter === g));
     chip.append(el("span", "mono", String(n)));
     chip.onclick = () => { filter = g; store.set("filter", g); scenePage = 0; renderChips(); renderScenes(); };
@@ -1715,12 +1813,12 @@ function renderScenes() {
   visible = shownIds.slice(first, first + pageSize);
   $("count").textContent = shownIds.length ? `${first + 1}–${first + visible.length} of ${shownIds.length}` : "";
   renderPages(pages);
-  if (changed($("scenes"), [visible, first])) {
+  if (changed($("scenes"), [visible, first, settings().scene_keys])) {
     $("scenes").replaceChildren(...visible.map((id, i) => {
       const tile = el("button", "tile");
       tile.type = "button";
       tile.dataset.scene = id;
-      tile.append(el("span", "n", i < 9 ? String(i + 1) : ""), sceneName(id));
+      tile.append(el("span", "n", i < 9 ? String(i + 1) : ""), sceneName(id), ...[keyMark(id, "skeys")].filter(Boolean));
       // Give the focus back: a focused tile would take Space as another click on itself.
       tile.onclick = () => { pick(id); restFocus(); };
       return tile;
@@ -1730,6 +1828,7 @@ function renderScenes() {
   for (const tile of $("scenes").children) {
     tile.classList.toggle("pgm", tile.dataset.scene === pgm);
     tile.classList.toggle("pvw", tile.dataset.scene === pvw && pvw !== pgm);
+    tile.classList.toggle("keysoff", keyedScene(tile.dataset.scene) && !sceneKeyList(tile.dataset.scene).some((k) => k.on));
   }
 }
 /* ---------- top strip ---------- */
@@ -2343,12 +2442,15 @@ function renderOverlay(v, aux, [cw, ch], note) {
   for (const cell of aux?.cells || []) {
     if (cell.role === "source") items.push({r: cell, text: cell.id, kind: cell.id.startsWith("dsk_") ? "key" : KIND_TAGS[cell.kind] || cell.kind,
                                             alpha: alphaSource(cell.id)});
-    else if (cell.role === "slot") items.push({r: cell, text: `M${cell.slot + 1} · ${aux.scenes[cell.slot] || "—"}`});
-    else items.push({r: cell, box: cell.role, text: `${cell.role.toUpperCase()} · ${(cell.role === "pgm" ? status.pgm_scene : aux.pvw_scene) || "—"}`});
+    else if (cell.role === "slot") items.push({r: cell, text: `M${cell.slot + 1} · ${aux.scenes[cell.slot] || "—"}`, scene: aux.scenes[cell.slot]});
+    else {
+      const scene = cell.role === "pgm" ? status.pgm_scene : aux.pvw_scene;
+      items.push({r: cell, box: cell.role, text: `${cell.role.toUpperCase()} · ${scene || "—"}`, scene});
+    }
   }
   if (!changed(v.ovl, [items, cw, ch, note])) return;
   const pct = (n, of) => `${n / of * 100}%`;
-  v.ovl.replaceChildren(...items.flatMap(({r, box, text, kind, alpha}) => {
+  v.ovl.replaceChildren(...items.flatMap(({r, box, text, kind, alpha, scene}) => {
     const nodes = [];
     if (box) {
       const b = el("div", `box ${box}`);
@@ -2360,6 +2462,8 @@ function renderOverlay(v, aux, [cw, ch], note) {
                               maxWidth: `calc(${pct(r.w, cw)} - 3px)`});
     if (kind) tag.append(el("i", "", kind));
     if (alpha) tag.append(alphaBadge(alpha));
+    const keyed = scene && keyMark(scene, "skeys");   // a keyed scene's cell: its keys follow the scene's state
+    if (keyed) tag.append(keyed);
     nodes.push(tag);
     return nodes;
   }), ...(note ? [el("p", "", note)] : []));
@@ -2596,7 +2700,7 @@ function render() {
   if (!selected || !scenes.some((scene) => scene.id === selected)) selected = status.pvw_scene || status.pgm_scene || "";
   applySettings(s);
   layoutWall();   // first: the slots widget and the page keys follow what the viewers show
-  renderCounts(); renderMeters(); renderHost(); renderWipeCache(); renderBuses(); renderFtb(); renderKeys(); renderNext(); renderSlots(); renderChips(); renderScenes();
+  renderCounts(); renderMeters(); renderHost(); renderWipeCache(); renderBuses(); renderFtb(); renderKeys(); renderNext(); renderSlots(); renderSceneKeys(); renderChips(); renderScenes();
   observeCuts(); renderLatency(); renderHint();
 }
 // Every shortcut, in the strip's ⌨ tip; Shift and a digit only while there are slots to assign.
