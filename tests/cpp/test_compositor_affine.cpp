@@ -309,14 +309,17 @@ static void entry_selection() {
                      : k.unit_taps ? CompositeEntry::YuvUnitFilter : CompositeEntry::YuvWideFilter;
             assert(compositeEntry(k, planes) == want);
         }
-        // A table with an alpha layer (yuva) takes the alpha entries whatever else it holds; an
-        // alpha canvas (alpha_out) the flatten pair. Neither changes a table without them (above).
+        // A table with an alpha layer (yuva) takes the alpha entries whatever else it holds: under a
+        // filter, YuvaFilter unless it also holds a transformed, packed or faded layer, which only the
+        // flatten pair draws with it. An alpha canvas (alpha_out) takes the flatten pair or its lean
+        // twin. Neither changes a table without them (above).
         for (bool affine : {false, true}) {
             TableKinds alpha = k;
             alpha.affine = affine;
             alpha.yuva = true;
             assert(compositeEntry(alpha, 1) == CompositeEntry::Packed4);
-            assert(compositeEntry(alpha, 2) == (affine || k.filter ? CompositeEntry::Flatten
+            assert(compositeEntry(alpha, 2) == (k.filter && !affine && !k.rgb && !k.fade ? CompositeEntry::YuvaFilter
+                                                 : affine || k.filter ? CompositeEntry::Flatten
                                                  : k.rgb || k.fade ? CompositeEntry::YuvaRgb : CompositeEntry::Yuva));
             for (bool yuva : {false, true}) {
                 alpha.yuva = yuva;
@@ -355,7 +358,8 @@ static void entry_selection() {
                              CompositeEntry::YuvUnitFilter,
                              CompositeEntry::Filter, CompositeEntry::RgbFilter, CompositeEntry::LinearLight,
                              CompositeEntry::YuvAffine, CompositeEntry::Affine, CompositeEntry::Yuva,
-                             CompositeEntry::YuvaRgb, CompositeEntry::Flatten, CompositeEntry::FlattenLean}) {
+                             CompositeEntry::YuvaRgb, CompositeEntry::YuvaFilter, CompositeEntry::Flatten,
+                             CompositeEntry::FlattenLean}) {
         assert(avp::mixer::interleavedGrid(e) == (e == CompositeEntry::Filter || e == CompositeEntry::RgbFilter ||
                                                   e == CompositeEntry::LinearLight));
         // Only the flatten pair is two kernels, one per plane.

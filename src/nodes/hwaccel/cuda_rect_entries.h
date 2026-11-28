@@ -9,7 +9,7 @@ namespace avp::mixer {
 
 enum class CompositeEntry {
     Packed4, Yuv, YuvArray, Full, Array, Opacity, OpacityArray, YuvFilter, YuvArrayFilter, YuvWideFilter, YuvUnitFilter,
-    Filter, RgbFilter, LinearLight, YuvAffine, Affine, Yuva, YuvaRgb, Flatten, FlattenLean
+    Filter, RgbFilter, LinearLight, YuvAffine, Affine, Yuva, YuvaRgb, YuvaFilter, Flatten, FlattenLean
 };
 
 /// What a table holds: packed RGB(A) layers, faded keys, CUarray sources, filtered or demoted
@@ -29,13 +29,15 @@ struct TableKinds {
 /// the entry it always took; the affine entries draw every kind, the lean one YUV from linear buffers.
 inline CompositeEntry compositeEntry(const TableKinds &k, int planes) {
     if (planes == 1) return CompositeEntry::Packed4;
-    // An alpha canvas, or an alpha layer under a filter or transformed: the one entry that does
-    // everything (every filter, packed layers included, and transformed layers; it draws
-    // linear_light layers on their codes and CUarray planes with exact taps, as the affine entries
-    // do); an alpha canvas of bilinear, untransformed layers, its lean twin. Alpha layers drawn
-    // bilinear have their own two, lean and beside packed layers. A table without an alpha layer
-    // takes the entry below it always took.
+    // An alpha canvas, or an alpha layer beside a transformed layer or a packed one under a filter:
+    // the one entry that does everything (every filter, packed layers included, and transformed
+    // layers; it draws linear_light layers on their codes and CUarray planes with exact taps, as the
+    // affine entries do); an alpha canvas of bilinear, untransformed layers, its lean twin. Alpha
+    // layers beside YUV layers under a filter (or under one themselves) have YuvaFilter, which also
+    // takes CUarray planes' exact taps; drawn bilinear, they have their own two, lean and beside
+    // packed layers. A table without an alpha layer takes the entry below it always took.
     if (k.alpha_out) return k.affine || k.filter ? CompositeEntry::Flatten : CompositeEntry::FlattenLean;
+    if (k.yuva && k.filter && !k.affine && !k.rgb && !k.fade) return CompositeEntry::YuvaFilter;
     if (k.yuva && (k.affine || k.filter)) return CompositeEntry::Flatten;
     if (k.yuva) return k.rgb || k.fade ? CompositeEntry::YuvaRgb : CompositeEntry::Yuva;
     if (k.affine) return !k.rgb && !k.array && !k.fade ? CompositeEntry::YuvAffine : CompositeEntry::Affine;

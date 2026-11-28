@@ -158,7 +158,19 @@ INLINE void put8(const AvpAlphaTarget &T, int plane, int row, int index, int wid
 // interlaced frame), so it writes Y, A, CbCr and Ac without reading a pixel twice. A chroma pair
 // is the mean of its pixels' shaped chroma, and Ac the mean of their alpha: the coverage the pair
 // was shaped with, which is the block the compositor's packed path averages too.
-extern "C" __global__ void alpha_to_yuva(AvpAlphaReader R, AvpAlphaTarget T)
+//
+// Two forms of the row loop, one per entry, each the faster for its targets (the same codes):
+// kBuffered shapes a row's 8 pixels first and skips the arithmetic of 8 transparent ones together
+// (alpha_to_yuva, SDR targets); the fused form shapes and rounds each pixel in turn (alpha_to_yuva_hdr,
+// PQ and HLG targets). ptxas compiles the whole kernel differently around the buffered pixels: an
+// SDR conversion is a fifth faster with them, a PQ or HLG one 9 to 14 % slower on a frame covered
+// everywhere, its transfer arithmetic then held across the buffer (RTX 5080, 1080p,
+// tests/cuda/bench_alpha_convert.cu). The fused form keeps HDR targets' worst case, a full-frame
+// clip, at its cost before the buffer, and gives up the buffer's gain on mostly transparent PQ
+// graphics (66 against 83 us). A test of the transfer inside one kernel costs both, so the host
+// picks the entry (alphaYuvaHdr).
+template <bool kBuffered>
+INLINE void yuvaLayer(const AvpAlphaReader &R, const AvpAlphaTarget &T)
 {
     const int x = (blockIdx.x * blockDim.x + threadIdx.x) * 8;
     const int chroma = blockIdx.y * blockDim.y + threadIdx.y;
@@ -172,25 +184,32 @@ extern "C" __global__ void alpha_to_yuva(AvpAlphaReader R, AvpAlphaTarget T)
     for (int r = 0; r < rows; r++) {
         const int row = r ? second : first;
         uint32_t luma[8], alpha[8];
-        Shaped pixels[8];
-        float shown = 0.0f;
-        for (int i = 0; i < 8; i++) {
-            pixels[i] = shaped(R, T, x + i, row);
-            shown += pixels[i].a;
-        }
-        total += shown;
-        if (shown <= 0.0f) {
+        const auto put = [&](int i, const Shaped &s) {
+            cb[i / 2] += s.cb, cr[i / 2] += s.cr, ac[i / 2] += s.a;
+            luma[i] = codeOf(T, (16.0f + s.y) * scale);
+            alpha[i] = codeOf(T, s.a * opaque);
+        };
+        if (kBuffered) {
+            Shaped pixels[8];
+            float shown = 0.0f;
+            for (int i = 0; i < 8; i++) {
+                pixels[i] = shaped(R, T, x + i, row);
+                shown += pixels[i].a;
+            }
+            total += shown;
             // Eight transparent pixels are black with no coverage and add nothing to their pairs:
-            // the codes the lines below would round to, without their arithmetic. Most of a
-            // graphic's frame is that: a quarter less for its conversion. Decided for the eight
-            // together: a test per pixel costs an opaque frame more than it had cost before.
-            for (int i = 0; i < 8; i++) luma[i] = black, alpha[i] = 0;
+            // the codes put() would round to, without its arithmetic. Most of a graphic's frame is
+            // that: a quarter less for its conversion. Decided for the eight together: a test per
+            // pixel costs an opaque frame more than it had cost before.
+            if (shown <= 0.0f)
+                for (int i = 0; i < 8; i++) luma[i] = black, alpha[i] = 0;
+            else
+                for (int i = 0; i < 8; i++) put(i, pixels[i]);
         } else {
             for (int i = 0; i < 8; i++) {
-                const Shaped &s = pixels[i];
-                cb[i / 2] += s.cb, cr[i / 2] += s.cr, ac[i / 2] += s.a;
-                luma[i] = codeOf(T, (16.0f + s.y) * scale);
-                alpha[i] = codeOf(T, s.a * opaque);
+                const Shaped s = shaped(R, T, x + i, row);
+                total += s.a;
+                put(i, s);
             }
         }
         if (r && second == first) break;   // a last odd row counts twice and is written once
@@ -220,3 +239,16 @@ extern "C" __global__ void alpha_to_yuva(AvpAlphaReader R, AvpAlphaTarget T)
         else reinterpret_cast<uint16_t *>(at)[pair] = static_cast<uint16_t>(coverage[pair]);
     }
 }
+
+extern "C" __global__ void alpha_to_yuva(AvpAlphaReader R, AvpAlphaTarget T) { yuvaLayer<true>(R, T); }
+extern "C" __global__ void alpha_to_yuva_hdr(AvpAlphaReader R, AvpAlphaTarget T) { yuvaLayer<false>(R, T); }
+
+#ifdef AVP_ALPHA_HOST
+// For the kernel tests and benches, which build this file into their binary: the entry the
+// converter (AlphaConverter.hpp) launches for `T`, or the other one (`other`).
+static void alphaToYuva(dim3 grid, dim3 block, const AvpAlphaReader &R, const AvpAlphaTarget &T, bool other = false)
+{
+    if (avp::mixer::alphaYuvaHdr(T) != other) alpha_to_yuva_hdr<<<grid, block>>>(R, T);
+    else alpha_to_yuva<<<grid, block>>>(R, T);
+}
+#endif

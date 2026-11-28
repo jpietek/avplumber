@@ -325,7 +325,11 @@ Each bus has an `id`, layouts, scene assignments and Janus renditions (`port`, o
   FFmpeg with libvpx (`alpha.decoder: "libvpx-vp9"`). Converted sources are stored as `canvas.alpha_layer` says:
   `auto` (the default) is `yuva` on `p010le`/`p210le` and `bgra` on `nv12`/`nv16`. `bgra` is 8-bit premultiplied,
   so a 10- or 12-bit ProRes 4444 loses its extra bits and a key on a 10-bit canvas lands up to 2 to 3.5 codes off;
-  `yuva` stores the canvas's own format with alpha planes, within one code. A `yuva` source placed 1:1 moves to
+  `yuva` stores the canvas's own format with alpha planes: a keyed sample within one code of the nearest code to
+  the exact blend (at most 1.4 codes from the exact value: the layer is stored at canvas depth), and where soft keys
+  overlap a few samples in ten thousand up to two. A turned `yuva` key costs about a quarter more GPU than a turned
+  `bgra` one, and a graphic cut to its box over a scaled picture about an eighth more (doc/mixer.md, "Keys by canvas
+  format"); set `bgra` on a 10-bit show that prefers that cost to the accuracy. A `yuva` source placed 1:1 moves to
   an even x (and y on 4:2:0) by at most one pixel. Keys draw on every `working_format` (`nv12`, `nv16`, `p010le`,
   `p210le`).
 
