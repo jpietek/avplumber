@@ -71,6 +71,7 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
     struct HeldOccupancy {
         avp::mixer::HeldPicture picture;   // the frame `occ` was reduced from, or found not worth reducing
         CudaRectDraw::AlphaOccupancy occ;
+        bool resampled = false;            // whether a key drew it resampled then (updateOccupancy)
     };
     std::vector<HeldOccupancy> occupancy_;
     bool occupancy_held_ = false;   // some entry holds a frame
@@ -269,12 +270,22 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
     void updateOccupancy(const std::vector<LayerSpec> &layers, const std::vector<const av::VideoFrame *> &sources) {
         if (!occupancy_enabled_) return;
         const auto &cv = draw_.canvas();
-        std::vector<bool> large(source_edges_.size(), false);
+        std::vector<bool> large(source_edges_.size(), false), resampled(source_edges_.size(), false);
         for (size_t l = 0; l < layers.size() && l < draw_input_.size(); ++l) {
             if (draw_input_[l] < 0 || l == program_layer_) continue;
             const LayerSpec &L = layers[l];
             const int64_t w = L.dst_w > 0 ? L.dst_w : cv.width, h = L.dst_h > 0 ? L.dst_h : cv.height;
-            if (w * h * 8 >= int64_t(cv.width) * cv.height) large[size_t(draw_input_[l])] = true;
+            const size_t input = size_t(draw_input_[l]);
+            if (w * h * 8 >= int64_t(cv.width) * cv.height) large[input] = true;
+            // Scaled, filtered or transformed: CudaRectDraw::splitAlphaLayers cuts only a 1:1 copy to
+            // the rectangles its frame names, so such a key takes the occupancy instead.
+            const AVFrame *f = input < sources.size() && sources[input] ? sources[input]->raw() : nullptr;
+            LayerSpec sized = L;   // the crop as resolveDrawOps gives it: the frame when none is set
+            if (sized.crop_w <= 0 && f) sized.crop_w = f->width;
+            if (sized.crop_h <= 0 && f) sized.crop_h = f->height;
+            if (avp::mixer::needsTransform(L) || avp::mixer::drawFilter(sized) != avp::mixer::ScaleFilter::Bilinear ||
+                (L.dst_w > 0 && (L.dst_w != sized.crop_w || L.dst_h != sized.crop_h)))
+                resampled[input] = true;
         }
         std::vector<std::pair<const AVFrame *, CudaRectDraw::AlphaOccupancy>> occupancy;
         occupancy_held_ = false;
@@ -287,18 +298,18 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
             const AVFrame *f = sources[i]->raw();
             occupancy_held_ = true;
             // The same picture again (a still, a flattened scene nothing changed in) keeps its map.
-            if (!held.picture.shows(f)) {
+            if (!held.picture.shows(f) || held.resampled != resampled[i]) {
                 try {
                     // A frame that names where it drew (a flattened scene) is cut to those
-                    // rectangles by the draw itself: reducing it as well costs more than the
-                    // tiles inside them it would cull.
+                    // rectangles by the draw itself where the key copies it 1:1: reducing it as
+                    // well costs more than the tiles inside them it would cull.
                     std::vector<avp::mixer::RectViewport> rects;
                     const AVDictionaryEntry *named = av_dict_get(f->metadata, avp::mixer::kAlphaRectsKey, nullptr, 0);
-                    const bool cut = named && avp::mixer::parseViewports(named->value, rects) &&
+                    const bool cut = !resampled[i] && named && avp::mixer::parseViewports(named->value, rects) &&
                                      !(rects.size() == 1 && rects[0].w >= f->width && rects[0].h >= f->height);
                     draw_.ensureDevice();
                     held = {avp::mixer::HeldPicture(*sources[i]),
-                            cut ? CudaRectDraw::AlphaOccupancy{} : draw_.occupancy(draw_.stream(), i, f)};
+                            cut ? CudaRectDraw::AlphaOccupancy{} : draw_.occupancy(draw_.stream(), i, f), resampled[i]};
                 } catch (const std::exception &e) {
                     // Culling only saves work: without it every tile is drawn, as before.
                     logstream << "mixer_keyer: alpha occupancy off: " << e.what();
