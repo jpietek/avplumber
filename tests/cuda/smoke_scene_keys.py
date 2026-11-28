@@ -1,9 +1,11 @@
 """NVIDIA host smoke: upstream keys, every alpha input kind as a layer of a scene, through the slot
-compositors' cut, fade, wipe and move, and switched live by bus.
+compositors' cut, fade, dip, wipe and move, and switched live by bus.
 
 Every kind is made from one picture with alpha whose colour under alpha 0 is magenta (the trap): a
-QuickTime Animation clip (argb), a ProRes 4444 clip (yuva444p), a PNG still, a PNG sequence, a key
-and fill pair (two H.264 files) and a combo (a flattened scene of the clip and the still). Each is
+QuickTime Animation clip (argb), a raw bgra clip, a ProRes 4444 clip (yuva444p), a PNG still, a PNG
+sequence, a key and fill pair (two H.264 files) and a combo (a flattened scene of the clip and the
+still). The bgra clip stands in for an NDI receiver's frame layout (the same packed upload), not
+for NDI's receive chain, which needs an FFmpeg with NDI. Browser pages are not here. Each is
 keyed over a camera at 1:1 and at half size; the program is tapped and downloaded (the download is
 the verification boundary only).
 
@@ -12,7 +14,8 @@ the verification boundary only).
     (SDR; on PQ the graphic's colour conversion is not modelled here);
     outside the key and where its alpha is 0 the camera is unchanged, bit for bit; no magenta;
   - a cut lands on the keyed picture; every frame of a fade and of a wipe into the keyed scene lies
-    between the two scenes' pictures, and the wipe ends on the keyed picture;
+    between the two scenes' pictures, and the wipe ends on the keyed picture; a dip through black
+    darkens the key's box below both scenes, shows no magenta and ends on the keyed picture;
   - a key at the same place in both scenes of a move stays bit-identical where it is opaque while
     the background moves, and a key gliding between two places gives the same pictures whether the
     items have ids on both sides, on neither or on one;
@@ -47,8 +50,8 @@ W, H, FPS = 1280, 720, 25
 GW, GH = 320, 96                   # the graphic: a soft-edged box over magenta at alpha 0
 AT = (480, 480)                    # where a 1:1 key sits (even: on the chroma grid)
 HALF_AT = (100, 100)               # and a half-size one
-LOSSLESS = ("qtrle", "png", "seq", "combo")   # the combo: the clip and the still, flattened
-KINDS = ("qtrle", "prores", "png", "seq", "keyfill", "combo")
+LOSSLESS = ("qtrle", "bgra", "png", "seq", "combo")   # the combo: the clip and the still, flattened
+KINDS = ("qtrle", "bgra", "prores", "png", "seq", "keyfill", "combo")
 MAGENTA = 190                      # Cb and Cr above this (8-bit) are magenta's, which no scene here has otherwise
 
 
@@ -85,6 +88,7 @@ def make_media(root: Path) -> list:
     rgba = graphic()
     (root / "seq").mkdir()
     ffmpeg("-c:v", "qtrle", "-pix_fmt", "argb", str(root / "g.mov"), raw=rgba)
+    ffmpeg("-c:v", "rawvideo", "-pix_fmt", "bgra", str(root / "g_bgra.nut"), raw=rgba)   # NDI's byte order
     ffmpeg("-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-colorspace", "bt709",
            str(root / "g_prores.mov"), raw=rgba)
     ffmpeg("-frames:v", "1", str(root / "g.png"), raw=rgba, frames=1)
@@ -97,6 +101,7 @@ def make_media(root: Path) -> list:
     size = {"width": GW, "height": GH, "color": "sdr"}
     return [{"id": "cam", "kind": "video", "path": str(camera), "color": "sdr", "width": W, "height": H},
             {"id": "qtrle", "kind": "video", "path": str(root / "g.mov"), "alpha": True, **size},
+            {"id": "bgra", "kind": "video", "path": str(root / "g_bgra.nut"), "alpha": True, **size},
             {"id": "prores", "kind": "video", "path": str(root / "g_prores.mov"), "alpha": True, **size},
             {"id": "png", "kind": "video", "path": str(root / "g.png"), "alpha": True, **size},
             {"id": "seq", "kind": "video", "path": str(root / "seq" / "%04d.png"), "alpha": True, **size},
@@ -238,6 +243,16 @@ def keyed_checks(app, probe, args, depth: int, results: dict):
         worst = max(outside_range(f, camera, one) for f in frames)
         assert worst <= slack, f"{kind}: a fade frame left the range of the two scenes by {worst} codes"
         assert any(not np.array_equal(f[0], camera[0]) and not np.array_equal(f[0], one[0]) for f in frames), f"{kind}: no frame mid-fade"
+        # A dip through black: no frame lies between the two scenes, so instead the key's box goes
+        # darker than in either, nothing magenta shows, and it ends on the keyed picture.
+        cut("C")
+        app.mixer.fade(f"{kind}_1", 1.0, color="#000000")
+        dip = list(probe.frames(1.3))
+        idle()
+        assert not any(magenta(f, depth) for f in dip), f"{kind}: magenta during a dip"
+        in_box = lambda f: float(f[0][opaque].mean())
+        assert min(map(in_box, dip)) < min(in_box(camera), in_box(one)) - 10 * slack, f"{kind}: the dip did not show"
+        assert all(np.array_equal(a, b) for a, b in zip(probe.frame(), one)), f"{kind}: the dip did not end on the keyed picture"
         app.mixer.cut("C")
         idle()
         app.avp.executeCommandsFromString("mixer.wipe " + json.dumps({"mixer": "mixer", "scene": f"{kind}_1", "wipe_file": args.wipe, "duration_sec": 1}))
@@ -258,7 +273,7 @@ def keyed_checks(app, probe, args, depth: int, results: dict):
                 f"{kind}: the key both scenes have changed by {moved} codes during the move (at {position})"
         app.avp.executeCommandsFromString("mixer.lever " + json.dumps({"mixer": "mixer", "position": 0, "move": True}))
         idle()
-        print(f"{kind}: 1:1, half size, cut, fade ({len(frames)} frames), wipe and move correct", flush=True)
+        print(f"{kind}: 1:1, half size, cut, fade ({len(frames)} frames), dip ({len(dip)}), wipe and move correct", flush=True)
 
     def held_move(prefix):
         cut(prefix + "1")
@@ -380,7 +395,7 @@ def main():
                         assert worst <= limit + (kind == "keyfill") and (kind == "keyfill" or not over) and over <= 200, \
                             f"{kind}: the 1:1 key differs from the other run's by {worst} codes ({over} samples over {limit})"
                 print(f"PASS: {len(KINDS)} kinds keyed in scenes ({args.alpha_layer}, {args.canvas}) at 1:1 and half size, "
-                      "through cut, fade, wipe and move", flush=True)
+                      "through cut, fade, dip, wipe and move", flush=True)
             assert not errors, errors
         finally:
             app.stop()
