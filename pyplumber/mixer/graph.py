@@ -183,6 +183,10 @@ class MixerGraphBuilder:
         """The node that renders flattened scene *name*."""
         return self._n(f"flat_{name}")
 
+    def flatten_nodes(self) -> List[str]:
+        """The nodes of every flattened scene this graph renders."""
+        return [self.flatten_node(name) for name in self._flattened]
+
     def add_flattened_scene(self, names: List[str], members: List[str], layers: List[Dict[str, Any]], *,
                             size: Tuple[int, int], latency_ms: float, pool_frames: int) -> "MixerGraphBuilder":
         """Register a flattened scene as a source: *names* are its source name and any aliases

@@ -774,6 +774,89 @@ patch in the bundled FFmpeg series to preserve both inputs' identities.
 The alpha media path decodes the wipe in software and uploads it to the mixer
 CUDA device. This is separate from the GPU-native program video path.
 
+## Flattened scenes
+
+A scene with `"flatten": true` (`demos/mixer/docs/config.md`, "Flattened scenes (combos)") is
+rendered by a compositor of its own, `mixer_flat_<scene>`: a `mixer_compositor` with
+`flatten: true`. It is an AUX bus in everything but its canvas: its own CUDA stream, inputs
+subscribed to the members' fan-outs (it never holds a source back), a staged `composition`, an
+output that drops rather than waits. Its frames go to `otm_<scene>` like any source's, so the
+scene slots, the keyer and the AUX buses read a flattened scene as they read a camera.
+
+**The frame** is the mixer's alpha layer (`src/nodes/hwaccel/yuva_frame.hpp`): the canvas's own
+semiplanar format and colour, premultiplied over video black, with an alpha plane per luma sample
+(A, `data[2]`) and one per chroma pair (Ac, `data[3]`). A consumer blends it with one multiply-add
+per sample and no colour maths: the packed sources inside were converted once, in the flatten
+pass. Ac is not the mean of A: where two layers overlap inside one chroma block, the coverage the
+chroma pass compounded differs from the mean of the luma alphas, and keying the scene would tint
+that block. With Ac, keying a flattened scene equals keying its items one by one up to rounding:
+at most one code where at most one soft layer covers a sample, at most three where more stack
+(`tests/cuda/test_rect_flatten.cu`).
+
+**Its own size.** The canvas is the scene's `size`, or the even rectangle of the program canvas
+that holds its items. The pass composes only the rectangles its layers cover, one launch each
+(`CudaRectDraw::drawFlatten`), and names them in the frame's `avp.alpha.rects`; a consumer that
+places the frame unscaled draws only those rectangles (`splitAlphaLayers`). A buffer remembers the
+rectangles it was last drawn with, and only those no layer covers any more are cleared before it
+is reused (`yuva_pool.hpp`).
+
+**Timing.** Every compositor shares one tick grid. The flatten node draws tick N at
+`time(N) + latency - lead`, the slots at `time(N) + latency`; `lead` is a quarter of a frame,
+between 4 and 10 ms (`flatten.lead_ms`). Its frame, stamped tick N, is therefore in the
+consumers' queues before they draw tick N: a flattened scene adds no frame of latency. What it
+costs is slack: a member's frame has `lead` less time to arrive, and one that arrives in that
+window is repeated in the flattened scene where an inline layer would show it.
+`tests/mixer/check_flatten_latency.py` compares, tick for tick, the member frames the flatten node
+and a slot drawing the same items picked.
+
+**Kernel entries.** Only these entries draw an alpha layer, and the host sends a table there only
+when it holds one, so every other entry keeps its code and its registers:
+`composite_planes_yuva` (bilinear, beside YUV layers: a program with a flattened key),
+`composite_planes_yuva_rgb` (the same beside packed layers and faded keys) and the pair
+`composite_planes_flatten` (luma) and `composite_planes_flatten_chroma`, which draw everything,
+alpha layers under any filter or transformed included, and write A and Ac when the table names
+alpha planes. The pair is launched once per plane: as one entry it would be the module's largest
+function, and the memory the driver needs to compile the module on a cold cache follows that. A blended alpha layer that a
+canvas cannot draw (a packed canvas, another format, a frame that lost its alpha planes) is left
+out, counted (`yuva_unsupported` in the node's status) and logged: never drawn as an opaque box.
+
+**Item state.** `mixer.item` (`pyplumber/mixer/items.py`) turns a named item on or off, fades
+it and sets its opacity. The state is kept under `<scene>/<item>` by every `mixer_compositor`
+(object `layer_fades`, `src/mixer/primitives/layer_fades.hpp`): both scene slots, the AUX and
+thumbnail buses and the flatten nodes each hold the whole map, whether or not they draw that
+scene, and a composition change does not reset it. So an item is on or off wherever its scene is
+drawn: AUX and multiview cells follow Program. A compositor resolves the levels into each layer's
+opacity before a move or a zoom sees the layers; a named item moves exactly like an unnamed one.
+A downstream key's own on/off stays the keyer's.
+
+**What it costs.** `tests/cuda/bench_flatten.cu` on an RTX 5080 that also ran a desktop mixer
+(1080p; a ticker, a lower third and two corner bugs, packed RGBA, 17 % of the canvas; medians of
+400 frames):
+
+| | NV12 SDR | P010 PQ |
+|---|---|---|
+| flatten, one launch pair per content rectangle (4) | 0.047 ms | 0.115 ms |
+| flatten, one launch pair over the whole canvas | 0.042 ms | 0.084 ms |
+| flatten per rectangle with a 480x270 YUV member mid-fade | 0.058 ms | 0.125 ms |
+| key the flattened scene (program copy and its 4 rectangles) | 0.029 ms | 0.029 ms |
+| the same four graphics as four packed keys, bounded | 0.040 ms | 0.088 ms |
+
+A key on a flattened scene does no colour maths, so it costs the same on an SDR and an HDR canvas.
+Used once, a flattened scene costs more than its items keyed one by one (flatten and key: 0.076 ms
+against 0.040 ms SDR, 0.144 ms against 0.088 ms PQ); it pays from the second use on a PQ canvas
+(0.173 ms against 0.176 ms) and from about the fifth on an SDR one. Flattening is therefore the
+operator's choice per scene and never switched by use count. Each launch costs about 5 us whatever
+it draws, which is why eight small launches are not cheaper here than two over the canvas; on a
+GPU with less memory bandwidth the whole-canvas clear weighs more.
+
+**Not yet.** A built flattened scene renders every tick (`state: "always"` in
+`mixer.flat_status`); rendering only while a consumer subscribes, prewarm before a take and
+skipping the pass while no member frame changed need demand signalling from `one_to_many` and
+come with it. Flattened scenes nest one deep. A scene's flattening is applied when the show
+starts; `mixer.flatten` answers the setting and refuses a change. A raw `mixer.scene` that
+redefines a flattened scene reaches the slots, not the flatten node
+(`MixerGraphBuilder.set_flattened_layers` is the path, members fixed at build).
+
 ## AUX bus follower
 
 Every AUX bus (`demos/mixer/docs/config.md`, `aux_buses`) has a

@@ -995,8 +995,10 @@ def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, i
     for name, used in uses.items():
         for other in used:
             if other not in flat_ids:
-                raise ConfigError(f"scene '{name}' draws scene '{other}', which is not flattened: a scene's layers drawn "
-                                  f"inline in another scene are not in this version; set \"flatten\": true on '{other}'")
+                # Flattening stays the operator's choice: nothing here asks for it. Scene re-entry
+                # replaces this refusal by drawing the child's layers in the parent's.
+                raise ConfigError(f"scene '{name}' draws scene '{other}', which is not flattened: its layers would be "
+                                  f"drawn inline in '{name}', which is not in this version")
     referenced = set(keyed) | {other for used in uses.values() for other in used}
     parsed: Dict[int, Scene] = {}
     flattened = []

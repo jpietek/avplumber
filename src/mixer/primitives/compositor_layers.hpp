@@ -35,10 +35,18 @@ struct LayerSpec {
     int crop_h = 0;
     int z = 0;   // draw order: lower first, ties by source index
     bool blend = false;   // honour the source's alpha instead of overwriting
-    // Weight on a blended RGBA layer's alpha, in (0, 1]; other layer kinds draw opaque. Set
-    // per frame by the downstream keyer's key fades (a key at 0 is left out, not drawn) and
-    // never parsed from JSON, so layer descriptions and per-frame metadata cannot change it.
+    // The layer's weight, in (0, 1]: on a blended layer's alpha, else on its coverage (drawn through
+    // the affine entry while below 1). Part of a layer's description (parseLayersArray: `opacity`),
+    // then scaled per tick by the downstream keyer's key fades or by the layer's fade state
+    // (layer_fades.hpp); a layer at 0 is left out, not drawn. Per-frame metadata, which re-parses
+    // the geometry, cannot change it.
     float opacity = 1.f;
+    // Description only, like `opacity`: the layer starts not drawn (`off`), and the name its fade
+    // state is kept under (`fade_key`, "<scene>/<item>"), which is the same wherever the scene is
+    // drawn. The name is who controls the layer, not how it looks: operator== leaves it out, so a
+    // scene with named items moves and reuses its tables exactly as the same scene without names.
+    bool off = false;
+    std::string fade_key;
     // How the layer is resampled (`filter`, `bicubic_param`, `samples`, `bicubic_above`,
     // `multisample_above`). Bilinear unless the layer or its node's default says otherwise.
     FilterSpec filter;
@@ -77,7 +85,7 @@ struct LayerSpec {
         return input == other.input && tile.x == other.tile.x && tile.y == other.tile.y &&
                tile.w == other.tile.w && tile.h == other.tile.h && scene_w == other.scene_w && scene_h == other.scene_h &&
                dst_x == other.dst_x && dst_y == other.dst_y && z == other.z && blend == other.blend &&
-               opacity == other.opacity && filter == other.filter &&
+               opacity == other.opacity && off == other.off && filter == other.filter &&
                crop_x == other.crop_x && crop_y == other.crop_y &&
                crop_w == other.crop_w && crop_h == other.crop_h &&
                dst_w == other.dst_w && dst_h == other.dst_h && fit == other.fit &&
@@ -236,6 +244,21 @@ inline void parseLayerFromJson(const Parameters &obj, LayerSpec &out) {
     parseFilterFromJson(obj, out.filter);
 }
 
+/// What only a layer's description sets (LayerSpec::opacity, off, fade_key).
+inline void parseLayerControl(const Parameters &obj, LayerSpec &out) {
+    if (obj.contains("opacity")) {
+        if (!obj.at("opacity").is_number()) throw Error("cuda_rect_overlay: opacity must be a number");
+        out.opacity = obj.at("opacity").get<float>();
+        if (!(out.opacity > 0.f && out.opacity <= 1.f))   // NaN fails too
+            throw Error("cuda_rect_overlay: opacity must be above 0 and at most 1 (off: true leaves a layer out)");
+    }
+    if (obj.contains("off") && !obj.at("off").is_boolean()) throw Error("cuda_rect_overlay: off must be a boolean");
+    out.off = obj.value("off", false);
+    if (obj.contains("fade_key") && !obj.at("fade_key").is_string())
+        throw Error("cuda_rect_overlay: fade_key must be a string");
+    out.fade_key = obj.value("fade_key", std::string());
+}
+
 /// `default_filter` is the filter of a layer that names none.
 inline std::vector<LayerSpec> parseLayersArray(const Parameters &arr, ScaleFilter default_filter = ScaleFilter::Bilinear) {
     std::vector<LayerSpec> layers;
@@ -248,6 +271,7 @@ inline std::vector<LayerSpec> parseLayersArray(const Parameters &arr, ScaleFilte
         s.filter.mode = default_filter;
         parseLayerFromJson(item, s);
         s.debug = item.value("debug", false);
+        parseLayerControl(item, s);
         layers.push_back(s);
     }
     return layers;

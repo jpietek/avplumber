@@ -500,7 +500,9 @@ class MixerApplication:
         viewers get and what the counters say both begin with the stable show, and nothing on air
         is ever reset away. What the start counted is kept in `startup` (`mixer.startup`)."""
         program = [f"{MIXER_NAME}_comp_a", f"{MIXER_NAME}_comp_b"]
-        buses = [f"{bus.prefix}_comp" for bus in self.aux_buses or ()]
+        # A flattened scene's node is a bus of its own here: it has to draw and to settle before
+        # the outputs are released, and counts its deadlines from zero with the others.
+        buses = [*(f"{bus.prefix}_comp" for bus in self.aux_buses or ()), *_flatten_nodes(self.mixer)]
         compositors = [*program, *buses]
         # A release stalls draws, and buffers still go out of use while the last buses come up:
         # release, let the show settle, and look again until a pass finds nothing left.
@@ -790,6 +792,11 @@ def _add_flattened_scene(mixer, cfg, source, aliases: int) -> None:
     mixer.add_flattened_scene([mixer_config.alias_name(source.id, k) for k in range(1, aliases + 1)], list(flat.members),
                               flat_layers(cfg, flat), size=(flat.width, flat.height), latency_ms=flat.latency_ms,
                               pool_frames=POOL_FRAMES)
+
+
+def _flatten_nodes(mixer) -> tuple:
+    """The nodes of *mixer*'s flattened scenes; none where there is no builder that renders any."""
+    return tuple(getattr(mixer, "flatten_nodes", tuple)())
 
 
 def _register_flatten_commands(avp, mixer, cfg) -> None:

@@ -2,6 +2,7 @@
 state, sending every compositor of the mixer the same command; and the engine side of that state,
 src/mixer/primitives/layer_fades.hpp, through its C++ unit test."""
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -116,4 +117,7 @@ def test_layer_fades_engine_side(tmp_path):
     subprocess.run([compiler, "-std=c++17", "-D__STDC_CONSTANT_MACROS", "-O0", "-g", "-I", str(ROOT / "src"),
                     "-I", str(ROOT / "deps/avcpp/src"), "-I", str(ROOT / "deps/include"),
                     str(ROOT / "tests/mixer/test_layer_fades.cpp"), "-o", str(binary), *flags], check=True)
-    subprocess.run([str(binary)], check=True, timeout=10)
+    # A libavutil outside the loader's path (a private prefix named by PKG_CONFIG_PATH) is found at run time too.
+    libdir = subprocess.run(["pkg-config", "--variable=libdir", "libavutil"], capture_output=True, text=True, check=True).stdout.strip()
+    env = {**os.environ, "LD_LIBRARY_PATH": os.pathsep.join(filter(None, [libdir, os.environ.get("LD_LIBRARY_PATH", "")]))}
+    subprocess.run([str(binary)], check=True, timeout=10, env=env)
