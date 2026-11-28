@@ -256,7 +256,8 @@ class DownstreamKeyer:
                 doc = {k: v for k, v in doc.items() if v is not None}
                 cfg = self.cfg
                 item = parse_item(doc, f"dsk key '{key}'", {s.id: s for s in cfg.sources},
-                                  canvas=(cfg.canvas_w, cfg.canvas_h, cfg.working_format), force_blend=True)
+                                  canvas=(cfg.canvas_w, cfg.canvas_h, cfg.working_format), force_blend=True,
+                                  alpha_layer=cfg.alpha_layer)
             # A new source alone moves the layer too: a position/scale key takes the source's size,
             # fit "cover" its crop, a YUVA source an even place. The input differs whenever the
             # source does and is the keyer's to choose per frame, so it is not a change of the row.

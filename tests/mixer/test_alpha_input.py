@@ -305,9 +305,9 @@ def test_a_source_without_alpha_keeps_its_chain(native_boundary, tmp_path, monke
 
 def test_the_yuva_alpha_layer_is_the_canvas_own_storage_and_colour(native_boundary, tmp_path, monkeypatch):
     """canvas.alpha_layer yuva: the conversion writes the canvas's Y'CbCr with alpha planes, tagged
-    as the canvas, and no colour stage follows. bgra is this build's default."""
+    as the canvas, and no colour stage follows. The default, auto, is yuva on 10-bit canvases only."""
     assert show().alpha_layer == "bgra"
-    with pytest.raises(config.ConfigError, match="canvas.alpha_layer must be one of bgra, yuva"):
+    with pytest.raises(config.ConfigError, match="canvas.alpha_layer must be one of auto, bgra, yuva"):
         show(canvas={"alpha_layer": "rgba"})
     cfg = show({"path": "/media/lower.mov", "alpha": True}, canvas={"alpha_layer": "yuva", "working_format": "p010le", "color": "pq"})
     app, nodes = nodes_of(cfg, native_boundary, tmp_path, monkeypatch)
@@ -317,6 +317,43 @@ def test_the_yuva_alpha_layer_is_the_canvas_own_storage_and_colour(native_bounda
     (mixed,) = [s for s in app.mixer._sources if s.name == "alpha0"]
     assert not mixed.packed_rgb and mixed.color_tagged and mixed.color == cfg.out_color and mixed.pixel_format == "p010le"
     assert "mixer_color_alpha0" not in nodes
+
+
+@pytest.mark.parametrize("working_format,expected", [("nv12", "bgra"), ("nv16", "bgra"), ("p010le", "yuva"), ("p210le", "yuva")])
+def test_auto_stores_alpha_inputs_as_yuva_on_10_bit_canvases(working_format, expected, native_boundary, tmp_path, monkeypatch):
+    """canvas.alpha_layer auto (the default): 8-bit premultiplied bgra keyed on a 10-bit canvas is up
+    to 2 codes from the source (3.5 for ProRes 4444), the alpha layer within one; 8-bit canvases keep
+    bgra. Asked for explicitly, either storage is kept on any canvas."""
+    lower = {"path": "/media/lower.mov", "alpha": True}
+    cfg = show(lower, canvas={"working_format": working_format})
+    assert cfg.alpha_layer == expected == show(lower, canvas={"working_format": working_format, "alpha_layer": "auto"}).alpha_layer
+    for explicit in ("bgra", "yuva"):
+        assert show(lower, canvas={"working_format": working_format, "alpha_layer": explicit}).alpha_layer == explicit
+    _app, nodes = nodes_of(cfg, native_boundary, tmp_path, monkeypatch)
+    upload = nodes["alpha_upload_2"]
+    assert upload["storage"] == expected and upload["dst"] == f"input_2_{working_format if expected == 'yuva' else 'bgra'}"
+
+
+@pytest.mark.parametrize("working_format,alpha_layer,placed", [
+    ("p010le", "auto", (100, 50)), ("p210le", "auto", (100, 51)), ("nv16", "yuva", (100, 51)), ("nv12", "yuva", (100, 50)),
+    ("nv12", "auto", (101, 51)), ("p010le", "bgra", (101, 51))])
+def test_a_yuva_stored_alpha_source_sits_on_the_chroma_grid_at_1_to_1(working_format, alpha_layer, placed):
+    """D-ALIGN: a source with alpha stored as YUVA and placed 1:1 moves to the canvas's chroma grid
+    (x even; y even on 4:2:0), as a flattened scene does, in a scene and as a downstream key, so its
+    chroma and Ac are never resampled by half a sample. Stored as bgra it stays where it was put."""
+    canvas = {"working_format": working_format, "alpha_layer": alpha_layer}
+    graphic = {"id": "gfx", "kind": "video", "path": "/media/lower.mov", "alpha": True, "width": 640, "height": 120}
+    odd = {"source": "gfx", "dst": {"x": 101, "y": 51, "w": 640, "h": 120}}
+    scene = {"id": "keyed", "items": [CONFIG["scenes"][0]["items"][0], odd]}
+    cfg = config.parse({"canvas": {**CONFIG["canvas"], **canvas}, "sources": [*CONFIG["sources"], graphic], "scenes": [scene],
+                        "renditions": [{"id": "record", "target": "program.ts"}],
+                        "dsk": {"keys": [{"id": "k", **odd}]}})
+    item = cfg.scenes[0].items[1]
+    assert (item.dst.x, item.dst.y) == placed == (cfg.dsk_keys[0].item.dst.x, cfg.dsk_keys[0].item.dst.y)
+    scaled = config.parse({"canvas": {**CONFIG["canvas"], **canvas}, "sources": [*CONFIG["sources"], graphic],
+                           "scenes": [{"id": "s", "items": [{**odd, "dst": {"x": 101, "y": 51, "w": 320, "h": 60}}]}],
+                           "renditions": [{"id": "record", "target": "program.ts"}]})
+    assert (scaled.scenes[0].items[0].dst.x, scaled.scenes[0].items[0].dst.y) == (101, 51)   # scaled: its taps are computed
 
 
 def test_every_browser_page_keeps_its_alpha(native_boundary, tmp_path, monkeypatch):
