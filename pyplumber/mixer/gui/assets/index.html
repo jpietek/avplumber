@@ -148,6 +148,9 @@
   .bus .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 24px; min-width: 0; }
   .bus .t { font-size: 10.5px; font-weight: 700; letter-spacing: .2em; text-transform: uppercase; }
   .bus.pgm .t { color: var(--pgm); } .bus.pvw .t { color: var(--pvw); }
+  /* The canvas beside PROGRAM ("1080p30 · 10-bit 4:2:2 HLG"); a narrow deck cuts it short, its title has it whole. */
+  .bus.pgm .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bus .fmt { margin-left: 10px; font: 600 11px var(--mono); letter-spacing: 0; text-transform: none; color: var(--muted); }
   .bus .name { font: 600 clamp(18px, 2vw, 25px) var(--mono); letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bus .state { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* FTB, Direct and All: small caps buttons; FTB and Direct red while on. */
@@ -674,7 +677,7 @@
   <section id="deck" aria-label="Mixer controls">
     <div class="buses" id="buses">
       <section class="bus pgm" aria-label="Program">
-        <div class="row"><span class="t">Program</span><button class="chip ftb" id="ftb" type="button" aria-pressed="false" hidden>FTB</button></div>
+        <div class="row"><span class="t">Program<span class="fmt" id="pgm-format"></span></span><button class="chip ftb" id="ftb" type="button" aria-pressed="false" hidden>FTB</button></div>
         <div class="name" id="pgm">—</div>
         <div class="state" id="pgm-state">on air</div>
       </section>
@@ -2457,9 +2460,6 @@ function renderSceneCard() {
 }
 
 /* ---------- top strip ---------- */
-// The canvas: short in the counts ("1080p30 SDR"), whole in their tip ("1920×1080 · 30p · SDR 4:2:0").
-const shortFormat = (c) => `${c.height}p${c.fps} ${formatName(c).split(" ")[0]}`;
-const longFormat = (c) => `${c.width}×${c.height} · ${c.fps}p · ${formatName(c)}`;
 const MXL_ABOUT = "MXL: uncompressed 10-bit 4:2:2 video from another process on this machine, through shared memory.";
 function renderCounts() {
   const s = settings(), c = s.source_counts || {};
@@ -2474,10 +2474,13 @@ function renderCounts() {
                  [c.v210, "raw 4:2:2"], [c.mxl, "MXL"], [c.ndi - (only.ndi || 0), "NDI"], [keys, "key sources"],
                  // Across the kinds: every source a key or a blended layer can take.
                  [c.alpha, "with alpha α"]].filter(([n]) => n > 0);
-  const text = [`${s.source_count ?? "—"} sources`, `${scenes.length} scenes`, ...kinds.map(([n, what]) => `${n} ${what}`),
-                ...(s.canvas ? [shortFormat(s.canvas)] : [])].join(" · ");
+  const text = [`${s.source_count ?? "—"} sources`, `${scenes.length} scenes`, ...kinds.map(([n, what]) => `${n} ${what}`)].join(" · ");
   const line = $("counts").querySelector(".txt");
   if (line.textContent !== text) line.textContent = text;
+  // The canvas beside PROGRAM, where the counts' ellipsis does not reach it; whole in its title and the counts' tip.
+  const format = $("pgm-format"), short = s.canvas ? shortFormat(s.canvas) : "", whole = s.canvas ? `Canvas ${longFormat(s.canvas)}` : "";
+  if (format.textContent !== short) format.textContent = short;
+  if (format.title !== whole) format.title = whole;
   setTip($("counts"), "Mixer setup", [["Sources", String(s.source_count ?? "—")], ["Scenes", String(scenes.length)],
     ...kinds.map(([n, what]) => [what, String(n)]), ...(s.canvas ? [["Canvas", longFormat(s.canvas)]] : [])],
     (rows) => [tipTable(["", ""], rows), ...(c.mxl ? [el("p", "sub plain", MXL_ABOUT)] : [])]);

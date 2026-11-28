@@ -9,9 +9,9 @@
 // names centred on one line, more than the group holds scrolled inside it (upright: counted in its divider). The Scene
 // card, at the first and the last tile of the page or at its button, stays inside the window at every size, with long
 // labels and many items, its body scrolling what does not fit and nothing in it wider than the card. The 192-input show
-// with the graphics pack in the operator's window (1440x790 CSS px at 250 %): no page scroll, the Graphics filter among
-// chips that fit their row, the pack's upstream-keyed scenes under Graphics, its eleven keys within the Keys card's
-// pages, each scene's label readable beside its badges and key marks.
+// with the graphics pack in the operator's window (1440x790 CSS px at 250 %): no page scroll, the canvas's format whole
+// beside PROGRAM, the Graphics filter among chips that fit their row, the pack's upstream-keyed scenes under Graphics,
+// its eleven keys within the Keys card's pages, each scene's label readable beside its badges and key marks.
 const assert = require('node:assert/strict');
 const {launch, openPage, alphaDemoShow, packShow} = require('./page_fixture.cjs');
 
@@ -213,6 +213,7 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
     // The 192-input show with the graphics pack at the operator's size.
     {
       const show = packShow();
+      show.state.settings.canvas = {...show.state.settings.canvas, working_format: 'p210le', transfer: 'hlg'};
       const {page, errors, context} = await openPage(browser, {...show, viewport: {width: 1440, height: 790}, scale: 2.5});
       await page.waitForFunction(() => state && $('scenes').children.length && $('chips').children.length);
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -227,6 +228,12 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
                 grid: $('scenes').getBoundingClientRect().bottom, keys: [...$('keys').children].filter((k) => k.checkVisibility()).length,
                 pager: $('keys-card').querySelector('.pager').checkVisibility()};
       });
+      // The canvas beside PROGRAM, whole, where the counts' ellipsis has long hidden their end.
+      const format = await page.evaluate(() => {
+        const f = $('pgm-format'), t = f.parentElement;
+        return {text: f.textContent, title: f.title, whole: t.scrollWidth <= t.clientWidth + 0.5, shown: f.checkVisibility()};
+      });
+      assert.deepEqual(format, {text: '1080p30 · 10-bit 4:2:2 HLG', title: 'Canvas 1920×1080p30 · 10-bit 4:2:2 HLG', whole: true, shown: true});
       let m = await room();
       assert.deepEqual(m.overflow, [0, 0], 'the page scrolls with the graphics pack');
       assert(m.fits && !m.cut, `the filter chips overflow their row: ${JSON.stringify(m)}`);
@@ -313,7 +320,7 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
       await context.close();
       assert.deepEqual(errors, []);
     }
-    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its Graphics filter, the Scene card inside the window at every size, wipe buttons aligned and bounded');
+    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its canvas format and Graphics filter, the Scene card inside the window at every size, wipe buttons aligned and bounded');
   } finally {
     await browser.close();
   }
