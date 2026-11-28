@@ -902,11 +902,30 @@ at most one code where at most one soft layer covers a sample, at most three whe
 (`tests/cuda/test_rect_flatten.cu`).
 
 **Its own size.** The canvas is the scene's `size`, or the even rectangle of the program canvas
-that holds its items. The pass composes only the rectangles its layers cover, one launch each
-(`CudaRectDraw::drawFlatten`), and names them in the frame's `avp.alpha.rects`; a consumer that
-places the frame unscaled draws only those rectangles (`splitAlphaLayers`). A buffer remembers the
-rectangles it was last drawn with, and only those no layer covers any more are cleared before it
-is reused (`yuva_pool.hpp`).
+that holds its items. The pass writes only the tiles its layers reach, in one launch over the canvas
+(`CudaRectDraw::drawFlatten`, `AvpRectAlphaOut::keep`), and names the rectangles they cover, merged
+so that none overlap, in the frame's `avp.alpha.rects`; a consumer that places the frame unscaled
+draws only those (`splitAlphaLayers`). A buffer remembers the rectangle of each layer it was last
+drawn with, and only those no layer covers any more are cleared before it is reused
+(`yuva_pool.hpp`).
+
+**On demand.** A flatten node draws while something takes its frames: it watches the subscriptions
+of its consumers (the keyer, AUX and thumbnail buses, other flattened scenes) and the slots' demand,
+a subscription the orchestrator switches with the scene routes (`slotDemandName`). With none
+enabled its ticks pass with no draw, no frame and no buffer; the playout goes on, so the first tick
+somebody asks for is drawn from current member frames. The keyer takes a flattened scene's frames
+only while a key of it shows, fades or waits for the next take (`demand_inputs`); a key that only
+names it costs nothing. A key switched on from idle can miss the one program frame its flatten
+node needs to start; `"pin": "hot"` on the scene draws it every tick instead. A flattened scene
+that a scene of the show draws as an item is also drawn every tick in this version (`state:
+"always"`): the first program scene's routes are set before the orchestrator publishes any.
+
+**Unchanged frames.** A tick whose layers and member pictures are those of the frame last handed
+on hands that frame on again, restamped, and draws nothing (`unchangedOutput`; `reused` in
+`mixer.flat_status`). A picture is the same when it is the same buffer, held since
+(`held_picture.hpp`): a still repeated at the canvas rate, a clip that stands, a page that did not
+repaint. A combo of stills therefore costs one draw and then only its key's blend, and the keyer
+keeps the occupancy it reduced from a picture for as long as that picture stays.
 
 **Timing.** Every compositor shares one tick grid. The flatten node draws tick N at
 `time(N) + latency - lead`, the slots at `time(N) + latency`; `lead` is a quarter of a frame,
@@ -961,7 +980,8 @@ A downstream key's own on/off stays the keyer's.
 | the same four graphics as four packed keys, bounded | 0.044 ms | 0.091 ms |
 
 A key on a flattened scene does no colour maths, so it costs the same on an SDR and an HDR canvas.
-Used once, a flattened scene costs about twice its items keyed one by one (flatten and key:
+Drawn that way (a launch per rectangle; one launch each is below), used once, a flattened scene
+costs about twice its items keyed one by one (flatten and key:
 0.086 ms against 0.044 ms SDR, 0.155 ms against 0.091 ms PQ): it is two passes. It pays from the
 third use on a PQ canvas (0.224 ms against 0.274 ms) and from about the fifth on an SDR one.
 Flattening is therefore the operator's choice per scene and never switched by use count; graphics
@@ -973,13 +993,58 @@ The bench's p95 is the quietest of five runs: on a GPU other processes use, a fr
 a foreign time slice takes about 0.1 ms longer whatever it draws, the rows of several launches
 most (the four separate keys, code this work did not touch, as much as the flatten pass).
 
-**Not yet.** A built flattened scene renders every tick (`state: "always"` in
-`mixer.flat_status`); rendering only while a consumer subscribes, prewarm before a take and
-skipping the pass while no member frame changed need demand signalling from `one_to_many` and
-come with it. Flattened scenes nest one deep. A scene's flattening is applied when the show
-starts; `mixer.flatten` answers the setting and refuses a change. A raw `mixer.scene` that
-redefines a flattened scene reaches the slots, not the flatten node
-(`MixerGraphBuilder.set_flattened_layers` is the path, members fixed at build).
+Those rows draw a launch per content rectangle, as the pass did first. A device runs the launches
+of one stream one after another, each for as long as its slowest tile takes, so several small
+launches cost their sum where one launch costs about the longest. The pass and the keyer's draw of
+a flattened key are therefore one launch each now, over the whole canvas, in which a tile no layer
+reaches (the flatten) or only the program copy reaches (the key) returns at once
+(`AvpRectAlphaOut::keep`; the picture is the same byte for byte, `tests/cuda/test_rect_flatten.cu`).
+
+`tests/cuda/bench_combo.cu` measures the combo the DSK work is judged by, four alpha inputs that are
+not browser pages, each placed its own way: a full-frame clip cropped to a lower third, a
+full-frame clip scaled 6:1 into a corner with the area filter, a still at half size rotated 12
+degrees, and a key and fill pair cropped, moved and at 70 %; 37 % of the canvas. RTX 5080 beside a
+running desktop mixer (13 to 38 % utilisation, its decoders at 37 %), medians of five paced runs of
+200 frames, before and after in the same run:
+
+| stage (median ms) | 1080p NV12 SDR | 1080p P010 PQ | 2160p NV12 SDR | 2160p P010 PQ |
+| --- | --- | --- | --- | --- |
+| the four as four keys, drawn directly (one launch over the canvas) | 0.124 | 0.144 | 0.345 | 0.496 |
+| flatten, a launch pair per rectangle (before) | 0.143 | 0.207 | 0.318 | 0.482 |
+| flatten, one launch | **0.109** | **0.128** | **0.259** | **0.398** |
+| key, program copy and 4 rectangles (before) | 0.040 | 0.041 | 0.098 | 0.119 |
+| key, program copy and one launch | **0.031** | **0.031** | **0.087** | **0.100** |
+| occupancy reduction of the flattened frame (before, every frame) | 0.010 | 0.010 | 0.032 | 0.035 |
+| flatten + key (before, with the reduction) | 0.181 | 0.250 | 0.460 | 0.643 |
+| flatten + key | **0.135** | **0.156** | **0.368** | **0.529** |
+| no member frame changed: the key alone | **0.030** | **0.030** | **0.087** | **0.101** |
+| no key shows it | 0 | 0 | 0 | 0 |
+| one more use (an AUX bus drawing it over a camera, whole canvas) | 0.032 | 0.033 | 0.115 | 0.120 |
+
+The flatten's time is about its slowest member's (1080p NV12): the 6:1 area-filtered bug alone
+takes 0.086 ms, the rotated logo 0.022 ms, the two unscaled members 0.015 and 0.020 ms. Drawing the
+unscaled members by the lean entry in a launch of their own costs more than it saves (0.139 ms);
+the pair's two planes on two streams gained 4 % in one run, within its noise, and were left on one.
+A flattened frame that names its rectangles is no longer reduced to an occupancy map: the reduction
+cost more every frame than the tiles it culled inside those rectangles.
+
+Used once with every member playing, this combo costs 0.135 ms flattened against 0.124 ms drawn
+directly (PQ 0.156 against 0.144; 2160p the same either way); from the second use the flattened
+scene is cheaper (two keys: 0.172 against 0.247 ms, three: 0.203 against 0.371 ms), and with members
+that stand it is cheaper at the first (0.030 ms). So the break-even is the second use for a combo
+of playing clips with a costly member, and the first for one of stills or of unscaled graphics;
+flattening stays the operator's choice. The four browser-page graphics of the
+table above, drawn the same way (`bench_keyer.cu`, reference B): flatten 0.024 ms (0.034 per
+rectangle), key 0.028 ms (0.036), flatten + key 0.044 ms against 0.047 ms for the four as separate
+keys; P010 PQ 0.056, 0.028 and 0.078 ms against 0.096 ms.
+
+**Not yet.** A flattened scene that a scene of the show draws as an item is drawn every tick (see
+On demand); its members stay subscribed while it is idle (`pin` `off` and `warm` are kept for a
+state that lets them go). Occupancy is not used inside the flatten pass, so a full-frame clip left
+uncropped in a combo is blended over its whole frame there. Flattened scenes nest one deep. A
+scene's flattening is applied when the show starts; `mixer.flatten` answers the setting and refuses
+a change. A raw `mixer.scene` that redefines a flattened scene reaches the slots, not the flatten
+node (`MixerGraphBuilder.set_flattened_layers` is the path, members fixed at build).
 
 ## Downstream keyer
 
@@ -1007,10 +1072,12 @@ keyer. A source's queue is 6 frames, 2 for a flattened scene, whose pool is smal
 
 **Cost follows what is visible.** Every key is composed within its rectangles over a copy of the
 program while they cover under 60 % of the canvas, in up to `min(16, K + 1)` launches whose tables
-hold only the layers that reach them. Within a launch, a tile of a blended layer whose source
+hold only the layers that reach them; a frame with a flattened key in one launch over the copy
+that leaves the tiles only the program reaches, however many rectangles (see Flattened scenes). Within a launch, a tile of a blended layer whose source
 pixels are all transparent is skipped (alpha occupancy, `AvpRectLayer::occ`): the keyer reduces a
-source's alpha to one byte per 32x16 pixels when its frame changes and the key covers at least an
-eighth of the canvas (`alpha_occupancy`, about 0.008 ms per 1080p page), and the culling test grows
+source's alpha to one byte per 32x16 pixels when its picture changes (a still, or a flattened scene
+handed on unchanged, is reduced once; a frame that names its rectangles not at all) and the key
+covers at least an eighth of the canvas (`alpha_occupancy`, about 0.008 ms per 1080p page), and the culling test grows
 each tile's source footprint by what the layer's filter reaches, so the output is the same byte for
 byte (`tests/cuda/test_rect_occupancy.cu`: 1:1, 2:1, 1:1.5 and 8:1 under bilinear, area, 8 samples
 and the cubic, packed and alpha layers, NV12 and P010, one launch and viewports). Only the entries
@@ -1040,10 +1107,12 @@ is refused naming the estimate, one of four or fewer builds with a warning.
 | the same with occupancy | **0.078** | 0.190 |
 | occupancy reduction of one page | 0.008 | 0.008 |
 | reference A: ticker, lower third, 2 bugs as 4 separate keys (copy + 4 rectangles) | 0.047 | 0.096 |
-| reference B: the 4 as one combo, flatten per content rectangle (lean entry) | 0.035 | 0.082 |
-| reference B: flatten with the full flatten pair, before the lean entry | 0.057 | 0.129 |
-| reference B: key, copy + 4 content rectangles | **0.036** | **0.036** |
-| reference B: flatten + key | **0.056** | **0.106** |
+| reference B: the 4 as one combo, flatten per content rectangle (lean entry; before one launch) | 0.034 | 0.081 |
+| reference B: flatten with the full flatten pair, before the lean entry | 0.055 | 0.127 |
+| reference B: key, copy + 4 content rectangles (before one launch) | 0.036 | 0.037 |
+| reference B: flatten, one launch | **0.024** | **0.056** |
+| reference B: key, copy + one launch | **0.028** | **0.028** |
+| reference B: flatten + key | **0.044** | **0.078** |
 | C: 4 full-canvas alpha clips as 4 keys | 0.148 | 0.183 |
 | C: the same with occupancy, the frames already reduced (a still) | 0.053 | 0.086 |
 | C: with occupancy and the 4 reductions a playing clip needs | **0.075** | **0.109** |
@@ -1051,7 +1120,7 @@ is refused naming the estimate, one of four or fewer builds with a warning.
 
 Milestone acceptance: met are 4 full-canvas pages with occupancy at most 0.12 ms (0.217 ms before
 the slots and the culling, design measurement), B's key pass at most A's, and B's total at most
-A + 0.02 ms (0.056 against 0.067; P010 0.106 against 0.116). **Not met** is C, full-canvas clips with
+A + 0.02 ms (0.044 against 0.067; P010 0.078 against 0.116; with a launch per rectangle 0.056 and 0.106). **Not met** is C, full-canvas clips with
 occupancy at most half of C without, counted with the reductions a playing clip pays every frame
 (the keyer reduces each new frame of a large key): NV12 0.075 against 0.074, at the limit and within
 this run's noise; P010 0.109 against 0.092. Culling still saves 49 % on NV12 (0.148 to 0.075) and 40 % on

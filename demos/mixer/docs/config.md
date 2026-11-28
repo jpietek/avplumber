@@ -150,10 +150,10 @@ This is how several alpha inputs become one key, a combo: a lower third, a ticke
 | `flatten` | `false` | render the scene once per frame and share the result |
 | `size` | the items' bounds | `[width, height]`, both even: the flattened picture's own canvas, with the items' coordinates on it. Omitted, it is the rectangle of the program canvas that holds every item, and a key or item without a box draws it there unscaled. Memory and work follow this size, not the program's |
 | `label` | — | a name for control surfaces |
-| `pin` | — | reserved for on-demand rendering: `off`, `warm` or `hot` |
+| `pin` | — | `hot`: render it every frame, so a key on it shows from the very next frame. Otherwise it is rendered only while something shows it (`off` and `warm` mean the same for now) |
 
 - A flattened scene that no key and no scene uses is not rendered and costs nothing; `mixer.flat_status` lists it with `built: false`.
-- One that is used renders every frame, whether or not it is on air (`state: "always"` in `mixer.flat_status`). Rendering only while something shows it is planned.
+- One that is used is rendered only while something shows it: a key that is on, fading or waiting for the next take, a scene in Program or Preview, an AUX or multiview cell. `mixer.flat_status` says `rendering` or `idle`, and counts the frames it drew (`renders`), handed on unchanged (`reused`) and passed idle (`idle_ticks`). While nothing in it changes (stills, a page that does not repaint) it is not drawn again. A key switched on from idle can appear one frame later than a key on a `"pin": "hot"` scene. A flattened scene that is an item of another scene is rendered every frame (`always`).
 - Its items are plain sources: a flattened scene inside a flattened scene is refused, as is a scene that contains itself (the error names the path). An unflattened scene cannot be an item of another scene yet.
 - A flattened scene is composed only where its items are, and a key shows only those rectangles, so graphics that span the frame but cover little of it cost what they cover.
 - Fading a flattened key fades the group as one graphic: where its items overlap, the lower one does not show through the upper one as it would if each were a key of its own. Per-item changes go through `mixer.item`.
