@@ -32,7 +32,7 @@ from unittest.mock import patch
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from _harness import nv12_planes, wait_for
+from _harness import CHROMA_ROW_STEP, semiplanar_planes, wait_for
 
 CONTROL_PORT = 18791
 W, H = 1280, 720
@@ -102,26 +102,30 @@ def build(document: dict, root: Path, *, taps: dict = None, api=None):
     """The show's application, not started. *taps* maps an edge to the name of a probe: the frames
     on that edge (the keyed program by default; a show without keys has `mixer_final_out`, an AUX
     bus `aux_<id>_out`) are also downloaded to the edge `<name>_cpu`, which never holds the edge's
-    reader back. An empty *taps* adds nothing. *api*: the node classes, for a caller that changes
-    what some node is made with."""
+    reader back, in the canvas's format (canvas.working_format, `app.canvas_format`). An empty *taps*
+    adds nothing. *api*: the node classes, for a caller that changes what some node is made with."""
     from pyplumber.mixer import application
     from pyplumber.mixer.cli import GraphOptions, build_application, load_avp_api
     taps = {"program_dirty": "probe"} if taps is None else taps
+    canvas_format = document["canvas"].get("working_format", "nv12")
     path = root / "show.json"
     path.write_text(json.dumps(document))
     api = api or load_avp_api()
-    force_fps = api.ForceFPS
     groups = {}
 
-    def tapped(params):
-        """Every tapped edge is read by a rate normalizer: it reads the probe's pass-through instead."""
-        probe = taps.get(params["src"])
-        if probe is None:
-            return force_fps(params)
-        groups[probe] = params["group"]
-        return force_fps({**params, "src": f"{probe}_pass"})
+    def tapped(make):
+        """Every tapped edge is read by a rate normalizer, or on a canvas the encoder does not take
+        by a conversion (an AUX bus's off NV12): that reader reads the probe's pass-through instead."""
+        def node(params):
+            probe = taps.get(params["src"])
+            if probe is None:
+                return make(params)
+            groups[probe] = params["group"]
+            return make({**params, "src": f"{probe}_pass"})
+        return node
 
-    api.ForceFPS = tapped
+    force_fps, filter_video = api.ForceFPS, api.FilterVideo
+    api.ForceFPS, api.FilterVideo = tapped(force_fps), tapped(filter_video)
     with patch("pyplumber.mixer.cli.load_avp_api", return_value=api):
         app = build_application(GraphOptions(config=str(path), janus_output=True, remote_control_port=CONTROL_PORT))
     assert set(groups) == set(taps.values()), f"edges not found to tap: {set(taps.values()) - set(groups)}"
@@ -130,13 +134,14 @@ def build(document: dict, root: Path, *, taps: dict = None, api=None):
         app.avp.edges.planCapacity(f"{probe}_cpu", 2)
         app.avp.addNode(api.Split({"name": f"{probe}_split", "src": edge, "dst": [f"{probe}_pass", f"{probe}_tap"],
                                    "drop": [f"{probe}_tap"], "group": groups[probe]}))
-        app.avp.addNode(api.FilterVideo({"name": f"{probe}_download", "src": f"{probe}_tap", "dst": f"{probe}_cpu", "threads": 1,
-                                         "hwaccel": application.HWACCEL, "graph": "hwdownload,format=nv12",
+        app.avp.addNode(filter_video({"name": f"{probe}_download", "src": f"{probe}_tap", "dst": f"{probe}_cpu", "threads": 1,
+                                         "hwaccel": application.HWACCEL, "graph": f"hwdownload,format={canvas_format}",
                                          # With no key on the keyer hands the program's own frames on, with one
                                          # its canvas's: frames of another pool, which hwdownload refuses until
                                          # its graph is made again.
                                          "auto_restart": "on", "group": groups[probe]}))
     app.probe_downloads = {f"{probe}_download" for probe in taps.values()}
+    app.canvas_format = canvas_format
     return app
 
 
@@ -149,9 +154,11 @@ def node_errors(app) -> list:
 
 
 class Probe:
-    """A tapped edge (build()) as arrays; by default the keyed program."""
-    def __init__(self, app, name: str = "probe", planes=nv12_planes):
-        self.edge, self.planes = app.avp.getEdge(f"{name}_cpu", "VideoFrame"), planes
+    """A tapped edge (build()) as arrays, (luma, interleaved chroma) in canvas codes; by default the
+    keyed program."""
+    def __init__(self, app, name: str = "probe", planes=None):
+        self.edge = app.avp.getEdge(f"{name}_cpu", "VideoFrame")
+        self.planes = planes or semiplanar_planes(app.canvas_format)
 
     def frames(self, seconds: float):
         """Every frame downloaded within *seconds* (the tap drops what the download has no room for)."""
@@ -176,8 +183,14 @@ def idle():
     wait_for(lambda: control("mixer.status mixer")["transition"] == "idle", "transition")
 
 
+def chroma_rows(app) -> int:
+    """Luma rows per chroma row of the show's canvas: the `sub` of rect_mask for the chroma plane."""
+    return CHROMA_ROW_STEP[app.canvas_format]
+
+
 def rect_mask(rects: str, shape, sub: int):
-    """True inside the content rectangles a flatten node reports ("x,y,w,h;...")."""
+    """True inside the content rectangles a flatten node reports ("x,y,w,h;..."); *sub*: luma rows
+    per row of the plane."""
     mask = np.zeros(shape, bool)
     for x, y, w, h in (map(int, r.split(",")) for r in rects.split(";") if r):
         mask[y // sub:(y + h + sub - 1) // sub, x:x + w] = True   # chroma: interleaved pairs, so x spans as luma
@@ -220,7 +233,7 @@ def main():
             # The content rectangles are on the flattened scene's own canvas: move them to the program's.
             on_program = ";".join(f"{x + origin[0]},{y + origin[1]},{w},{h}" for x, y, w, h in
                                   (map(int, r.split(",")) for r in flat["rects"].split(";")))
-            for plane, (name, sub) in enumerate((("luma", 1), ("chroma", 2))):
+            for plane, (name, sub) in enumerate((("luma", 1), ("chroma", chroma_rows(app)))):
                 inside = rect_mask(on_program, keyed[plane].shape, sub)
                 assert inside.any() and not inside.all(), "the content rectangles do not test anything"
                 assert np.array_equal(keyed[plane][~inside], camera[plane][~inside]), f"{name}: the key drew outside its rectangles"

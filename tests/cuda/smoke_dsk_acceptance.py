@@ -14,7 +14,12 @@ program can be compared although they are taken at different times.
    scene's content rectangles;
  - `mixer.item` turns one item off live: its place shows the camera, the other items stay;
  - the show has seven keys (GFX and one per input, and a second combo); all of them on at once each
-   draw their own picture, and the keyer reports no error.
+   draw their own picture, and the keyer reports no error;
+ - the program rendition's RTP packets arrive, and its SPS names a 4:2:0 profile: a 4:2:2 canvas
+   is encoded 4:2:0 as every canvas is (rendition_format).
+
+--canvas nv12|nv16|p010le|p210le (canvas.working_format; 10-bit canvases are encoded HEVC Main 10,
+the canvas's default codec): every comparison is in the canvas's codes.
 
 Generates its media in a temporary directory; private UDP and control ports; never touches a
 running show. Run from the repository root with the CUDA Python module importable and an ffmpeg
@@ -31,9 +36,9 @@ import tempfile
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from _harness import wait_for
+from _harness import RtpReceiver, wait_for
 import smoke_flatten
-from smoke_flatten import Probe, build, control, idle, node_errors, rect_mask
+from smoke_flatten import Probe, build, chroma_rows, control, idle, node_errors, rect_mask
 from demos.mixer import alpha_test_media as media
 
 smoke_flatten.CONTROL_PORT = 18797
@@ -95,12 +100,13 @@ def make_media(root: Path, fps: int, ffmpeg: str) -> list:
     return sources
 
 
-def show(sources, fps: int) -> dict:
+def show(sources, fps: int, canvas_format: str = "nv12") -> dict:
     camera = {"source": "cam", "dst": {"x": 0, "y": 0, "w": W, "h": H}}
     keys = [{"id": "GFX", "source": "graphics"}, {"id": "GFX2", "source": "pair"},
             *({"id": item["id"].upper(), "source": item["source"], "dst": {"x": 40 + 240 * n, "y": 560, "w": 200, "h": 112}}
               for n, item in enumerate(ITEMS))]
-    return {"canvas": {"width": W, "height": H, "fps": fps}, "sources": sources, "initial_scene": "pgm",
+    return {"canvas": {"width": W, "height": H, "fps": fps, "working_format": canvas_format}, "sources": sources,
+            "initial_scene": "pgm",
             "scenes": [{"id": "pgm", "items": [camera]},
                        # No "flatten": the keys below make both combos flattened scenes.
                        {"id": "graphics", "items": ITEMS},
@@ -115,13 +121,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fps", type=int, default=25)
     parser.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
+    parser.add_argument("--canvas", choices=("nv12", "nv16", "p010le", "p210le"), default="nv12")
     args = parser.parse_args()
+    from pyplumber.mixer.color import default_codec
     with tempfile.TemporaryDirectory(prefix="avp-dsk-acceptance-") as directory:
         root = Path(directory)
-        document = show(make_media(root, args.fps, args.ffmpeg), args.fps)
+        document = show(make_media(root, args.fps, args.ffmpeg), args.fps, args.canvas)
         from pyplumber.mixer import config as mixer_config
         flattened = {s.id for s in mixer_config.parse(document).scenes if s.flatten}
         assert flattened == {"graphics", "pair"}, f"the DSK sources did not turn flattening on: {flattened}"
+        rtp = RtpReceiver(JANUS_PORT, default_codec(args.canvas).split("_")[0])
         app = build(document, root)
         errors = node_errors(app)
         try:
@@ -143,7 +152,7 @@ def main():
             idle()
             on_program = ";".join(f"{x + origin[0]},{y + origin[1]},{w},{h}" for x, y, w, h in
                                   (map(int, r.split(",")) for r in flat["rects"].split(";")))
-            for plane, (name, sub) in enumerate((("luma", 1), ("chroma", 2))):
+            for plane, (name, sub) in enumerate((("luma", 1), ("chroma", chroma_rows(app)))):
                 inside = rect_mask(on_program, keyed[plane].shape, sub)
                 assert inside.any() and not inside.all(), "the content rectangles do not test anything"
                 assert np.array_equal(keyed[plane][~inside], camera[plane][~inside]), f"{name}: the key drew outside its rectangles"
@@ -180,12 +189,16 @@ def main():
                 box = (slice(560, 672), slice(40 + 240 * n, 240 + 240 * n))
                 assert (all_on[0][box] != camera[0][box]).sum() > 100, f"key {item['id'].upper()} drew nothing"
             assert len(rows) == 7 and not [r for r in rows if r.get("error")], rows
-            print(f"PASS: {len(ITEMS)} non-HTML alpha inputs keyed as one flattened key equal them inline within 1 code; "
+            profile = rtp.chroma_420()
+            assert rtp.packets > 100, f"{rtp.packets} RTP packets from the program rendition"
+            print(f"program rendition: {rtp.packets} RTP packets, {profile}", flush=True)
+            print(f"PASS ({args.canvas}): {len(ITEMS)} non-HTML alpha inputs keyed as one flattened key equal them inline within 1 code; "
                   f"an item turns off live; {len(rows)} keys on air at once; flattened scenes {flattened}; "
                   f"flatten draw p95 {status()['draw_p95_ms']:.3f} ms, rectangles {flat['rects']}", flush=True)
             assert not errors, errors
         finally:
             app.stop()
+            rtp.close()
 
 
 if __name__ == "__main__":

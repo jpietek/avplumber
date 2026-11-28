@@ -20,9 +20,12 @@ package scaled into a box. The program is tapped and downloaded (the verificatio
  - an AUX bus shows `parent` and `direct` cells, equal bit for bit;
  - the flatten node missed no deadline and never ran out of frames; no node error.
 
+--canvas nv12|nv16|p010le|p210le (canvas.working_format): every comparison is in the canvas's codes.
+
 Generates its media in a temporary directory; private ports; never touches a running show. Run from
 the repository root with the CUDA Python module importable.
 """
+import argparse
 from pathlib import Path
 import subprocess
 import sys
@@ -34,7 +37,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from _harness import wait_for
-from smoke_flatten import H, W, Probe, build, control, idle, make_media, node_errors, rect_mask
+from smoke_flatten import H, W, Probe, build, chroma_rows, control, idle, make_media, node_errors, rect_mask
 from smoke_layer_fades import in_cell
 from demos.mixer.prepare_demo import render_wipe
 
@@ -64,8 +67,9 @@ def media(root: Path) -> list:
     return sources + [{"id": "logo", "kind": "video", "path": str(logo), "alpha": True, "color": "sdr", "width": 200, "height": 100}]
 
 
-def show(sources, wipe: Path) -> dict:
-    return {"canvas": {"width": W, "height": H, "fps": FPS}, "sources": sources, "initial_scene": "pgm",
+def show(sources, wipe: Path, canvas_format: str = "nv12") -> dict:
+    return {"canvas": {"width": W, "height": H, "fps": FPS, "working_format": canvas_format}, "sources": sources,
+            "initial_scene": "pgm",
             "wipes": [{"id": "w", "path": str(wipe), "duration_seconds": 1}],
             "scenes": [{"id": "pgm", "items": [CAMERA]},
                        {"id": "pkg", "items": PACKAGE},
@@ -101,11 +105,14 @@ def take(probe, step):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--canvas", choices=("nv12", "nv16", "p010le", "p210le"), default="nv12")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="avp-scene-reentry-") as directory:
         root = Path(directory)
         wipe = root / "wipe.mov"
         render_wipe(wipe, "640x360", FPS, "ffmpeg")
-        app = build(show(media(root), wipe), root, taps={"mixer_final_out": "probe", "aux_mv_out": "aux_probe"})
+        app = build(show(media(root), wipe, args.canvas), root, taps={"mixer_final_out": "probe", "aux_mv_out": "aux_probe"})
         errors = node_errors(app)
         try:
             app.start()
@@ -125,7 +132,7 @@ def main():
             rects, origin = status()["rects"], status()["origin"]
             on_program = ";".join(f"{x + origin[0]},{y + origin[1]},{w},{h}" for x, y, w, h in
                                   (map(int, r.split(",")) for r in rects.split(";")))
-            for plane, sub in enumerate((1, 2)):
+            for plane, sub in enumerate((1, chroma_rows(app))):
                 inside = rect_mask(on_program, flat[plane].shape, sub)
                 assert np.array_equal(flat[plane][~inside], camera[plane][~inside]), "the flattened scene drew outside its rectangles"
 
@@ -198,7 +205,7 @@ def main():
             after = status()
             assert after["renders"] > before["renders"] and after["missed_deadlines"] == 0 and after["pool_exhausted"] == 0, after
             assert not errors, errors
-            print(f"PASS: scenes inside scenes, inline and flattened; flatten draw mean {after['draw_mean_ms']:.3f} ms, "
+            print(f"PASS ({args.canvas}): scenes inside scenes, inline and flattened; flatten draw mean {after['draw_mean_ms']:.3f} ms, "
                   f"p95 {after['draw_p95_ms']:.3f} ms", flush=True)
         finally:
             app.stop()
