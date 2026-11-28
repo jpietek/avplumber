@@ -35,14 +35,7 @@ static bool reference(const AvpRectLayer &layer, const Frame &source, const Form
     const PlaneView view{source, plane, layer.sx[plane], layer.sy[plane], layer.sw[plane], layer.sh[plane]};
     const float fx = sourceCoord(ox, view.sw, layer.dw[plane]), fy = sourceCoord(oy, view.sh, layer.dh[plane]);
     const float xs = float(view.sw) / layer.dw[plane], ys = float(view.sh) / layer.dh[plane];
-    switch (layer.filter) {
-    case AVP_RECT_FILTER_BICUBIC: value = bicubic(view, fx, fy, layer.filter_param, c); break;
-    case AVP_RECT_FILTER_BICUBIC_A0: value = bicubic(view, fx, fy, 0., c); break;   // the same cubic, all 16 taps
-    case AVP_RECT_FILTER_MULTISAMPLE4: value = multisample(view, fx, fy, xs, ys, 4, c); break;
-    case AVP_RECT_FILTER_MULTISAMPLE8: value = multisample(view, fx, fy, xs, ys, 8, c); break;
-    case AVP_RECT_FILTER_AREA: value = area(view, fx, fy, xs, ys, c); break;
-    default: value = bilinear(view, fx, fy, c);
-    }
+    value = filterSample(view, layer.filter, layer.filter_param, fx, fy, xs, ys, c);
     if (layer.kind != AVP_RECT_KIND_YUV) value *= layer.mul;   // promoted or demoted codes
     value = std::min(std::max(value, 0.), double((256 << (canvas.depth - 8)) - 1));
     return true;

@@ -95,6 +95,11 @@ inline void copySourceProps(av::VideoFrame &outf, const av::VideoFrame &src, con
     // only that source's storage, not these rendered pixels.
     if (textureFrameDesc(outf.raw()))
         av_buffer_unref(&outf.raw()->opaque_ref);
+    // Nor does a canvas inherit an alpha source's alpha: it has no alpha planes, and tagged
+    // premultiplied it would be taken for an alpha layer that lost them (CudaRectDraw's guard).
+    // A flatten node tags its own output after this.
+    outf.raw()->alpha_mode = AVALPHA_MODE_UNSPECIFIED;
+    av_dict_set(&outf.raw()->metadata, kAlphaRectsKey, nullptr, 0);
 }
 
 }

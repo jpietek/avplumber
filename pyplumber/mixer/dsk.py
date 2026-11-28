@@ -70,7 +70,9 @@ class DownstreamKeyer:
             "mixer": self.mixer.name, "ftb_input": self.ftb_input,
             "subscriptions": ["", *self.edges, ""], "clock_input": 0,
             "fps": f"{self.mixer.fps_num}/{self.mixer.fps_den}",
-            "max_layers": len(layers), "layers": layers, "active_inputs": self._mask(self.on),
+            # A key that is a flattened scene is drawn as its content rectangles, up to 16 layers.
+            "max_layers": len(layers) + 16 * sum(self.cfg.source(k.source).kind == "scene" for k in self.keys),
+            "layers": layers, "active_inputs": self._mask(self.on),
             # The keys whose rectangles the keyer may compose alone, by input; the others take the whole canvas.
             "bounded_keys": [i + 1 for i, k in enumerate(self.keys) if k.bounded],
             # Program frames carry the scene compositor's per-frame layer metadata;

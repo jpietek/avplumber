@@ -1,0 +1,123 @@
+"""mixer.item (pyplumber/mixer/items.py): one writer of the scene items' on/off, fade and opacity
+state, sending every compositor of the mixer the same command; and the engine side of that state,
+src/mixer/primitives/layer_fades.hpp, through its C++ unit test."""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from pyplumber.mixer import config as mixer_config
+from pyplumber.mixer.items import ItemStates
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+BOX = {"x": 0, "y": 0, "w": 200, "h": 100}
+SHOW = {
+    "canvas": {"width": 1920, "height": 1080, "fps": 50},
+    "sources": [{"id": "cam", "kind": "video", "path": "/media/cam.mp4", "width": 1920, "height": 1080},
+                {"id": "lt", "kind": "video", "path": "/media/lt.mov", "alpha": True, "color": "sdr", "width": 200, "height": 100}],
+    "scenes": [{"id": "x", "items": [{"source": "cam", "dst": BOX}, {"id": "lt", "source": "lt", "dst": BOX},
+                                     {"id": "bug", "source": "lt", "dst": BOX, "on": False, "opacity": 0.8}]},
+               {"id": "y", "items": [{"id": "lt", "source": "lt", "dst": BOX}]}],
+    "dsk": {"fade_seconds": 0.4, "fade_curve": "ease-in", "keys": []},
+}
+
+
+class Engine:
+    def __init__(self, missing=()):
+        self.sent, self.missing = [], set(missing)
+
+    def executeCommandsFromString(self, text):
+        _, node, key, payload = text.split(" ", 3)
+        if node in self.missing:
+            raise RuntimeError("no such node")
+        assert key == "layer_fades"
+        self.sent.append((node, json.loads(payload)))
+
+    def node(self, name):
+        return SimpleNamespace(getObject=lambda key: [{"key": "x/lt", "level": 0.25}])
+
+
+def states(missing=()):
+    engine = Engine(missing)
+    mixer = SimpleNamespace(compositors=["mixer_comp_a", "mixer_comp_b", "aux_bus", "mixer_flat_gfx"])
+    return ItemStates(engine, mixer, mixer_config.parse(SHOW)), engine
+
+
+def test_a_change_goes_to_every_compositor_with_the_shows_key_fade():
+    items, engine = states()
+    row = items.set({"scene": "x", "item": "lt", "on": False})
+    command = {"key": "x/lt", "on": False, "seconds": 0.4, "curve": "ease-in"}
+    assert engine.sent == [(node, command) for node in ("mixer_comp_a", "mixer_comp_b", "aux_bus", "mixer_flat_gfx")]
+    assert (row["key"], row["on"], row["nodes"], row["level"]) == ("x/lt", False, 4, 0.25)
+
+
+def test_a_command_that_changes_nothing_sends_no_fade():
+    items, engine = states()
+    items.set({"scene": "x", "item": "lt", "on": True})          # described on
+    items.set({"scene": "x", "item": "bug", "on": False})        # described off
+    assert engine.sent == []
+    items.set({"scene": "x", "item": "bug", "on": True, "fade_seconds": 0, "curve": "linear"})
+    items.set({"scene": "x", "item": "bug", "on": True})
+    assert [payload for _, payload in engine.sent[::4]] == [{"key": "x/bug", "on": True, "seconds": 0, "curve": "linear"}]
+
+
+def test_opacity_is_sent_at_once_and_reported_times_the_described_one():
+    items, engine = states()
+    row = items.set({"scene": "x", "item": "bug", "opacity": 0.5})
+    assert engine.sent[0][1] == {"key": "x/bug", "opacity": 0.5} and row["opacity"] == pytest.approx(0.4) and row["on"] is False
+
+
+def test_reset_returns_an_item_to_the_show_and_resync_repeats_the_state_without_fades():
+    items, engine = states(missing={"aux_bus"})
+    assert items.set({"scene": "x", "item": "lt", "on": False})["nodes"] == 3   # the bus was not there yet
+    engine.missing.clear()
+    engine.sent.clear()
+    assert items.set({"resync": True}) == {"resync": True, "keys": 1, "nodes": 4}
+    assert engine.sent[2] == ("aux_bus", {"key": "x/lt", "seconds": 0, "on": False})
+    engine.sent.clear()
+    assert items.set({"scene": "x", "item": "lt", "reset": True})["on"] is True
+    assert engine.sent[0][1] == {"key": "x/lt", "reset": True}
+
+
+def test_the_same_item_id_in_another_scene_is_another_key():
+    items, engine = states()
+    items.set({"scene": "y", "item": "lt", "on": False})
+    assert {payload["key"] for _, payload in engine.sent} == {"y/lt"}
+    assert [row["on"] for row in items.rows("x")] == [True, False] and items.rows("y")[0]["on"] is False
+
+
+@pytest.mark.parametrize("request_,message", [
+    ({"scene": "x", "item": "nope", "on": True}, "has no item with id 'nope'"),
+    ({"scene": "x", "item": "lt"}, "needs on, opacity or reset"),
+    ({"scene": "x", "item": "lt", "on": 1}, "on must be a boolean"),
+    ({"scene": "x", "item": "lt", "opacity": 2}, "opacity must be within 0..1"),
+    ({"scene": "x", "item": "lt", "on": False, "fade_seconds": 60}, "fade_seconds"),
+    ({"scene": "x", "item": "lt", "on": False, "curve": "bounce"}, "curve"),
+])
+def test_bad_requests_are_refused_and_send_nothing(request_, message):
+    items, engine = states()
+    with pytest.raises(mixer_config.ConfigError, match=message):
+        items.set(request_)
+    assert engine.sent == []
+
+
+def test_layer_fades_engine_side(tmp_path):
+    """tests/mixer/test_layer_fades.cpp, where the FFmpeg the engine builds against (8 or later:
+    AVFrame.alpha_mode) is installed for pkg-config."""
+    compiler = shutil.which("g++") or shutil.which("clang++")
+    version = subprocess.run(["pkg-config", "--modversion", "libavutil"], capture_output=True, text=True)
+    if not compiler or version.returncode or int(version.stdout.split(".")[0]) < 60:
+        pytest.skip("needs a C++ compiler and libavutil 60 or later (FFmpeg 8) development files")
+    flags = subprocess.run(["pkg-config", "--cflags", "--libs", "libavutil"], capture_output=True, text=True, check=True).stdout.split()
+    binary = tmp_path / "test_layer_fades"
+    subprocess.run([compiler, "-std=c++17", "-D__STDC_CONSTANT_MACROS", "-O0", "-g", "-I", str(ROOT / "src"),
+                    "-I", str(ROOT / "deps/avcpp/src"), "-I", str(ROOT / "deps/include"),
+                    str(ROOT / "tests/mixer/test_layer_fades.cpp"), "-o", str(binary), *flags], check=True)
+    # A libavutil outside the loader's path (a private prefix named by PKG_CONFIG_PATH) is found at run time too.
+    libdir = subprocess.run(["pkg-config", "--variable=libdir", "libavutil"], capture_output=True, text=True, check=True).stdout.strip()
+    env = {**os.environ, "LD_LIBRARY_PATH": os.pathsep.join(filter(None, [libdir, os.environ.get("LD_LIBRARY_PATH", "")]))}
+    subprocess.run([str(binary)], check=True, timeout=10, env=env)

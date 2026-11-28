@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from . import clipcache
 from . import config as mixer_config
 from .backend import mixer_backend
+from .backends.cuda import RGBA_UPLOAD
 from .color import Color, TEN_BIT_FORMATS, default_codec, hdr_metadata, rendition_color, rendition_format
 from .config import FEEDS
 from .audio_gain import AudioGainController, register_audio_gain_commands
@@ -42,9 +43,9 @@ HWACCEL = "mixer_gpu"
 # The fallback chain of a CPU-decoded alpha source (alpha.fallback_layout): a layout the GPU
 # conversion has no reader for goes through swscale to RGBA and FFmpeg's upload. hwupload is
 # allowed here, and only here: the owner's rule for CPU-decoded alpha sources overrides AGENTS.md's
-# "no hwupload" for them, so that nothing that played before the native path stops playing. Not
-# pinned: pinned staging needs nv-codec-headers >= 13.1, which the FFmpeg 9 build (n13.0) lacks.
-ALPHA_UPLOAD = "format=rgba,hwupload_cuda"
+# "no hwupload" for them, so that nothing that played before the native path stops playing. Pinned,
+# so the upload runs on the mixer's own device (see RGBA_UPLOAD).
+ALPHA_UPLOAD = RGBA_UPLOAD
 # NDI (FFmpeg's libndi_newtek, ENABLE_NDI=1 images): source discovery waits this long when opening.
 NDI_INPUT_OPTIONS = {"wait_sources": "5"}
 # Seconds an NDI read may bring nothing before its input fails and the source's group restarts with a
@@ -503,7 +504,9 @@ class MixerApplication:
         viewers get and what the counters say both begin with the stable show, and nothing on air
         is ever reset away. What the start counted is kept in `startup` (`mixer.startup`)."""
         program = [f"{MIXER_NAME}_comp_a", f"{MIXER_NAME}_comp_b"]
-        buses = [f"{bus.prefix}_comp" for bus in self.aux_buses or ()]
+        # A flattened scene's node is a bus of its own here: it has to draw and to settle before
+        # the outputs are released, and counts its deadlines from zero with the others.
+        buses = [*(f"{bus.prefix}_comp" for bus in self.aux_buses or ()), *_flatten_nodes(self.mixer)]
         compositors = [*program, *buses]
         # A release stalls draws, and buffers still go out of use while the last buses come up:
         # release, let the show settle, and look again until a pass finds nothing left.
@@ -785,6 +788,26 @@ def _decoder_params(source: "mixer_config.Source", cfg: "mixer_config.MixerConfi
     return params
 
 
+def _add_flattened_scene(mixer, cfg, source, aliases: int) -> None:
+    """Registers flattened scene *source* with the builder, after its members (flattened scenes come
+    last among the sources)."""
+    from .flatten import POOL_FRAMES, flat_layers
+    flat = next(f for f in cfg.flattened if f.id == source.id)
+    mixer.add_flattened_scene([mixer_config.alias_name(source.id, k) for k in range(1, aliases + 1)], list(flat.members),
+                              flat_layers(cfg, flat), size=(flat.width, flat.height), latency_ms=flat.latency_ms,
+                              pool_frames=POOL_FRAMES)
+
+
+def _flatten_nodes(mixer) -> tuple:
+    """The nodes of *mixer*'s flattened scenes; none where there is no builder that renders any."""
+    return tuple(getattr(mixer, "flatten_nodes", tuple)())
+
+
+def _register_flatten_commands(avp, mixer, cfg) -> None:
+    from .flatten import register_flatten_commands
+    register_flatten_commands(avp, mixer, cfg)
+
+
 def _input_group(index: int) -> str:
     return f"input_{index}"
 
@@ -1060,6 +1083,9 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     audio_edges: list[tuple[str, str]] = []  # (source.id, audio edge), only sources with has_audio
     live_inputs: list[str] = []
     for index, source in enumerate(cfg.sources):
+        if source.kind == "scene":   # a flattened scene: the mixer renders it, it has no input chain
+            _add_flattened_scene(mixer, cfg, source, aliases[source.id])
+            continue
         group = _input_group(index)
         raw_storage = mixer_config.RAW_STORAGE.get(source.kind)   # what a raw source's frames arrive as
         if source.id in external:
@@ -1284,6 +1310,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     if keyer:
         feeds = {**feeds, **keyer.build(program, clean=any(r.feed == "clean" for r in renditions))}
         register_dsk_commands(avp, keyer)
+    _register_flatten_commands(avp, mixer, cfg)
     monitored = "program_measured"
     # Count the holds that output rate normalization inserts, too. Keeping that
     # normalization before the observer also gives matching-rate renditions the
