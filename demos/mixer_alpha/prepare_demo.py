@@ -56,6 +56,10 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg", *, vpx_ffmp
     canvas = doc["canvas"]
     doc["scenes"], doc["dsk"], doc["initial_scene"] = show.build(canvas["width"], canvas["height"], cams, gfx, cards)
     doc["renditions"] = base.with_clean_feed(recipe)
+    # The stinger is also a media wipe: the cut happens at its midpoint, where it covers the frame.
+    stinger = next(s for s in sources if s["id"] == gfx["stinger"]["id"])
+    doc["wipes"].append({"id": "stinger", "name": f"Stinger ({gfx['stinger']['label']})", "path": stinger["path"],
+                         "duration_seconds": info[stinger["id"]]["seconds"]})
     if skipped:
         print("Alpha formats left out: " + "; ".join(skipped), flush=True)
     base.apply_scene_edits(doc, recipe.get("scene_edits", {}))

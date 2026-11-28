@@ -49,6 +49,7 @@ def render_alpha(path, fmt, pattern, seconds, ffmpeg):
     from demos.mixer import alpha_test_media
     alpha_test_media.render_one(ffmpeg, path, fmt, pattern, seconds)
 
+
 def alpha_source(stem: Path, fmt: str, suffix: str, runtime_path, render):
     """The path fields and the jobs of one clip with alpha: (source fields, {asset: writer}).
     *suffix* is the file's (".mov"), a sequence's ("/%04d.png": *stem* is its directory, which the
@@ -63,6 +64,7 @@ def alpha_source(stem: Path, fmt: str, suffix: str, runtime_path, render):
     sequence = suffix.startswith("/")
     path = stem if sequence else stem.with_name(stem.name + suffix)
     return {"path": runtime_path(path) + (suffix if sequence else "")}, {path: lambda out: render(out, fmt)}
+
 
 # Janus RTP port of the clean SDR program; 5004/5006 carry the keyed program and
 # 5008 the multiview. The clean feed is SDR, with an independent codec.

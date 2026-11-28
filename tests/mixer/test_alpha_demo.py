@@ -50,6 +50,8 @@ def test_the_show_keys_more_than_four_graphics_each_labelled_at_its_own_size(tmp
             assert key["dst"] == {"x": 0, "y": 0, "w": 1920, "h": 1080} and key["fit"] == "cover"
         elif key["id"] != "package":
             assert "position" in key and "dst" not in key
+    stinger = next(w for w in doc["wipes"] if w["id"] == "stinger")
+    assert stinger["path"].endswith("stinger_prores4444.mov") and stinger["duration_seconds"] == 2
     sponsor = next(k for k in keys if k["id"] == "sponsor")
     assert sponsor["rotation"] == -6 and sponsor["scale"] == 0.75
     assert not cfg.dsk_budget.over

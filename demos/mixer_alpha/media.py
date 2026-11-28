@@ -101,7 +101,8 @@ def plan(media_dir: Path, runtime_path, *, short: bool, ffmpeg: str, vpx_ffmpeg:
             source["fps"] = SEQUENCE_FPS
         sources.append(source)
         jobs.update(more)
-        info[source_id] = {"graphic": graphic_name, "format": fmt, "label": label, "size": graphic.size}
+        info[source_id] = {"graphic": graphic_name, "format": fmt, "label": label, "size": graphic.size,
+                           "seconds": frames / graphics.FPS if graphic.seconds else 0}
 
     for name, preference in SHOW_FORMATS.items():
         fmt = next((f for f in preference if f in main | extra), None)

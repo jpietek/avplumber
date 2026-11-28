@@ -25,6 +25,8 @@ python3 -m pyplumber.mixer.cli --config <path>/mixer.demo.json --remote-control-
 ```
 
 `"generation": {"short": true}` in the recipe writes quarter-length loops, for a quick check.
+`tests/cuda/smoke_alpha_demo.py <media dir>` runs that short show on an NVIDIA host with every key
+on, cuts to each scene and plays the stinger wipe, and saves the keyed program of each scene as a PNG.
 
 ## What it shows
 
@@ -42,6 +44,9 @@ python3 -m pyplumber.mixer.cli --config <path>/mixer.demo.json --remote-control-
 | Graphics package (combo) | breaking lower third, logo, LIVE and clock, flattened: the **package** key |
 | Camera 3 + Graphics package as a scene layer | the same render the package key shows, as an item |
 | Every alpha format over camera 2 | one card per format this FFmpeg writes, each its own file |
+
+The stinger is also a media wipe (**Stinger** among the wipes, beside the generic demo's two): the
+cut happens at its midpoint, where its bands cover the whole frame.
 
 Eight downstream keys, each at its own size and place: **package** (the combo) and **ticker** are
 on at start; **stinger** (a 960x544 clip keyed 2:1 over the frame), **score**, **weather** (90 %
@@ -61,7 +66,7 @@ FFV1 in the gallery. Left out, and listed when the media is prepared:
   captioned as such. `--vpx-ffmpeg` names an FFmpeg with libvpx for the WebM files only; the mixer
   that plays them must decode with libvpx too, which the mixer image does.
 
-The graphics are clips, so they loop: the clock counts its loop (its caption says it is not real
+The graphics are clips, so they loop (the stinger key too: as a transition, use the wipe): the clock counts its loop (its caption says it is not real
 time), and a key that goes on does not restart its clip. Each small graphic decodes on one CPU
 thread; the eight keys cost about 0.5 ms of a 40 ms frame (`mixer.dsk_status`, the Keys panel).
 

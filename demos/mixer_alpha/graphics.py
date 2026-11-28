@@ -369,15 +369,17 @@ STINGER_SIZE = (960, 544)   # keyed 2:1 over a 1080p canvas: a quarter of the pi
 
 
 def stinger(t: float) -> Image.Image:
-    """Diagonal bands sweep in, cover the frame at mid-loop and clear: a transition with alpha."""
+    """Diagonal bands sweep in, cover the whole frame at mid-clip and clear: a transition with alpha.
+    Clear at both ends and opaque at the midpoint, where a media wipe cuts (the show's wipes)."""
     w, h = STINGER_SIZE
     y, x = np.mgrid[0:h, 0:w].astype(np.float32)
     pos = (x / w + 0.5 * y / h) / 1.5                 # 0 at the top left, 1 at the bottom right
     img = np.zeros((h, w, 4), np.float32)
     colours = ((226, 28, 40), (255, 166, 0), (12, 24, 54))
     for i, colour in enumerate(colours):
-        lead = 1.6 * t - 0.12 * i - 0.2                # each band runs behind the one before
-        cover = np.clip((lead - pos) * 18, 0, 1) * np.clip((pos - (lead - 0.75)) * 18, 0, 1)
+        # Each band 0.95 wide runs 0.12 behind the one before: at t = 0.5 they cover 0..1 between them.
+        lead = 2.3 * t - 0.06 - 0.12 * i
+        cover = np.clip((lead - pos) * 18, 0, 1) * np.clip((pos - (lead - 0.95)) * 18, 0, 1)
         a = cover[..., None]
         img[..., :3] = img[..., :3] * (1 - a) + np.array(colour, np.float32) * a
         img[..., 3] = img[..., 3] * (1 - cover) + cover * 255
