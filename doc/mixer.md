@@ -229,7 +229,6 @@ What the frames become is `canvas.alpha_layer`:
   over video black, with an alpha plane and a chroma alpha plane (`yuva_frame.hpp`). 4:4:4 graphics
   (ProRes 4444, PNG, TGA) are chroma-subsampled once, at source resolution, into the canvas's 4:2:x;
   an upscaled YUVA graphic is therefore softer in chroma than the same graphic drawn through `bgra`.
-  The compositors of this build draw such a layer without its alpha.
 
 Every alpha frame leaves its producer tagged premultiplied. A file whose colour is already
 premultiplied (`alpha.mode: "premultiplied"`, or a frame tagged so) is not multiplied again;
@@ -966,7 +965,21 @@ canvas cannot draw (a packed canvas, another format, a frame that lost its alpha
 out, counted (`yuva_unsupported` in the node's status) and logged: never drawn as an opaque box.
 That is `CudaRectDraw`'s rule. The compositor nodes refuse any YUV frame for a packed canvas
 before it: there the node fails with "input hw sw_format mismatch", for an alpha layer as for a
-camera (`tests/cuda/smoke_alpha_layer_guard.py` runs the three cases).
+camera. `tests/cuda/smoke_alpha_layer_guard.py` runs a show on each canvas format (NV12, NV16, P010,
+P210: the layer is drawn and nothing is counted), an NV12 show whose AUX bus composes on P010 (the
+layer is left out and counted, the cell is the cell without it bit for bit) and one whose bus is
+packed (refused).
+
+**Every canvas format.** Alpha keys, flattened combos keyed as one key, keys in scenes and scenes
+inside scenes draw on the four semiplanar canvases. Nothing in the frame, the kernel or the hosts
+assumes 4:2:0: on 4:2:2 (NV16, P210) Ac has a sample per chroma pair of every row, so a key's chroma
+alpha keeps the full vertical resolution, and the chroma pass covers every canvas row. The unit
+tests compare each format with a float64 reference: an alpha layer within 0.5 code (mean 0.23,
+`tests/cuda/test_rect_yuva.cu`), the conversion into it within 0.54 code
+(`tests/cuda/test_alpha_convert.cu`). The DSK and scene smokes take `--canvas`
+(`smoke_dsk_acceptance.py`, `smoke_scene_reentry.py`; `smoke_scene_keys.py --canvas nv16`) and
+compare in the canvas's codes; the program rendition of a 4:2:2 canvas is encoded 4:2:0 as every
+rendition is (`rendition_format`), which `smoke_dsk_acceptance.py` checks on the RTP stream's SPS.
 
 **Item state.** `mixer.item` (`pyplumber/mixer/items.py`) turns a named item on or off, fades
 it and sets its opacity. The state is kept under `<scene>/<item>` by every `mixer_compositor`
@@ -1090,7 +1103,7 @@ handed on unchanged, is reduced once; a frame that names its rectangles not at a
 covers at least an eighth of the canvas (`alpha_occupancy`, about 0.008 ms per 1080p page), and the culling test grows
 each tile's source footprint by what the layer's filter reaches, so the output is the same byte for
 byte (`tests/cuda/test_rect_occupancy.cu`: 1:1, 2:1, 1:1.5 and 8:1 under bilinear, area, 8 samples
-and the cubic, packed and alpha layers, NV12 and P010, one launch and viewports). Only the entries
+and the cubic, packed and alpha layers, NV12, NV16, P010 and P210, one launch and viewports). Only the entries
 that draw blended layers test it; the lean YUV entries are unchanged.
 
 **Budget instead of a number of keys** (`key_budget.py`, checked when a show is parsed and when
@@ -1127,6 +1140,11 @@ is refused naming the estimate, one of four or fewer builds with a warning.
 | C: the same with occupancy, the frames already reduced (a still) | 0.053 | 0.086 |
 | C: with occupancy and the 4 reductions a playing clip needs | **0.075** | **0.109** |
 | C: as one combo, flatten + reduction + key | 0.092 | 0.128 |
+
+An NV16 SDR canvas (8-bit 4:2:2: a third more samples per key area) costs 13 to 17 % more than
+NV12 in the same run of the bench (one run, the GPU shared with other work): pages with occupancy
+0.086 ms (NV12 0.076), reference B flatten + key 0.050 (0.044), C with occupancy and reductions
+0.084 (0.074), C as one combo 0.102 (0.087).
 
 Milestone acceptance: met are 4 full-canvas pages with occupancy at most 0.12 ms (0.217 ms before
 the slots and the culling, design measurement), B's key pass at most A's, and B's total at most

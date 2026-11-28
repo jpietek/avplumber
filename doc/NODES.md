@@ -1673,6 +1673,11 @@ Parameters:
     thirteen under `linear_light`), and on a 10-bit canvas the same share of
     the range is four times the codes (six 10-bit codes measured), so 10-bit
     and HDR canvases, shrinks below 2:1 and enlargements draw exact texels.
+    The rule takes the layer's luma shrink. A 4:2:0 decoder surface on an NV16
+    canvas shrinks its chroma rows by half that (2:1 luma is 1:1 chroma
+    rows); measured there at the rule's shrinks (2:1, 2.5:1, 3:1 and 8:1),
+    its chroma taps stay within one code of the exact ones too (0.03 codes on
+    average on noise, 0.07 on a one-pixel checker).
     A `linear_light` layer takes the unit's taps only at a shrink of 4:1 or
     more on both axes: the weights' rounding is then an error in linear
     light, which the way back to sRGB codes enlarges in the dark (six codes

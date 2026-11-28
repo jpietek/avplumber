@@ -323,7 +323,8 @@ Each bus has an `id`, layouts, scene assignments and Janus renditions (`port`, o
   supported. WebM VP8/VP9 alpha needs an
   FFmpeg with libvpx (`alpha.decoder: "libvpx-vp9"`). Converted sources are stored as 8-bit premultiplied BGRA
   (`canvas.alpha_layer`, default `bgra`), so a 10- or 12-bit ProRes 4444 loses its extra bits; `yuva` stores them
-  in the canvas's own format with alpha planes, which this build's compositors draw without their alpha.
+  in the canvas's own format with alpha planes. Keys draw on every `working_format` (`nv12`, `nv16`, `p010le`,
+  `p210le`).
 
 More than 256 pads and runtime source addition are not supported.
 
