@@ -727,16 +727,24 @@ class MixerGraphBuilder:
                 src.pre_filter_edge_a = prepared_edges[(src.name, "a")]
                 src.pre_filter_edge_b = prepared_edges[(src.name, "b")]
 
+    def flattened_on_demand(self, source: str) -> bool:
+        """Whether the flatten node behind *source* (a flattened scene's name or an alias) draws
+        only while a consumer takes its frames, once every scene is added. False, so it draws
+        every tick, when the scene is not on demand or a scene of this build already draws it: the
+        routes of the first program scene are set when the fan-outs are built, before the
+        orchestrator publishes any. A consumer that lets go of the frames of a scene drawn every
+        tick saves no draw and only loses the frame it held."""
+        flat = next(flat for flat in self._flattened.values() if source in flat["names"])
+        return flat["on_demand"] and not any(alias in scene.sources for scene in self._scenes.values() for alias in flat["names"])
+
     def _flatten_consumers(self, flat: Dict[str, Any]) -> List[str]:
         """The subscriptions a flatten node watches to draw only while something takes its frames:
         every subscribed destination of the scene's source names (the keyer, AUX and thumbnail
         buses, other flattened scenes) and the slots' demand, which the orchestrator switches with
-        the scene routes (slotDemandName in frame_subscription.hpp). Empty, so it draws every
-        tick, when the scene is not on demand or a scene of this build already draws it: the
-        routes of the first program scene are set when the fan-outs are built, before the
-        orchestrator publishes any."""
+        the scene routes (slotDemandName in frame_subscription.hpp). Empty when it draws every
+        tick (flattened_on_demand)."""
         names = flat["names"]
-        if not flat["on_demand"] or any(alias in scene.sources for scene in self._scenes.values() for alias in names):
+        if not self.flattened_on_demand(names[0]):
             return []
         return [*(edge for alias in names for edge in self._aux_routes.get(alias, [])),
                 *(self._n(f"otm_{alias}") + "_slots" for alias in names)]

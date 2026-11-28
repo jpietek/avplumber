@@ -918,7 +918,9 @@ only while a key of it shows, fades or waits for the next take (`demand_inputs`)
 names it costs nothing. A key switched on from idle can miss the one program frame its flatten
 node needs to start; `"pin": "hot"` on the scene draws it every tick instead. A flattened scene
 that a scene of the show draws as an item is also drawn every tick in this version (`state:
-"always"`): the first program scene's routes are set before the orchestrator publishes any.
+"always"`): the first program scene's routes are set before the orchestrator publishes any. The
+keyer keeps the frames of a scene drawn every tick subscribed and held while its key is off, as
+for any other source, so that key cuts on with the next program frame.
 
 **Unchanged frames.** A tick whose layers and member pictures are those of the frame last handed
 on hands that frame on again, restamped, and draws nothing (`unchangedOutput`; `reused` in

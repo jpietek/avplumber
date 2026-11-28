@@ -23,6 +23,11 @@ loaded GPU (--load-binary, `bench_flatten --load`) is a further run: the flatten
 frame on before the GPU has drawn it and the keyer orders its draw after it, so the GPU's load
 delays the program's output and cannot change which frame is keyed.
 
+A fourth check is the cut-on (cut_on): the three above have the key on throughout. One command
+cuts on a key of the flattened scene and a key of a still, which the keyer always holds a frame
+of. With the scene pinned hot both must be drawn on the same first keyer frame, every time. On
+demand the flattened key may come one frame later (the node has to start); that is only counted.
+
   python3 tests/mixer/check_flatten_latency.py [--load-binary /path/to/bench_flatten]
 """
 import argparse
@@ -51,6 +56,7 @@ LOAD_JITTER_FACTOR = 2
 WAKERS_PER_CPU = 4
 # With the CPUs that busy, the share of keyed program frames that may repeat the flattened frame before.
 LATE_SHARE_BUSY = 0.05
+CUT_ON_CYCLES = 20
 
 
 def make_coded_clip(root: Path, fps: int, ffmpeg: str = "ffmpeg") -> dict:
@@ -203,6 +209,42 @@ def run(fps: int, load_binary: str) -> None:
             app.stop()
 
 
+def cut_on(fps: int, pin: str) -> int:
+    """The cut-ons, of CUT_ON_CYCLES, on whose first keyed program frame the flattened key GFX had
+    no frame to draw while the still's key had. The command lands at a different phase of the
+    frame each cycle: what can go wrong is the command against the flatten node's hand-on."""
+    with tempfile.TemporaryDirectory(prefix="avp-flatten-cut-on-") as directory:
+        root = Path(directory)
+        document = show(make_media(root, fps), fps, port=15106)
+        next(scene for scene in document["scenes"] if scene["id"] == "graphics")["pin"] = pin
+        document["dsk"]["keys"].append({"id": "STILL", "source": "logo"})
+        app = build(document, root, taps={})
+        errors = node_errors(app)
+        try:
+            app.start()
+            status = lambda: control("mixer.flat_status")[0]
+            wait_for(lambda: status().get("renders", 0) + status().get("idle_ticks", 0) > 2 * fps, "the flatten node", timeout=60)
+            assert status()["state"] == ("always" if pin == "hot" else "idle"), status()
+            late = 0
+            for cycle in range(CUT_ON_CYCLES):
+                control('mixer.dsk {"keys": ["GFX", "STILL"], "on": false}')
+                time.sleep(0.3 + cycle / (CUT_ON_CYCLES * fps))
+                since_ns = time.monotonic_ns()
+                control('mixer.dsk {"keys": ["GFX", "STILL"], "on": true}')
+                time.sleep(0.3)
+                frames = sorted((row for row in app.avp.node("dsk_comp").getObject("sync_trace")["frames"] if row[1] >= since_ns),
+                                key=lambda row: row[1])
+                # Input 0 is the program; the two pool sources are those drawn once both keys are up.
+                keys = [index for index, ns in enumerate(frames[-1][2]) if index and ns >= 0]
+                assert len(keys) == 2, f"both keys should be drawn after the cut-on: {frames[-1]}"
+                first = next(row[2] for row in frames if any(row[2][index] >= 0 for index in keys))
+                late += any(first[index] < 0 for index in keys)
+            assert not errors, errors
+            return late
+        finally:
+            app.stop()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--load-binary", default="", help="bench_flatten, for a further run with the GPU loaded")
@@ -210,9 +252,13 @@ def main():
     args = parser.parse_args()
     for fps in args.fps:
         run(fps, args.load_binary)
+        late = {pin: cut_on(fps, pin) for pin in ("hot", "")}
+        print(f"{fps} fps, cut-on: the flattened key came a frame after the still's key in {late['hot']} of {CUT_ON_CYCLES} "
+              f"cut-ons pinned hot, {late['']} of {CUT_ON_CYCLES} on demand", flush=True)
+        assert late["hot"] == 0, "a key of a scene pinned hot was cut on a program frame late"
     print("PASS: the flatten node draws the member frames the slots draw, the keyer keys each program frame with the "
           "flattened frame made for it, and the picture shows it, tick for tick; with the CPUs busy an older key frame "
-          "is rare and only for the host's lateness", flush=True)
+          "is rare and only for the host's lateness; a key of a scene pinned hot cuts on with the next program frame", flush=True)
 
 
 if __name__ == "__main__":

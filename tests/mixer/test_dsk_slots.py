@@ -130,6 +130,9 @@ def keyer():
         def add_aux_destination(self, source, edge):
             self.routes.append((source, edge))
 
+        def flattened_on_demand(self, _source):
+            return True
+
         def canvas_compositor(self, params, **_):
             return params
 

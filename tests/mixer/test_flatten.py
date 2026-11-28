@@ -222,8 +222,9 @@ def test_a_flattened_scene_drawn_every_tick_names_no_consumers(native_boundary):
     over = {"id": "over", "items": [*FULL["items"], {"source": "graphics", "dst": {"x": 0, "y": 20, "w": 1920, "h": 1028}}]}
     _, used = _built(native_boundary, doc(GRAPHICS, over, dsk=key))
     assert "consumers" not in used["mixer_flat_graphics"]
-    # The keyer lets go of its frames while no key shows either way: that costs the scene nothing.
-    assert used["dsk_comp"]["demand_inputs"] == pinned["dsk_comp"]["demand_inputs"] == [used["dsk_comp"]["key_sources"][0]]
+    # The keyer keeps the frames of a scene drawn every tick while no key shows: letting go would
+    # save no draw, and a key cut on would wait a program frame for the next one.
+    assert used["dsk_comp"]["demand_inputs"] == pinned["dsk_comp"]["demand_inputs"] == []
 
 
 def test_flat_status_tells_how_a_built_scene_spends_its_ticks(native_boundary, monkeypatch):
