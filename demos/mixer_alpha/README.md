@@ -71,7 +71,11 @@ FFV1 in the gallery. Left out, and listed when the media is prepared:
   that plays them must decode with libvpx too, which the mixer image does.
 
 The graphics are clips, so they loop: the clock counts its loop (its caption says it is not real
-time), and a key that goes on does not restart its clip. Each small graphic decodes on one CPU
+time), and a key that goes on does not restart its clip. Their motion is drawn for their frame
+rate: the ticker moves a whole number of pixels every frame (4 at 25 fps: 100 px/s, the speed of
+the HTML ticker in [`demos/mixer`](../mixer)), its loop's seam included, and what slides in or
+out is placed between pixels, so nothing steps unevenly. How even motion looks on a monitor also
+depends on the display's refresh rate ([demos/mixer](../mixer/README.md), Outputs). Each small graphic decodes on one CPU
 thread; the seven keys cost about 0.5 ms of a 40 ms frame (`mixer.dsk_status`, the Keys panel).
 
 ## Driving it

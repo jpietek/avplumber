@@ -79,6 +79,32 @@ def test_the_stinger_is_clear_at_both_ends_and_captioned_only_while_it_covers_th
     assert covered[50] == list(range(20, 31))
 
 
+def test_the_ticker_moves_the_same_whole_pixels_every_frame_across_its_loop_seam_too():
+    ticker = graphics.GRAPHICS["ticker"]
+    text = slice(200, 1900)   # right of the NEWS label, clear of the shadow at the canvas's ends
+    for scale in (1.0, graphics.SHORT):
+        frames = ticker.frames(scale)
+        step = round(graphics.ticker_step() / scale)
+        assert frames * step == graphics.ticker_parts()[2].width   # one copy of the text per loop
+        rendered = [np.asarray(ticker.draw(n / frames)) for n in range(frames)]
+        for n in range(frames):
+            moved, before = rendered[(n + 1) % frames], rendered[n]
+            assert np.array_equal(moved[:, text.start:text.stop - step], before[:, text.start + step:text.stop]), (scale, n)
+        assert (rendered[1] != rendered[0]).any()
+
+
+def test_a_graphic_placed_between_pixels_is_resampled_and_keeps_its_colour():
+    box = graphics.plate((8, 4), (200, 100, 50, 255), radius=0)
+    whole, between = graphics.blank((16, 4)), graphics.blank((16, 4))
+    graphics.put(whole, box, 3.0004, 0)   # a rounding error away from pixel 3: copied as it is
+    graphics.put(between, box, 3.25, 0)
+    assert np.array_equal(np.asarray(whole)[:, 3:11], np.asarray(box))
+    row = np.asarray(between)[1]
+    assert row[:, 3].tolist()[2:13] == [0, 191, 255, 255, 255, 255, 255, 255, 255, 63, 0]   # 3/4 and 1/4 of a pixel
+    # No dark fringe on the soft edges: the colour is the box's, up to the rounding of a quarter-opaque pixel.
+    assert np.abs(row[3:12, :3].astype(int) - (200, 100, 50)).max() <= 2
+
+
 def test_the_graphics_package_is_one_flattened_combo_keyed_and_reused_as_a_scene_layer(tmp_path):
     doc, _, cfg = planned(tmp_path)
     package = scene(doc, "gfx_package")
