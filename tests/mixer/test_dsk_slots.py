@@ -318,6 +318,30 @@ def test_setup_combines_the_pages_into_one_graphics_combo(tmp_path):
     assert cfg.dsk_budget.keys[0].mpx < cfg.canvas_w * cfg.canvas_h / 1e6 / 2
 
 
+def test_setup_combo_blends_its_pages(tmp_path):
+    """A page is its graphic on a transparent window. The combo's flatten node must draw each page
+    for its alpha, as the page's own key does: drawn opaque (a browser item's default), the window is
+    a black box in the flattened scene and on air."""
+    from pyplumber.mixer import flatten
+    pages = ["lower_third", "ticker", "bug_left", "bug_right"]
+    cfg = _setup_show(tmp_path, dsk=pages, dsk_keys=[{"source": "combo:pages", "place": "full", "on": True}])
+    scene = next(s for s in cfg.scenes if s.id == "graphics")
+    assert all(item.blend for item in scene.items)
+    assert all(layer.get("blend") is True for layer in flatten.flat_layers(cfg, cfg.flattened[0]))
+
+
+def test_setup_scenes_blend_a_page_that_lies_over_another_layer(tmp_path):
+    """The show's pages (browser_alpha.html) are a panel on a transparent body. As a box of a pip or
+    random scene such a page lies over other layers: drawn opaque (a browser item's default), its
+    whole box is black around the panel, over the layers beneath."""
+    cfg = _setup_show(tmp_path, layout="balanced")
+    kinds = {s.id: s.kind for s in cfg.sources}
+    over = [(scene.id, item) for scene in cfg.scenes for z, item in enumerate(scene.items)
+            if z and kinds[item.source] == "browser" and scene.id.startswith(("pip_", "random_"))]
+    assert over, "the show draws no page over another layer; the test checks nothing"
+    assert not [scene for scene, item in over if not item.blend]
+
+
 def test_setup_keys_the_combo_again_elsewhere_by_scene_ref(tmp_path):
     """scene:0 is the pages combo: a second key of it renders nothing more, it blends it once more."""
     pages = ["lower_third", "ticker"]

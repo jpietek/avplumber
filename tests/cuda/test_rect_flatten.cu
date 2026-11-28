@@ -24,6 +24,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 #include "../../src/nodes/hwaccel/cuda_rect_scale.cu"
 #include "../../src/nodes/hwaccel/cuda_rect_sampler.h"
@@ -398,6 +399,114 @@ static void runFormat(const Format &format, int transfer, std::mt19937 &rng) {
     }
 }
 
+// A browser page as its DMA-BUF import presents it (drm_prime_to_cuda): `page`'s pixels as BGRA in a
+// CUDA array, read through the importer's texture object. `linear` is the entry of the same picture
+// in linear memory (rgbaEntry of `page`); the texture-backed kinds are the packed ones plus 2.
+static AvpRectLayer asTexture(AvpRectLayer linear, const Packed &texels) {
+    linear.kind += AVP_RECT_KIND_RGB_TEX - AVP_RECT_KIND_RGB;
+    linear.src[0] = texels.texture;
+    linear.src_pitch[0] = 0;
+    linear.r_off = texels.r_off; linear.g_off = texels.g_off; linear.b_off = texels.b_off; linear.a_off = texels.a_off;
+    return linear;
+}
+
+// Browser pages as members of a flattened scene (the Setup page's graphics combo): each page is its
+// graphic on a transparent window, premultiplied BGRA in a CUDA array behind a texture object
+// (AVP_RECT_KIND_RGBA_TEX). The flatten entries must draw such a member exactly as the same picture
+// from linear memory, byte for byte in colour, A and Ac; A is 0 where the page is transparent and
+// full where it is opaque; and the combo keyed over a program equals the pages drawn over it.
+// The same page as an item that does not blend (AVP_RECT_KIND_RGB_TEX, what a scene item of a
+// browser source is unless it says "blend") covers its whole window: full A over the page's
+// transparent texels, black on air. That is the kind's contract, checked here so that a combo
+// built without blend is known to be the show's fault and not the kernel's.
+static void runTextureMembers(const Format &format, int transfer, std::mt19937 &rng) {
+    const std::string tag = std::string(format.name) + (transfer == 1 ? " pq" : " sdr") + " page textures";
+    static constexpr int kPageW = 304, kPageH = 152, kMargin = 20, kRamp = 16;
+    Surface program(format, kProgramW, kProgramH, false);
+    program.noise(rng);
+    // Transparent for kMargin texels from every edge, then a soft edge, then an opaque core.
+    const Rgba page(kPageW, kPageH, true, [&](int x, int y, unsigned char *px) {
+        for (int c = 0; c < 3; ++c) px[c] = static_cast<unsigned char>(rng());
+        const int edge = std::min(std::min(x, kPageW - 1 - x), std::min(y, kPageH - 1 - y)) - kMargin;
+        px[3] = static_cast<unsigned char>(std::clamp(edge * 255 / kRamp, 0, 255));
+    });
+    const Packed texels("page", kPageW, kPageH, 4, true, [&](int x, int y, unsigned char *px) {
+        const unsigned char *rgba = &page.host[size_t(y) * page.pitch + x * 4];
+        px[0] = rgba[2]; px[1] = rgba[1]; px[2] = rgba[0]; px[3] = rgba[3];
+    });
+    const Box whole{0, 0, kPageW, kPageH};
+    const auto flatten = [&](Kernel entry, const std::vector<AvpRectLayer> &layers) {
+        auto flat = std::make_unique<Surface>(format, kComboW, kComboH, true);
+        compose(entry, *flat, layers, transfer);
+        flat->download();
+        return flat;
+    };
+    const auto textured = [&](std::vector<AvpRectLayer> layers) {
+        for (AvpRectLayer &layer : layers) layer = asTexture(layer, texels);
+        return layers;
+    };
+    Stacked stacked;
+    // 1:1 pages (the lean entry), overlapping, one at an odd offset and one faded; then the same
+    // pages scaled, under the filters the full pair draws.
+    const std::vector<AvpRectLayer> unscaled{rgbaEntry(page, whole, {20, 10, kPageW, kPageH}, format, true),
+                                             rgbaEntry(page, whole, {101, 61, kPageW, kPageH}, format, true),
+                                             rgbaEntry(page, whole, {140, 100, kPageW, kPageH}, format, true, 0.6f)};
+    const std::vector<AvpRectLayer> scaled{rgbaEntry(page, whole, {20, 10, 200, 100}, format, true, 1.f, AVP_RECT_FILTER_AREA),
+                                           rgbaEntry(page, whole, {230, 20, 152, 76}, format, true, 1.f, AVP_RECT_FILTER_MULTISAMPLE8),
+                                           rgbaEntry(page, whole, {60, 120, 380, 130}, format, true, 1.f, AVP_RECT_FILTER_BICUBIC),
+                                           rgbaEntry(page, whole, {11, 101, kPageW, kPageH}, format, true)};
+    for (const auto &[name, layers, lean] : {std::tuple{"1:1", unscaled, true}, std::tuple{"scaled", scaled, false}}) {
+        for (Kernel entry : {Kernel(composite_planes_flatten), lean ? Kernel(composite_planes_flatten_lean) : nullptr}) {
+            if (!entry) continue;
+            if (!flatten(entry, textured(layers))->sameAs(*flatten(entry, layers)))
+                throw std::runtime_error(tag + " " + name + ": pages from texture objects flatten to another frame than from linear memory");
+        }
+        report(tag + " " + name, flattenAndKey(format, transfer, program, textured(layers)), stacked);
+    }
+    // One page alone, 1:1: its alpha is the flattened scene's.
+    const int ox = 60, oy = 40, max = program.maxCode();
+    const AvpRectLayer alone = asTexture(rgbaEntry(page, whole, {ox, oy, kPageW, kPageH}, format, true), texels);
+    AvpRectLayer unblended = asTexture(rgbaEntry(page, whole, {ox, oy, kPageW, kPageH}, format, false), texels);
+    for (Kernel entry : {Kernel(composite_planes_flatten), Kernel(composite_planes_flatten_lean)}) {
+        const auto flat = flatten(entry, {alone}), opaque = flatten(entry, {unblended});
+        size_t clear = 0, full = 0, boxed = 0;
+        for (int y = 0; y < kComboH; ++y)
+            for (int x = 0; x < kComboW; ++x) {
+                const bool inside = x >= ox && y >= oy && x < ox + kPageW && y < oy + kPageH;
+                const int a = inside ? page.host[size_t(y - oy) * page.pitch + (x - ox) * 4 + 3] : 0;
+                const int stored = flat->code(2, x, y);
+                if ((a == 0 && stored != 0) || (a == 255 && stored != max) || (a > 0 && a < 255 && (stored == 0 || stored == max)))
+                    throw std::runtime_error(tag + ": A at " + std::to_string(x) + "," + std::to_string(y) + " is " +
+                                             std::to_string(stored) + " where the page's alpha is " + std::to_string(a));
+                if (a == 0 && (flat->code(0, x, y) != flat->black(0)))
+                    throw std::runtime_error(tag + ": a transparent sample of the flattened page is not black");
+                clear += a == 0 && inside;
+                full += a == 255;
+                if (opaque->code(2, x, y) != (inside ? max : 0))
+                    throw std::runtime_error(tag + ": a page drawn without blend does not cover exactly its window");
+                boxed += inside && a == 0 && opaque->code(2, x, y) == max;
+            }
+        for (int y = 0; y < flat->rows(3); ++y)
+            for (int x = 0; x < flat->groups(3); ++x) {
+                // A chroma pair wholly inside the transparent margin or outside the page: no coverage.
+                const int lx = x * 2 - ox, ly = (y << format.sub_y) - oy;
+                const bool core = lx >= kMargin + kRamp && ly >= kMargin + kRamp && lx + 2 <= kPageW - kMargin - kRamp &&
+                                  ly + 2 <= kPageH - kMargin - kRamp;
+                const bool margin = lx + 2 <= 0 || ly + 2 <= 0 || lx >= kPageW || ly >= kPageH ||
+                                    lx + 2 <= kMargin || ly + 2 <= kMargin || lx >= kPageW - kMargin || ly >= kPageH - kMargin;
+                if ((margin && flat->code(3, x, y) != 0) || (core && flat->code(3, x, y) != max))
+                    throw std::runtime_error(tag + ": Ac at " + std::to_string(x) + "," + std::to_string(y) + " is " +
+                                             std::to_string(flat->code(3, x, y)));
+            }
+        if (!clear || !full) throw std::runtime_error(tag + ": the page has no transparent or no opaque texels");
+        std::printf("  %-34s %s  A 0 on %zu transparent texels, full on %zu; without blend %zu of them are covered (a black box)\n",
+                    tag.c_str(), entry == Kernel(composite_planes_flatten) ? "full" : "lean", clear, full, boxed);
+    }
+    for (int p = 0; p < 2; ++p)
+        if (double(stacked.over_one[p]) > 0.01 * double(stacked.samples[p]))
+            throw std::runtime_error(tag + ": over 1 % of the stacked soft samples are more than 1 code apart");
+}
+
 int main() {
     try {
         CUcontext context = nullptr;
@@ -406,7 +515,10 @@ int main() {
         check(cuCtxSetCurrent(context), "set context");
         std::mt19937 rng(20261127);
         for (const Format *format : {&NV12, &NV16, &P010, &P210})
-            for (int transfer : {2, 1}) runFormat(*format, transfer, rng);
+            for (int transfer : {2, 1}) {
+                runFormat(*format, transfer, rng);
+                runTextureMembers(*format, transfer, rng);
+            }
         std::cout << "PASS test_rect_flatten\n";
         return 0;
     } catch (const std::exception &e) {
