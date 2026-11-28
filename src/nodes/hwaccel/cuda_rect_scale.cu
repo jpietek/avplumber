@@ -430,8 +430,11 @@ struct MultisampleFilter {
 // the mean of a 2x2 block, so every source pixel under a thumbnail's sample counts and thin
 // strokes do not alias. Each offset is an exact multiple of the once-rounded step, so a CPU
 // reference reproduces the tap positions. Runtime loops: it only draws layers that shrink a lot.
-// `most` raises the 16 taps per axis for an area of several destination samples (the chroma block
-// of a packed layer), which reaches the same shrink with twice the taps.
+// `span_x`, `span_y` make it one sample over that many destination samples side by side (the luma
+// positions of a packed layer's chroma block), centred on their joint centre: each keeps its n taps
+// at its step, so the grid is the grids of the samples it stands for put together, and the result
+// their mean (the positions are rounded from the joint centre, not from each sample's own: equal
+// but for the last bit of a tap position).
 struct AreaFilter {
     float fy, sx, sy;
     int nx, ny;
@@ -440,11 +443,13 @@ struct AreaFilter {
         : AreaFilter(source_coord(oy, P.sh, dh), float(P.sw) / dw, float(P.sh) / dh) {}
     // Row coordinate `fy` and `xs`, `ys` source units per destination sample (the affine entries
     // pass the layer's footprint along u and v).
-    __device__ __forceinline__ AreaFilter(float row, float xs, float ys, int most = 16) : fy(row) {
-        nx = min(max(int(ceilf(xs * 0.5f)), 1), most);
-        ny = min(max(int(ceilf(ys * 0.5f)), 1), most);
+    __device__ __forceinline__ AreaFilter(float row, float xs, float ys, int span_x = 1, int span_y = 1) : fy(row) {
+        nx = min(max(int(ceilf(xs * 0.5f)), 1), 16);
+        ny = min(max(int(ceilf(ys * 0.5f)), 1), 16);
         sx = __fdiv_rn(xs, float(nx));
         sy = __fdiv_rn(ys, float(ny));
+        nx *= span_x;
+        ny *= span_y;
     }
     template <class Plane>
     __device__ __forceinline__ float column(const Plane &P, int ox, int dw) const {
@@ -514,12 +519,14 @@ __device__ __forceinline__ bool draw_tap_filtered(float (*acc)[kLanes], const Pl
 
 // Every lane of a plane at source position (fx, fy), relative to its source rect, under a `filter`
 // made of bilinear taps (multisample, area); false, leaving `out` alone, for any other filter. `xs`,
-// `ys` are the source units the sample covers, `area_taps` the area filter's taps per axis at most.
+// `ys` are the source units one destination sample covers. `span_x`, `span_y`: the destination
+// samples an area sample stands for (AreaFilter), (fx, fy) then being their joint centre; only the
+// area filter can stand for several, so they must be 1 under any other.
 // Apart from filter_lanes below, this is all a plane that only has bilinear taps can draw
 // (FilteredTexturePlane).
 template <int kLanes, class Plane, class Value>
 __device__ __forceinline__ bool tap_filter_lanes(int filter, const Plane &P, float fx, float fy, float xs, float ys,
-                                                 Value *out, int area_taps = 16) {
+                                                 Value *out, int span_x = 1, int span_y = 1) {
     if (filter == AVP_RECT_FILTER_MULTISAMPLE4) {
         const MultisampleFilter<4> F(fy, xs, ys);
 #pragma unroll
@@ -529,7 +536,7 @@ __device__ __forceinline__ bool tap_filter_lanes(int filter, const Plane &P, flo
 #pragma unroll
         for (int c = 0; c < kLanes; ++c) out[c] = F.sample(P, fx, c);
     } else if (filter == AVP_RECT_FILTER_AREA) {
-        const AreaFilter F(fy, xs, ys, area_taps);
+        const AreaFilter F(fy, xs, ys, span_x, span_y);
 #pragma unroll
         for (int c = 0; c < kLanes; ++c) out[c] = F.sample(P, fx, c);
     } else {
@@ -543,7 +550,7 @@ __device__ __forceinline__ bool tap_filter_lanes(int filter, const Plane &P, flo
 // layers drawn one position at a time: affine ones, and packed RGB(A) (a single Quad lane).
 template <int kLanes, class Plane, class Value>
 __device__ __forceinline__ void filter_lanes(int filter, float param, const Plane &P, float fx, float fy, float xs,
-                                             float ys, Value *out, int area_taps = 16) {
+                                             float ys, Value *out, int span_x = 1, int span_y = 1) {
     if (filter == AVP_RECT_FILTER_BICUBIC) {
         const CubicFilter F(cubic_taps_at(P.sy, P.sh, fy, param), param);
         const CubicTaps cols = cubic_taps_at(P.sx, P.sw, fx, param);
@@ -554,7 +561,7 @@ __device__ __forceinline__ void filter_lanes(int filter, float param, const Plan
         const RowTaps cols = CubicA0Filter::taps_at(P.sx, P.sw, fx);
 #pragma unroll
         for (int c = 0; c < kLanes; ++c) out[c] = F.sample(P, cols, c);
-    } else if (!tap_filter_lanes<kLanes>(filter, P, fx, fy, xs, ys, out, area_taps)) {
+    } else if (!tap_filter_lanes<kLanes>(filter, P, fx, fy, xs, ys, out, span_x, span_y)) {
         const RowTaps rows = row_taps_at(P.sy, P.sh, fy);
 #pragma unroll
         for (int c = 0; c < kLanes; ++c) out[c] = P.bilinear(fx, rows, c);
@@ -562,19 +569,19 @@ __device__ __forceinline__ void filter_lanes(int filter, float param, const Plan
 }
 
 // Straight colour (8-bit codes, in `rgb`) and alpha of a packed RGB(A) layer at source position
-// (fx, fy) under its table filter other than bilinear; `xs`, `ys` are the source units the sample
-// covers (one destination sample's, or a whole chroma block's with `area_taps` raised to match). The
-// filter averages premultiplied colour (PackedPlane), so this divides the alpha back out; a cubic's
-// overshoot is limited to the codes and to alpha 0..1. `blend`: the layer uses its alpha; without
-// it the alpha returned is 1. An opaque or premultiplied layer that came with a filtering texture
-// (src[1]) takes its multisample and area taps from the texture unit (FilteredTexturePlane); a
-// straight-alpha one never does, whatever the host put there.
+// (fx, fy) under its table filter other than bilinear; `xs`, `ys` are the source units one
+// destination sample covers, `span_x`, `span_y` as tap_filter_lanes takes them (above 1 for an area
+// sample of a whole chroma block). The filter averages premultiplied colour (PackedPlane), so this
+// divides the alpha back out; a cubic's overshoot is limited to the codes and to alpha 0..1.
+// `blend`: the layer uses its alpha; without it the alpha returned is 1. An opaque or premultiplied
+// layer that came with a filtering texture (src[1]) takes its multisample and area taps from the
+// texture unit (FilteredTexturePlane); a straight-alpha one never does, whatever the host put there.
 __device__ __forceinline__ float sample_packed_codes(const AvpRectLayer &L, bool blend, float fx, float fy, float xs,
-                                                     float ys, float *rgb, int area_taps) {
+                                                     float ys, float *rgb, int span_x, int span_y) {
     if (L.src[1] && (!blend || L.premultiplied)) {
         const FilteredTexturePlane H{L.src[1], L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
         Quad v;
-        if (tap_filter_lanes<1>(L.filter, H, fx, fy, xs, ys, &v, area_taps)) {
+        if (tap_filter_lanes<1>(L.filter, H, fx, fy, xs, ys, &v, span_x, span_y)) {
             // The mean is in memory order and 0..1: one channel pick per result, not per texel.
             // Premultiplied colour leaves straight, as below.
             const float a = blend ? fminf(quad_channel(v, L.a_off), 1.f) : 1.f;
@@ -587,7 +594,7 @@ __device__ __forceinline__ float sample_packed_codes(const AvpRectLayer &L, bool
         }
     }
     Quad v;
-    filter_lanes<1>(L.filter, L.filter_param, PackedPlane(L, blend), fx, fy, xs, ys, &v, area_taps);
+    filter_lanes<1>(L.filter, L.filter_param, PackedPlane(L, blend), fx, fy, xs, ys, &v, span_x, span_y);
     const float a = blend ? min(max(v.w, 0.f), 1.f) : 1.f;
     if (a <= 0.f) return 0.f;
     rgb[0] = min(max(v.x / a, 0.f), 255.f);
@@ -600,16 +607,16 @@ __device__ __forceinline__ float sample_packed_codes(const AvpRectLayer &L, bool
 // its taps averaged in linear light, by the texture unit (linear_tex) or texel by texel
 // (PackedPlaneOf<true>), and the mean taken back to sRGB codes.
 __device__ __forceinline__ float sample_packed_linear_light(const AvpRectLayer &L, bool blend, float fx, float fy, float xs,
-                                                            float ys, float *rgb, int area_taps) {
+                                                            float ys, float *rgb, int span_x, int span_y) {
     Quad v{};
     float a = 1.f;
     if (L.kind == AVP_RECT_KIND_RGB_TEX && L.linear_tex) {
         const FilteredTexturePlane H{L.linear_tex, L.sx[0], L.sy[0], L.sw[0], L.sh[0]};
         Quad mean{};
-        tap_filter_lanes<1>(L.filter, H, fx, fy, xs, ys, &mean, area_taps);
+        tap_filter_lanes<1>(L.filter, H, fx, fy, xs, ys, &mean, span_x, span_y);
         v = {255.f * quad_channel(mean, L.r_off), 255.f * quad_channel(mean, L.g_off), 255.f * quad_channel(mean, L.b_off), 1.f};
     } else {
-        tap_filter_lanes<1>(L.filter, PackedPlaneOf<true>(L, blend), fx, fy, xs, ys, &v, area_taps);
+        tap_filter_lanes<1>(L.filter, PackedPlaneOf<true>(L, blend), fx, fy, xs, ys, &v, span_x, span_y);
         if (blend) a = min(max(v.w, 0.f), 1.f);
     }
     if (a <= 0.f) return 0.f;
@@ -624,9 +631,9 @@ __device__ __forceinline__ float sample_packed_linear_light(const AvpRectLayer &
 // (as a call), YUV ones in the same table too; they draw a `linear_light` layer as any other.
 template <bool kLinearLight = false>
 __device__ __forceinline__ float sample_packed_filtered(const AvpRectLayer &L, bool blend, float fx, float fy, float xs,
-                                                        float ys, float *rgb, int area_taps = 16) {
-    if (kLinearLight && L.linear_light) return sample_packed_linear_light(L, blend, fx, fy, xs, ys, rgb, area_taps);
-    return sample_packed_codes(L, blend, fx, fy, xs, ys, rgb, area_taps);
+                                                        float ys, float *rgb, int span_x = 1, int span_y = 1) {
+    if (kLinearLight && L.linear_light) return sample_packed_linear_light(L, blend, fx, fy, xs, ys, rgb, span_x, span_y);
+    return sample_packed_codes(L, blend, fx, fy, xs, ys, rgb, span_x, span_y);
 }
 
 // Bilinear alpha at the footprint sample_rgb uses.
@@ -811,23 +818,25 @@ __device__ __forceinline__ void composite_body(
             // Packed RGB(A): plane 0 is one luma sample; plane 1 is one chroma block of bw x bh luma
             // positions averaged, skipping positions outside the rect or the canvas. A filter other
             // than bilinear (only in composite_planes_rgb_filter) samples each position through
-            // sample_packed_filtered, which returns straight colour. The filters whose taps spread
-            // over whatever area they are given (area, 8 samples) take an opaque layer's chroma
-            // block in one sample over its positions' joint area instead (`joint`). For the area
-            // filter, its taps raised to match, that reads the same source pixels as one sample per
-            // position, once and not once per position. For 8 samples it is 8 samples over the block
-            // instead of 8 per position: a quarter of the work (half on 4:2:2) for coarser chroma
-            // (doc/NODES.md). The cubics and the 4 samples keep one sample per position: their taps
-            // stay within about three source pixels whatever the area, so a single sample would leave
-            // most of the block unread. So does a layer that blends by its alpha: each position's
-            // straight colour is converted to the canvas transfer and then weighted by that
-            // position's alpha, where a joint sample would convert the block's mean colour; a key's
-            // edge chroma came out up to two codes apart, and keys are few, so they keep the sample
-            // per position.
+            // sample_packed_filtered, which returns straight colour: a sample per position, whose
+            // colours are converted to the canvas transfer and then averaged. The one exception
+            // (`joint`) is an opaque layer under the area filter on an SDR canvas: there the
+            // conversion leaves the codes as they are and every position weighs the same, so the mean
+            // of the positions' samples is the mean of all their taps, which one area sample spanning
+            // the block takes (AreaFilter's span) without the per-position work around the taps. It
+            // differs from the samples it replaces only in float rounding. Everything else keeps the
+            // sample per position, because a single sample would not be their mean: on a PQ or HLG
+            // canvas and for a `linear_light` layer each position's colour goes through a transfer
+            // curve before the block is averaged (taken in one sample, chroma came out up to 7 8-bit
+            // codes apart on PQ and HLG canvases and 23 under linear light); a layer that blends by
+            // its alpha has each position's colour divided by that position's alpha and limited to
+            // the codes first; and the taps of the multisample filters and the cubics do not tile a
+            // block (8 samples over a block's area are a quarter of the samples of its four
+            // positions: on noise that moved chroma by up to 43 8-bit codes).
             const bool filtered = kFilters > 2 && L.filter != AVP_RECT_FILTER_BILINEAR;
             const bool blend = L.kind == AVP_RECT_KIND_RGBA || L.kind == AVP_RECT_KIND_RGBA_TEX;
-            const bool joint = filtered && !blend &&
-                               (L.filter == AVP_RECT_FILTER_AREA || L.filter == AVP_RECT_FILTER_MULTISAMPLE8);
+            const bool joint = filtered && !blend && L.filter == AVP_RECT_FILTER_AREA && transfer == 2 &&
+                               !(kLinearLight && L.linear_light);
             const bool textured = L.kind >= AVP_RECT_KIND_RGB_TEX;
             const unsigned long long tex = L.src[0];
             const unsigned char *src = (const unsigned char *)L.src[0];   // packed RGB: one plane for both passes
@@ -883,7 +892,7 @@ __device__ __forceinline__ void composite_body(
                 if (nbx <= 0 || nby <= 0) continue;
                 // Samples per axis and the positions each one covers.
                 const int nsx = joint ? 1 : nbx, nsy = joint ? 1 : nby;
-                const float span_x = joint ? float(nbx) : 1.f, span_y = joint ? float(nby) : 1.f;
+                const int span_x = joint ? nbx : 1, span_y = joint ? nby : 1;
                 float sum[3] = {0.f, 0.f, 0.f}, sum_a = 0.f;
                 // Transparent samples still count in the chroma block's coverage.
                 const int cnt = nsx * nsy;
@@ -893,7 +902,7 @@ __device__ __forceinline__ void composite_body(
                         if (filtered) {
                             a = sample_packed_filtered<kLinearLight>(L, blend, source_coord_at(box + i2 + 0.5f * span_x, sw, dw),
                                                                      source_coord_at(boy + j + 0.5f * span_y, sh, dh),
-                                                                     xs * span_x, ys * span_y, rgb, joint ? 32 : 16);
+                                                                     xs, ys, rgb, span_x, span_y);
                             if (a <= 0.f) continue;
                         } else {
                             const float fx = (box + i2 + 0.5f) * xs - 0.5f, fy = (boy + j + 0.5f) * ys - 0.5f;

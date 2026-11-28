@@ -120,15 +120,19 @@ struct Frame {
 // lets the unit take a layer's taps only where unitTapsAllowed holds (an 8-bit SDR canvas, a shrink
 // of 2:1 or more), and these bound those draws, a `linear_light` layer's sRGB-decoding texture
 // included. Measured: one code at most, but two on a one-pixel checker rotated or sub-pixel
-// cropped on the affine entry and under linear light on dark samples (where a code of linear light
-// is up to 12.92 sRGB codes); 0.27 codes on average at most. Outside the rule the unit's 8-bit
-// weights cancel less (a shrink below 2:1 has few taps per sample: 13 codes under linear light) and
-// a 10-bit canvas sees them four times as large, so those draws stay exact.
+// cropped on the affine entry; 0.27 codes on average at most. Under linear light (`linear_light`) a
+// dark sample is further off, as a code of linear light is up to 12.92 sRGB codes there: six
+// codes at most (a page's dark strokes on white at 2.5:1 under 4 samples, three under area; two at
+// the shrinks whose taps fall on fractions of a texel that 8 bits hold exactly, such as 2, 3 and
+// 8:1), 0.12 on average at most. Outside the rule the
+// unit's 8-bit weights cancel less (a shrink below 2:1 has few taps per sample: 13 codes under
+// linear light) and a 10-bit canvas sees them four times as large, so those draws stay exact.
 static constexpr double kHardwareMean = 0.3;
-static constexpr int kHardwareWorst = 2;
-static bool hardwareTapsWithin(double mean_codes, int worst_codes, const Format &canvas) {
+static constexpr int kHardwareWorst = 2, kHardwareWorstLinearLight = 6;
+static bool hardwareTapsWithin(double mean_codes, int worst_codes, const Format &canvas, bool linear_light = false) {
     const int scale = 1 << (canvas.depth - 8);
-    return mean_codes <= kHardwareMean * scale && worst_codes <= kHardwareWorst * scale;
+    return mean_codes <= kHardwareMean * scale &&
+           worst_codes <= (linear_light ? kHardwareWorstLinearLight : kHardwareWorst) * scale;
 }
 
 // Whether the host gives a layer drawn from `cw` x `ch` source units into `dw` x `dh` canvas
@@ -351,11 +355,11 @@ static double bicubic(const View &v, float fx, float fy, double A, int c) {
 }
 
 // The area filter: an nx x ny grid of bilinear taps about two source pixels apart over the area one
-// output sample covers (n = ceil(scale / 2), 1..`most` per axis), each offset an exact multiple of
+// output sample covers (n = ceil(scale / 2), 1..16 per axis), each offset an exact multiple of
 // the rounded step, as the kernel's AreaFilter.
 template <class View>
-static double area(const View &v, float fx, float fy, float xs, float ys, int c, int most = 16) {
-    const int nx = std::min(std::max(int(std::ceil(xs * 0.5f)), 1), most), ny = std::min(std::max(int(std::ceil(ys * 0.5f)), 1), most);
+static double area(const View &v, float fx, float fy, float xs, float ys, int c) {
+    const int nx = std::min(std::max(int(std::ceil(xs * 0.5f)), 1), 16), ny = std::min(std::max(int(std::ceil(ys * 0.5f)), 1), 16);
     volatile float sx = xs / float(nx), sy = ys / float(ny);
     double sum = 0;
     for (int j = 0; j < ny; ++j) {
