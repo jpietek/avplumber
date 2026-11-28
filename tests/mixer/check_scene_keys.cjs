@@ -1,8 +1,10 @@
 // Playwright; all requests are intercepted, so this never controls a live mixer. Upstream keys on the operator page:
-// keyed scenes are a filter group of their own from settings.scene_keys, their tiles and the AUX cells showing them
-// carry the first key's badge and the number of keys, and the Scene keys card switches the keys of the Preview and
-// Program scenes, fades them at its own rate and sets their opacity through mixer.item, by scene: a key's state
-// belongs to its scene, whichever bus shows it.
+// keyed scenes are a filter group of their own from settings.scene_keys; a keyed scene's tile, and the Program and
+// Preview titles while they show one, carry a small key icon (the number of keys when more than one, lit while any is
+// on, the keys and their state on a hover) that opens the scene's keys in a popover by the icon (U: the selected
+// scene's): a switch per key that fades it at the popover's rate (Shift: a cut) and an opacity, through mixer.item
+// by scene, since a key's state belongs to its scene, whichever bus shows it. AUX cells of keyed scenes carry the
+// first key's badge and the number of keys.
 const assert = require('node:assert/strict');
 const {launch, openPage, bigShow} = require('./page_fixture.cjs');
 
@@ -35,108 +37,148 @@ function keyedShow() {
   const browser = await launch();
   try {
     const {page, errors, commands, sent} = await openPage(browser, keyedShow());
-    await page.waitForFunction(() => state && !$('skeys-card').hidden);
+    await page.waitForFunction(() => state && scenes.length && state.scene_keys);
+    assert.equal(await page.locator('#skeys-card').count(), 0, 'no Scene keys card');
 
     // The Keyed group comes from the data: random_007 is in it, though its name is a random scene's.
     const chips = await page.locator('#chips button').evaluateAll((all) => all.map((b) => b.textContent));
     assert.deepEqual(chips, ['All 256', 'Random 47', 'Grid 96', 'Fullscreen 32', 'PiP 48', 'Keyed 33']);
     await page.locator('#chips button', {hasText: 'Keyed'}).click();
-    const tiles = () => page.locator('#scenes .tile').evaluateAll((all) => all.map((t) => [t.dataset.scene,
-      t.querySelector('.skeys')?.textContent ?? null, t.classList.contains('keysoff')]));
     const listed = await page.evaluate(() => shownIds);
     assert.equal(listed.length, 33);
     assert.equal(listed.at(-1), 'random_007', 'the keyed scenes are listed together, by name');
-    // The page of the tiles that has a scene.
+    // The page of the tiles that has a scene; a tile's key icon: [its count, lit, its hover].
     const showTile = (id) => page.evaluate((id) => { scenePage = Math.floor(shownIds.indexOf(id) / pageSize); renderScenes(); }, id);
-    const tile = async (id) => { await showTile(id); return (await tiles()).find(([scene]) => scene === id); };
-    assert.deepEqual(await tile('random_007'), ['random_007', 'WEB α', false]);
-    assert.deepEqual(await tile('alpha_overlay_230'), ['alpha_overlay_230', 'CLIP α×2', false]);
-    const tip = await page.locator('#scenes .tile[data-scene="alpha_overlay_230"] .skeys').getAttribute('title');
-    assert.equal(tip, 'alpha_overlay_230: 2 upstream keys\nlt · lower_third · CLIP\nbug · bug · STILL · off');
+    const icon = (id) => page.locator(`#scenes .tile[data-scene="${id}"] .tkey`);
+    const mark = async (id) => { await showTile(id); return icon(id).evaluate((i) => [i.textContent, i.classList.contains('lit'), i.title]); };
+    const HELP = 'Keys of this scene (upstream keys): they leave and return with the scene', HOW = 'Click or U: switch them, set their opacity';
+    assert.deepEqual(await mark('random_007'), ['', true, [HELP, '(no id) · page_news · WEB', HOW].join('\n')]);
+    assert.deepEqual(await mark('alpha_overlay_230'), ['2', true, [HELP, 'lt · lower_third · CLIP', 'bug · bug · STILL · off', HOW].join('\n')]);
+    // The icon at the tile's right edge, after the label, inside the tile.
+    const place = await page.locator('#scenes .tile[data-scene="alpha_overlay_230"]').evaluate((t) => {
+      const r = t.getBoundingClientRect(), i = t.querySelector('.tkey').getBoundingClientRect(), label = t.children[1].getBoundingClientRect();
+      return {inside: i.right <= r.right + 0.5 && i.left >= label.right, width: i.width};
+    });
+    assert(place.inside && place.width <= 26, `the tile's key icon: ${JSON.stringify(place)}`);
+    // Program's and Preview's titles carry their scenes' icons.
+    assert.deepEqual(await page.locator('#pgm-keys, #pvw-keys').evaluateAll((all) => all.map((i) => [i.id, i.hidden, i.textContent])),
+                     [['pgm-keys', false, '2'], ['pvw-keys', false, '2']]);
 
-    // The card: Preview's scene, then Program's, each key a switch and an opacity, its level under it.
-    const rows = () => page.locator('#skeys .skeyrow').evaluateAll((all) => all.map((row) => [row.className, row.querySelector('b').textContent,
-      ...[...row.querySelectorAll('.skey')].map((k) => [k.querySelector('.take').textContent, k.classList.contains('on'),
-        k.querySelector('input').value, k.style.getPropertyValue('--lvl')])]));
-    assert.deepEqual(await rows(), [
-      ['skeyrow pvw', 'PVW · alpha_overlay_230', ['CLIP αlt', true, '100', '1'], ['STILL αbug', false, '100', '0']],
-      ['skeyrow pgm', 'PGM · alpha_overlay_247', ['CLIP αlt', false, '80', '0.5'], ['STILL αbug', true, '100', '1']]]);
+    // A click on the icon opens the scene's keys, not a pick: a row per key, its switch, its source's badge, its
+    // opacity, the level of its fade.
+    const picks = commands.length;
+    await showTile('alpha_overlay_247');
+    await icon('alpha_overlay_247').click();
+    await page.waitForFunction(() => !$('skeys-pop').hidden);
+    assert.equal(commands.length, picks, 'the icon picks no scene');
+    const rows = () => page.locator('#skeys .skey').evaluateAll((all) => all.map((k) => [k.querySelector('.switch').textContent,
+      k.querySelector('input[type=checkbox]').checked, k.querySelector('.alpha-badge').textContent, k.querySelector('input[type=range]').value,
+      k.style.getPropertyValue('--lvl')]));
+    assert.equal(await page.locator('#skeys-pop-title').textContent(), 'alpha_overlay_247');
+    assert.match(await page.locator('#skeys-pop .sid').textContent(), /Keys of this scene \(upstream keys\): they leave and return with the scene/);
+    assert.deepEqual(await rows(), [['lt', false, 'CLIP α', '80', '0.5'], ['bug', true, 'STILL α', '100', '1']]);
     assert.equal(await page.locator('#skeys-rate').textContent(), '12f', 'the show\'s key fade, 0.4 s at 30 fps');
+    assert.equal(await icon('alpha_overlay_247').getAttribute('aria-expanded'), 'true');
 
-    // A switch fades at the card's rate, Shift cuts; both name the scene, so a take in between cannot move them
-    // to another scene's key of the same name.
-    await Promise.all([sent(), page.locator('#skeys .pvw .skey .take').first().click()]);
-    assert.deepEqual(commands.splice(0), [{command: 'item', scene: 'alpha_overlay_230', item: 'lt', on: false, fade_seconds: 0.4, curve: 'linear'}]);
+    // A switch fades at the popover's rate, Shift cuts; both name the scene, so a take in between cannot move them to
+    // another scene's key of the same name.
+    const sw = (n) => page.locator('#skeys .skey').nth(n).locator('.switch');
+    await Promise.all([sent(), sw(0).click()]);
+    assert.deepEqual(commands.splice(0), [{command: 'item', scene: 'alpha_overlay_247', item: 'lt', on: true, fade_seconds: 0.4, curve: 'linear'}]);
     await page.locator('#skeys-rate').click();   // the next preset: half a second
     assert.equal(await page.locator('#skeys-rate').textContent(), '15f');
-    await Promise.all([sent(), page.locator('#skeys .pgm .skey .take').first().click({modifiers: ['Shift']})]);
-    assert.deepEqual(commands.splice(0), [{command: 'item', scene: 'alpha_overlay_247', item: 'lt', on: true, fade_seconds: 0, curve: 'linear'}]);
-    await Promise.all([sent(), page.locator('#skeys .pgm .skey').nth(1).locator('.take').click()]);
+    await Promise.all([sent(), sw(1).click({modifiers: ['Shift']})]);
+    assert.deepEqual(commands.splice(0), [{command: 'item', scene: 'alpha_overlay_247', item: 'bug', on: false, fade_seconds: 0, curve: 'linear'}]);
+    await Promise.all([sent(), sw(1).click()]);
     assert.equal(commands.splice(0)[0].fade_seconds, 0.5);
     // The rate is this browser's: kept over a reload.
     assert.equal(await page.evaluate(() => localStorage.getItem('avplumber.mixer.sceneKeyRate')), '0.5');
 
     // Opacity: the slider's value goes as the item's opacity.
-    const slider = page.locator('#skeys .pgm .skey input').nth(1);
+    const slider = page.locator('#skeys .skey input[type=range]').nth(1);
     await slider.focus();
     await Promise.all([sent(), slider.press('ArrowLeft')]);
     assert.deepEqual(commands.splice(0), [{command: 'item', scene: 'alpha_overlay_247', item: 'bug', opacity: 0.95}]);
 
-    // A press on a slider that leaves its value as it was fires no change; its release still lets the card follow the
-    // buses, wherever the pointer is let go. Preview's lower third is at 100 %, its thumb at the right end, so a press
-    // there or past it keeps the value.
-    const followsPreview = (scene) => page.evaluate((scene) => {
-      state.status.pvw_scene = scene; renderSceneKeys();
-      return [...document.querySelectorAll('#skeys .skeyrow b')].map((b) => b.textContent);
-    }, scene);
-    for (const [scene, off] of [['alpha_overlay_100', 0], ['alpha_overlay_101', 200]]) {
-      const box = await page.locator('#skeys .pvw .skey input').first().boundingBox();
+    // A press on a slider that leaves its value as it was fires no change; its release still lets the rows follow the
+    // mixer, wherever the pointer is let go. The bug is at 100 %, its thumb at the right end.
+    const follows = (on) => page.evaluate((on) => {
+      state.scene_keys.scenes.alpha_overlay_247[0].on = on; renderSceneKeys();
+      return $('skeys').querySelector('input[type=checkbox]').checked;
+    }, on);
+    await page.evaluate(() => { delete $('skeys').dataset.signature; renderSceneKeys(); });   // the slider back at the mixer's 100 %
+    for (const [on, off] of [[false, 0], [true, 200]]) {
+      const box = await slider.boundingBox();
       await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
       await page.mouse.down();
       await page.mouse.move(box.x + box.width - 2 + off, box.y + box.height / 2 - off);
       await page.mouse.up();
-      assert.deepEqual(await followsPreview(scene), [`PVW · ${scene}`, 'PGM · alpha_overlay_247'], `released ${off}px off the thumb`);
+      assert.equal(await follows(on), on, `released ${off}px off the thumb`);
     }
     assert.deepEqual(commands.splice(0), [], 'an unmoved slider sends nothing');
 
-    const {state} = keyedShow();   // the same show, every key of Program's scene off: its tile dims
+    // Escape closes the keys; so does a press outside them.
+    await page.keyboard.press('Escape');
+    assert(await page.locator('#skeys-pop').isHidden(), 'Escape leaves the keys open');
+    await icon('alpha_overlay_247').click();
+    await page.mouse.click(5, 5);
+    assert(await page.locator('#skeys-pop').isHidden(), 'a press outside leaves the keys open');
+
+    // U opens the selected scene's keys, at its tile; at Program's or Preview's icon while its tile is on another page.
+    await page.locator('#scenes .tile[data-scene="alpha_overlay_247"]').click();
+    await page.waitForFunction(() => state.status.pvw_scene === 'alpha_overlay_247');   // picked: on Preview too
+    await page.keyboard.press('u');
+    await page.waitForFunction(() => !$('skeys-pop').hidden);
+    assert.equal(await icon('alpha_overlay_247').getAttribute('aria-expanded'), 'true');
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => { scenePage = 0; renderScenes(); });
+    await page.keyboard.press('u');
+    await page.waitForFunction(() => !$('skeys-pop').hidden);
+    assert.equal(await page.locator('#pvw-keys').getAttribute('aria-expanded'), 'true', 'U at Preview\'s icon');
+    assert.equal(await page.locator('#skeys-pop-title').textContent(), 'alpha_overlay_247');
+    await page.keyboard.press('u');
+    assert(await page.locator('#skeys-pop').isHidden(), 'U again closes the keys');
+    // Program's icon: Program's scene, the same keys as at its tile, inside the window.
+    await page.locator('#pgm-keys').click();
+    await page.waitForFunction(() => !$('skeys-pop').hidden);
+    assert.equal(await page.locator('#skeys-pop-title').textContent(), 'alpha_overlay_247');
+    const fit = await page.evaluate(() => { const r = $('skeys-pop').getBoundingClientRect();
+      return {page: document.documentElement.scrollWidth - innerWidth, inside: r.x >= 7.5 && r.y >= 7.5 && r.right <= innerWidth - 7.5 && r.bottom <= innerHeight - 7.5}; });
+    assert.deepEqual(fit, {page: 0, inside: true});
+    await page.keyboard.press('Escape');
+
+    // Every key of a scene off: its icons are not lit.
+    const {state} = keyedShow();
     state.scene_keys.scenes.alpha_overlay_247.forEach((k) => Object.assign(k, {on: false, level: 0}));
     await page.route('**/api/state', (route) => route.fulfill({json: state}));
     await showTile('alpha_overlay_247');
-    await page.waitForFunction(() => document.querySelector('#scenes .tile[data-scene="alpha_overlay_247"]')?.classList.contains('keysoff'));
-    assert.deepEqual(await tile('alpha_overlay_230'), ['alpha_overlay_230', 'CLIP α×2', false]);
+    await page.waitForFunction(() => !document.querySelector('#scenes .tile[data-scene="alpha_overlay_247"] .tkey').classList.contains('lit'));
+    assert(!await page.locator('#pgm-keys').evaluate((i) => i.classList.contains('lit')));
+    assert.deepEqual((await mark('alpha_overlay_230')).slice(0, 2), ['2', true]);
 
     // AUX cells of keyed scenes carry the mark: Program and Preview, and the slots showing keyed scenes.
     await page.waitForFunction(() => document.querySelectorAll('#wall > .viewer')[1]?.querySelectorAll('.ovl .tag').length);
     const marks = await page.locator('#wall > .viewer').nth(1).locator('.ovl .tag').evaluateAll((all) => all
-      .map((tag) => [tag.firstChild.textContent, tag.querySelector('.skeys')?.textContent ?? null]).filter(([, mark]) => mark));
+      .map((tag) => [tag.firstChild.textContent, tag.querySelector('.skeys')?.textContent ?? null]).filter(([, m]) => m));
     assert.deepEqual(marks, [['PGM · alpha_overlay_247', 'CLIP α×2'], ['PVW · alpha_overlay_230', 'CLIP α×2'],
       ['M2 · alpha_overlay_247', 'CLIP α×2'], ['M4 · random_007', 'WEB α']]);
 
     // A key without an id is listed, not switchable.
-    await page.evaluate(() => { state.status.pvw_scene = 'random_007'; renderSceneKeys(); });
-    const unnamed = page.locator('#skeys .pvw .skey');
-    assert.equal(await unnamed.locator('.take').textContent(), 'WEB αpage_news');
-    assert.equal(await unnamed.locator('.take').isDisabled(), true);
-    assert.equal(await unnamed.locator('input').isDisabled(), true);
+    await showTile('random_007');
+    await icon('random_007').click();
+    await page.waitForFunction(() => !$('skeys-pop').hidden);
+    const unnamed = page.locator('#skeys .skey');
+    assert.equal(await unnamed.locator('.switch').textContent(), 'page_news');
+    assert.equal(await unnamed.locator('input[type=checkbox]').isDisabled(), true);
+    assert.equal(await unnamed.locator('input[type=range]').isDisabled(), true);
 
-    // The card and the deck fit a 1280×720 window: nothing scrolls sideways, the card is inside the window.
-    const fit = await page.evaluate(() => ({page: document.documentElement.scrollWidth - innerWidth,
-      card: $('skeys-card').getBoundingClientRect().right <= innerWidth}));
-    assert.deepEqual(fit, {page: 0, card: true});
-
-    // One scene on both buses: one row, named for both.
-    await page.evaluate(() => { state.status.pvw_scene = state.status.pgm_scene; renderSceneKeys(); });
-    assert.deepEqual((await rows()).map((r) => r.slice(0, 2)), [['skeyrow pgm', 'PGM · PVW · alpha_overlay_247']]);
-
-    // A show without upstream keys: no card, no marks; a mixer that lists none keeps the demo's overlay family together.
+    // A show without upstream keys: no icons, no marks; a mixer that lists none keeps the demo's overlay family together.
     const plain = await openPage(browser, bigShow());
     await plain.page.waitForFunction(() => state && scenes.length);
-    assert.equal(await plain.page.locator('#skeys-card').isHidden(), true);
-    assert.equal(await plain.page.locator('.skeys').count(), 0);
+    assert.equal(await plain.page.locator('.tkey:not([hidden]), .skeys').count(), 0);
     assert.match(await plain.page.locator('#chips').textContent(), /Keyed 32/);
     assert.deepEqual([...errors, ...plain.errors], []);
-    console.log('PASS: keyed scenes group, tile and AUX key marks, and the Scene keys card');
+    console.log('PASS: keyed scenes group, tile and bus key icons, their keys popover, and the AUX key marks');
   } finally {
     await browser.close();
   }

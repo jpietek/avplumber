@@ -1317,11 +1317,13 @@ scene's key. A key switched on Program mixes in its slot: no take, Preview stays
 
 `settings.scene_keys` lists every scene's keys; `mixer.scene_keys_status` (polled, not logged)
 adds `on`, `opacity` and `level` (the compositors' fade level) and a `revision` for the scene
-redefinitions to come. The web page's Scene keys card shows the keys of the Preview and Program
-scenes; a switch fades at the card's rate (Shift cuts) and names the scene, not the bus, so a take
-between the poll and the click cannot switch another scene's key of the same name. Keyed scenes
-are a filter group of their own ("Keyed"); their tiles and the AUX cells showing them carry the
-first key's badge and the number of keys.
+redefinitions to come. On the web page a keyed scene's tile, and the Program and Preview titles
+while they show one, carry a small key icon: the number of keys when more than one, lit while any
+is on, the keys and their state on a hover. A click on it (or U for the selected scene) opens the
+scene's keys in a popover by the icon: per key a switch that fades it at the popover's rate (Shift
+cuts) and an opacity slider. A switch names the scene, not the bus, so a take between the poll and
+the click cannot switch another scene's key of the same name. Keyed scenes are a filter group of
+their own ("Keyed"); the AUX cells showing them carry the first key's badge and the number of keys.
 
 **Kinds.** Every alpha input arrives as one of the compositor's layer kinds: browser pages as
 premultiplied BGRA textures, NDI with alpha and the fallback chain as packed RGBA, alpha clips,

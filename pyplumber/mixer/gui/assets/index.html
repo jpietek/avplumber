@@ -546,24 +546,30 @@
   .tile.pgm { background: linear-gradient(90deg, rgb(229 72 77 / .32), rgb(229 72 77 / .12)); box-shadow: inset 3px 0 0 var(--pgm); }
   .tile.pvw { background: linear-gradient(90deg, rgb(48 164 108 / .32), rgb(48 164 108 / .12)); box-shadow: inset 3px 0 0 var(--pvw); }
   #scenes.armed .tile:hover { box-shadow: inset 0 0 0 1px var(--accent); }   /* the next pick fills the armed slot */
-  /* Upstream keys: a keyed scene's tile and AUX cell carry its first key's badge and how many keys it has; the
-     tile's is dimmed while every key is off. */
+  /* Upstream keys: an AUX cell of a keyed scene carries its first key's badge and how many keys it has. */
   .skeys, .ovl .tag i.skeys { display: inline-flex; align-items: center; gap: 2px; font: 600 9.5px var(--mono); font-style: normal; color: var(--muted); white-space: nowrap; }
-  .tile .skeys { margin-left: auto; flex: none; }
-  .tile.keysoff .skeys { opacity: .45; }
   .ovl .tag i.skeys { font-size: 1em; color: #fff; }
-  /* The Scene keys card: a row per bus, Preview's and Program's scene with its keys, each a switch and an opacity. */
-  .skeyrows { display: grid; gap: 6px; padding: 10px 12px 12px; }
-  .skeyrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-  .skeyrow > b { flex: 0 1 auto; max-width: 14em; font: 700 10px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .skeyrow.pgm > b { color: var(--pgm); } .skeyrow.pvw > b { color: var(--pvw); }
-  .skeyrow > .note { color: var(--faint); font-size: 11px; }
-  .skey { flex: 0 1 15em; position: relative; overflow: hidden; }
-  .skey .take:disabled { cursor: default; opacity: .6; }
-  .skeyrow.pvw .key.on { background: linear-gradient(90deg, rgb(48 164 108 / .28), rgb(48 164 108 / .1)); box-shadow: inset 2px 0 0 var(--pvw); }
-  .skey input { flex: none; width: 56px; margin: 0 8px 0 2px; accent-color: var(--accent); }
-  .skey::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--lvl, 0) * 100%); background: var(--muted); }   /* the level, fading */
-  #skeys-card .rt { margin: 0 0 0 auto; background: var(--well); color: var(--text); }
+  /* A keyed scene's key icon (keyIcon): at its tile's right edge, after the label, and beside the Program and Preview
+     titles; the number of keys beside it when more than one, lit while any of them is on. A click opens the keys. */
+  .tkey { flex: none; display: inline-flex; align-items: center; gap: 1px; padding: 2px 3px; border: 0; border-radius: 4px; background: none;
+          color: var(--faint); font: 700 9px/1 var(--mono); letter-spacing: 0; text-transform: none; cursor: pointer; }
+  .tkey .ic { width: 12px; height: 12px; }
+  .tkey.lit { color: var(--accent); }
+  .tkey:hover, .tkey[aria-expanded="true"] { color: var(--text); background: rgb(255 255 255 / .1); }
+  .tile .tkey { margin: -2px -5px -2px auto; }
+  .bus .t .tkey { margin-left: 6px; vertical-align: middle; }
+  /* The keys of a scene: a popover at its key icon (placePop), a row per key: its switch and name, its source's badge,
+     its opacity; the level of a fade under it. */
+  .scard.skpop { width: min(330px, calc(100vw - 16px)); }
+  .skpop > header { align-items: center; padding: 9px 10px 7px 12px; }
+  .skpop .sid { font-family: var(--ui); font-size: 11px; color: var(--muted); }
+  .skpop .rt { flex: none; background: var(--well); color: var(--text); }
+  .skpop .sc-body { padding: 6px 10px 10px; display: grid; gap: 4px; }
+  .skey { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto 64px; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; background: var(--cap); }
+  .skey .switch > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 11.5px var(--mono); }
+  .skey .switch:has(input:disabled) { cursor: default; opacity: .6; }
+  .skey input[type="range"] { width: 64px; margin: 0; accent-color: var(--accent); }
+  .skey::after { content: ""; position: absolute; left: 6px; bottom: 1px; height: 2px; width: calc(var(--lvl, 0) * (100% - 12px)); background: var(--muted); }   /* the level, fading */
 
   /* ---------- outputs ---------- */
   /* The outputs share the column's height, so the last one ends with the deck; each picture keeps its aspect inside its screen. */
@@ -674,12 +680,12 @@
   <section id="deck" aria-label="Mixer controls">
     <div class="buses" id="buses">
       <section class="bus pgm" aria-label="Program">
-        <div class="row"><span class="t">Program</span><button class="chip ftb" id="ftb" type="button" aria-pressed="false" hidden>FTB</button></div>
+        <div class="row"><span class="t">Program<button class="tkey" id="pgm-keys" type="button" hidden></button></span><button class="chip ftb" id="ftb" type="button" aria-pressed="false" hidden>FTB</button></div>
         <div class="name" id="pgm">—</div>
         <div class="state" id="pgm-state">on air</div>
       </section>
       <section class="bus pvw" aria-label="Preview">
-        <div class="row"><span class="t">Preview<kbd class="k" title="← → ↑ ↓ browse Preview">← →</kbd></span><button class="chip direct" id="direct" type="button" aria-pressed="false" aria-keyshortcuts="Shift+D" title="Direct cut: picks cut straight to Program (Shift+D)">Direct<kbd class="k">⇧D</kbd></button></div>
+        <div class="row"><span class="t">Preview<kbd class="k" title="← → ↑ ↓ browse Preview">← →</kbd><button class="tkey" id="pvw-keys" type="button" hidden></button></span><button class="chip direct" id="direct" type="button" aria-pressed="false" aria-keyshortcuts="Shift+D" title="Direct cut: picks cut straight to Program (Shift+D)">Direct<kbd class="k">⇧D</kbd></button></div>
         <div class="name" id="pvw">—</div>
         <div class="row"><span class="state" id="pvw-state">ready</span>
           <span class="next" id="next" hidden><span class="lbl">Next</span><span class="seg small" id="next-keys" role="group" aria-label="Next transition"></span></span></div>
@@ -691,7 +697,6 @@
         <span class="allkeys"><button class="chip" id="all-take" type="button" aria-keyshortcuts="K" title="All keys: off if any is on, otherwise on, each at its own rate (K)">All</button><button class="rt" id="all-rate" type="button" data-focus="all-rate"></button><kbd class="k" title="K takes all keys">K</kbd></span></header><div class="keys" id="keys"></div></section>
       <section class="panel" id="slots-card" aria-labelledby="slots-title slot-note" hidden><header><span class="lbl" id="slots-title">Slots</span><span class="note" id="slot-note"></span><kbd class="k" id="slot-keys"></kbd></header><div class="slots" id="slots"></div></section>
     </div>
-    <section class="panel" id="skeys-card" aria-label="Scene keys" hidden><header><span class="lbl">Scene keys</span><span class="note" title="A key's state belongs to its scene: the scene shows it alike on Preview, Program and in AUX cells, and keeps it through takes">kept by the scene · alike on PVW, PGM, AUX</span><button class="rt" id="skeys-rate" type="button" data-focus="skeys-rate"></button></header><div class="skeyrows" id="skeys"></div></section>
 
     <section class="panel tp" id="tp" aria-label="Transition">
       <div class="takes">
@@ -746,6 +751,11 @@
 </div>
 <!-- The selected scene's card, a popover over the page (placeSceneCard); renderSceneCard fills it. -->
 <section class="scard" id="scene-card" role="dialog" aria-labelledby="scene-card-title" tabindex="-1" hidden></section>
+<section class="scard skpop" id="skeys-pop" role="dialog" aria-labelledby="skeys-pop-title" tabindex="-1" hidden>
+  <header><div><h3 id="skeys-pop-title"></h3><p class="sid">Keys of this scene (upstream keys): they leave and return with the scene</p></div>
+    <button class="rt" id="skeys-rate" type="button" data-focus="skeys-rate"></button><button class="mini" id="skeys-close" type="button" aria-label="Close" title="Close (Esc)"></button></header>
+  <div class="sc-body" id="skeys"></div>
+</section>
 
 <script src="/outputs.js"></script>
 <script>
@@ -1088,6 +1098,7 @@ function renderBuses() {
   for (const [bus, id] of [["pgm", status.pgm_scene], ["pvw", status.pvw_scene]]) {
     showName($(bus), id ? sceneLabel(id) : "—");
     $(bus).title = id || "";
+    paintKeyIcon($(`${bus}-keys`), id);
   }
   $("pvw-state").textContent = direct ? "picks cut to program" : `Auto · ${nextBkgd ? autoLabel() : "keys"}`;
   renderLever();
@@ -1957,72 +1968,124 @@ const keyedScene = (scene) => Boolean(settings().scene_keys?.[scene]);
 const sceneKeyList = (scene) => state?.scene_keys?.scenes?.[scene] || settings().scene_keys?.[scene] || [];
 // A key's badge: its source's entry of settings.alpha_sources, or what the key row says of it.
 const keyBadge = (key) => alphaBadge(alphaSource(key.source) || {id: key.source, alpha_label: key.alpha_label});
-// A keyed scene's mark: its first key's badge and the number of keys, the keys in its tip.
+// A key in a tip: its id, source, kind of alpha and whether it is off.
+const keyLine = (k) => `${k.id || "(no id)"} · ${k.source} · ${alphaLabel(k)[0]}${k.on ? "" : " · off"}`;
+// An AUX cell's mark of a keyed scene: its first key's badge and the number of keys, the keys in its tip.
 function keyMark(scene, className) {
   const keys = sceneKeyList(scene);
   if (!keys.length) return null;
   const mark = el("i", className);
   mark.append(keyBadge(keys[0]), ...(keys.length > 1 ? [el("b", "", `×${keys.length}`)] : []));
-  mark.title = [`${scene}: ${keys.length} upstream key${keys.length > 1 ? "s" : ""}`,
-                ...keys.map((k) => `${k.id || "(no id)"} · ${k.source} · ${alphaLabel(k)[0]}${k.on ? "" : " · off"}`)].join("\n");
+  mark.title = [`${scene}: ${keys.length} upstream key${keys.length > 1 ? "s" : ""}`, ...keys.map(keyLine)].join("\n");
   return mark;
 }
-// What the card's switches fade over: this browser's choice, else the show's key fade (dsk fade_seconds).
+// A keyed scene's key icon (.tkey): a span on its tile (the tile is the button), a button by the Program and Preview
+// titles. It shows the number of keys when more than one, is lit while any is on, lists them on a hover and opens
+// them on a click. An icon of a scene without keys hides.
+function paintKeyIcon(icon, scene) {
+  const keys = sceneKeyList(scene);
+  icon.hidden = !keys.length;
+  icon.dataset.scene = scene || "";
+  if (!changed(icon, [scene, keys.map((k) => [k.id, k.source, k.alpha_label, Boolean(k.on)])]) || !keys.length) return;
+  icon.replaceChildren(sceneIcon("key"), ...(keys.length > 1 ? [el("b", "", String(keys.length))] : []));
+  icon.classList.toggle("lit", keys.some((k) => k.on));
+  icon.setAttribute("aria-label", `Keys of ${sceneLabel(scene)}`);
+  icon.title = ["Keys of this scene (upstream keys): they leave and return with the scene", ...keys.map(keyLine),
+                "Click or U: switch them, set their opacity"].join("\n");
+}
+function keyIcon(scene) {
+  const icon = el("span", "tkey");
+  paintKeyIcon(icon, scene);
+  return icon;
+}
+// What the switches fade over: this browser's choice, else the show's key fade (dsk fade_seconds).
 let sceneKeyRate = store.get("sceneKeyRate", null);
 const sceneKeyRateNow = () => sceneKeyRate ?? settings().dsk_fade_seconds ?? 0.4;
 function setSceneKeyRate(seconds) { store.set("sceneKeyRate", sceneKeyRate = seconds); renderSceneKeys(); }
 $("skeys-rate").onclick = () => fps() && setSceneKeyRate((nextPreset(sceneKeyRateNow()) ?? 0) / fps());
 wheelSteps($("skeys-rate"), (n) => fps() && setSceneKeyRate(clampFrames(frames(sceneKeyRateNow()) + n) / fps()));
-$("skeys-rate").title = "What a scene key's switch fades over · click: next preset (cut, ¼ s, ½ s, 1 s) · wheel: a frame, with Shift: a second";
-// An opacity slider sends steps while it moves, the last one always; the card is not rebuilt under a held slider.
+$("skeys-rate").title = "What a key's switch fades over · click: next preset (cut, ¼ s, ½ s, 1 s) · wheel: a frame, with Shift: a second";
+// An opacity slider sends steps while it moves, the last one always; the keys are not rebuilt under a held slider.
 // The hold ends with the pointer, not with `change`: change fires only for a new value, so a press released where it
-// started would keep the card frozen on old scenes. On the window, because a release off the slider goes elsewhere.
+// started would keep the keys frozen. On the window, because a release off the slider goes elsewhere.
 let sliderHeld = false, opacityTimer = 0;
 for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => { sliderHeld = false; }, true);
 function sendOpacity(scene, item, opacity) {
   clearTimeout(opacityTimer);
   opacityTimer = setTimeout(() => command({command: "item", scene, item, opacity}), 60);
 }
-function renderSceneKeys() {
-  const keyed = settings().scene_keys, {pgm_scene: pgm, pvw_scene: pvw} = state?.status || {};
-  $("skeys-card").hidden = !keyed;
-  if (!keyed) return;
-  const rate = sceneKeyRateNow();
-  $("skeys-rate").textContent = keyRateText(rate);
-  // Preview's scene, then Program's; one row when both buses show the same scene.
-  const rows = [["pvw", pvw], ["pgm", pgm]].filter(([bus, scene]) => scene && !(bus === "pvw" && scene === pgm));
-  const shown = rows.map(([bus, scene]) => [bus, scene, sceneKeyList(scene).map((k) => [k.id, k.source, k.on, k.opacity, k.level])]);
-  if (sliderHeld || !changed($("skeys"), [shown, rate])) return;
-  rebuild($("skeys"), rows.map(([bus, scene]) => {
-    const row = el("div", `skeyrow ${bus}`), keys = sceneKeyList(scene);
-    const name = el("b", bus, `${bus === "pgm" && pvw === pgm ? "PGM · PVW" : bus.toUpperCase()} · ${scene}`);
-    name.title = scene;
-    row.append(name, ...(keys.length ? keys.map((k) => sceneKeyBox(bus, scene, k, rate)) : [el("span", "note", "no keys")]));
-    return row;
-  }));
+// The keys popover: one scene's keys, at the icon that opened it, else at that scene's icon on a tile or by a bus
+// title, else at the Scene button. It is the scene's, whichever bus shows it.
+let keysScene = null, keysOpener = null;
+function showSceneKeys(scene, opener = null) {
+  const pop = $("skeys-pop"), inside = pop.contains(document.activeElement);
+  keysScene = scene && sceneKeyList(scene).length ? scene : null;
+  keysOpener = opener;
+  pop.hidden = !keysScene;
+  if (keysScene) {
+    if (!$("scene-card").hidden) showSceneCard(false);
+    renderSceneKeys();
+    pop.focus({preventScroll: true});
+  } else {
+    placeSceneKeys();
+    if (inside) restFocus();
+  }
 }
-function sceneKeyBox(bus, scene, k, rate) {
-  const box = el("div", k.on ? "key skey on" : "key skey"), take = el("button", "take"), level = el("input");
-  box.style.setProperty("--lvl", k.level ?? (k.on ? 1 : 0));
-  take.type = "button";
-  take.dataset.focus = `${bus}:${k.id || k.z}`;
-  take.disabled = level.disabled = !k.id;
-  take.setAttribute("aria-pressed", String(Boolean(k.on)));
-  take.append(keyBadge(k), el("span", "", k.id || k.source));
-  take.title = k.id ? `${scene} / ${k.id} · ${k.source} · ${k.on ? "off" : "on"} at ${keyRateText(rate)} · Shift: cut · ` +
-    "the scene keeps it through takes, alike on every bus" : `${k.source}: give the item an id in the show to switch it here`;
-  take.onclick = (e) => {
-    box.classList.toggle("on", !k.on);   // shown at once; the next poll has the mixer's answer
-    command({command: "item", scene, item: k.id, on: !k.on, fade_seconds: e.shiftKey ? 0 : rate, curve: curves.fade.value});
+const toggleSceneKeys = (scene, opener) => showSceneKeys(!$("skeys-pop").hidden && keysScene === scene ? null : scene, opener);
+$("skeys-close").onclick = () => showSceneKeys(null);
+for (const bus of ["pgm", "pvw"]) $(`${bus}-keys`).onclick = (e) => toggleSceneKeys(e.currentTarget.dataset.scene, e.currentTarget);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("skeys-pop").hidden) showSceneKeys(null); });
+document.addEventListener("pointerdown", (e) => {
+  if (!$("skeys-pop").hidden && !e.target.closest?.("#skeys-pop, .tkey")) showSceneKeys(null);
+});
+function keysAnchor() {
+  const shows = (icon) => icon?.isConnected && icon.checkVisibility() && icon.dataset.scene === keysScene;
+  return [keysOpener, ...$("scenes").querySelectorAll(".tkey"), $("pvw-keys"), $("pgm-keys")].find(shows) || $("scene-card-open");
+}
+function placeSceneKeys() {
+  const pop = $("skeys-pop"), anchor = pop.hidden ? null : keysAnchor();
+  for (const icon of document.querySelectorAll(".tkey")) icon.setAttribute("aria-expanded", String(icon === anchor));
+  if (anchor) placePop(pop, anchor);
+}
+function renderSceneKeys() {
+  const pop = $("skeys-pop");
+  if (!pop.hidden && !sceneKeyList(keysScene).length) return showSceneKeys(null);   // gone from the show
+  if (pop.hidden) return;
+  const rate = sceneKeyRateNow(), keys = sceneKeyList(keysScene);
+  $("skeys-rate").textContent = keyRateText(rate);
+  $("skeys-pop-title").textContent = sceneLabel(keysScene);
+  $("skeys-pop-title").title = keysScene;
+  const shown = [keysScene, rate, keys.map((k) => [k.id, k.source, k.on, k.opacity, k.level])];
+  if (!sliderHeld && changed($("skeys"), shown)) rebuild($("skeys"), keys.map((k) => sceneKeyRow(keysScene, k, rate)));
+  placeSceneKeys();
+}
+// A key: its switch (Shift: a cut), its source's badge and its opacity; the level of its fade under them.
+function sceneKeyRow(scene, k, rate) {
+  const row = el("div", k.on ? "skey on" : "skey"), name = el("span", "switch"), on = el("input"), level = el("input");
+  row.style.setProperty("--lvl", k.level ?? (k.on ? 1 : 0));
+  Object.assign(on, {type: "checkbox", checked: Boolean(k.on), disabled: !k.id});
+  on.dataset.focus = k.id || `z${k.z}`;
+  on.setAttribute("aria-label", k.id || k.source);
+  name.append(on, el("span", "", k.id || k.source));
+  name.title = k.id ? `${k.id} · ${k.source}: ${k.on ? "fades out" : "fades in"} ${rate ? `over ${keyRateText(rate)}` : "at once"} · Shift: cut`
+    : `${k.source}: give the item an id in the show to switch it here`;
+  // The switch or its name, clicked or pressed (Space), with Shift or not: not a label, whose click Chrome does not pass
+  // on to the switch with Shift held.
+  name.onclick = (e) => {
+    if (on.disabled) return;
+    if (e.target !== on) on.checked = !on.checked;
+    row.classList.toggle("on", on.checked);   // shown at once; the next poll has the mixer's answer
+    command({command: "item", scene, item: k.id, on: on.checked, fade_seconds: e.shiftKey ? 0 : rate, curve: curves.fade.value});
   };
   Object.assign(level, {type: "range", min: "0", max: "100", step: "5", value: String(Math.round((k.opacity ?? 1) * 100))});
-  level.dataset.focus = `${bus}:${k.id || k.z}:opacity`;
+  level.dataset.focus = `${k.id || `z${k.z}`}:opacity`;
+  level.disabled = !k.id;
   level.setAttribute("aria-label", `${k.id || k.source} opacity`);
   level.title = `${k.id || k.source} opacity ${level.value} %`;
   level.onpointerdown = () => { sliderHeld = true; };
   level.oninput = () => { level.title = `${k.id} opacity ${level.value} %`; sendOpacity(scene, k.id, Number(level.value) / 100); };
-  box.append(take, level);
-  return box;
+  row.append(name, keyBadge(k), level);
+  return row;
 }
 
 // Tile order and filter chips follow the demo's scene families; anything else is "Other". Keyed scenes, those with
@@ -2115,11 +2178,15 @@ function renderScenes() {
         mark.append(el("span", "", badge), sceneIcon(BADGE_ICONS[badge]));
         tile.append(mark);
       }
-      const keys = keyMark(id, "skeys");
-      if (keys) tile.append(keys);
+      if (keyedScene(id)) tile.append(keyIcon(id));
       if (Object.keys(info).length) sceneTip(tile, id);
-      // Give the focus back: a focused tile would take Space as another click on itself.
-      tile.onclick = () => { pick(id); restFocus(); };
+      // Give the focus back: a focused tile would take Space as another click on itself. A click on its key icon
+      // opens the scene's keys instead.
+      tile.onclick = (e) => {
+        const icon = e.target.closest(".tkey");
+        if (icon) toggleSceneKeys(id, icon);
+        else { pick(id); restFocus(); }
+      };
       return tile;
     }));
     fitTileLabels();
@@ -2128,8 +2195,10 @@ function renderScenes() {
   for (const tile of $("scenes").children) {
     tile.classList.toggle("pgm", tile.dataset.scene === pgm);
     tile.classList.toggle("pvw", tile.dataset.scene === pvw && pvw !== pgm);
-    tile.classList.toggle("keysoff", keyedScene(tile.dataset.scene) && !sceneKeyList(tile.dataset.scene).some((k) => k.on));
+    const icon = tile.querySelector(".tkey");
+    if (icon) paintKeyIcon(icon, tile.dataset.scene);
   }
+  placeSceneKeys();   // at the new tiles
   renderSceneCard();   // the card follows the selection and its tile
 }
 /* ---------- scenes: what each shows, its flatten, scenes inside it ---------- */
@@ -2200,6 +2269,7 @@ function cardButton(className, iconName, words, focus, withText = false) {
   return button;
 }
 $("scene-card-open").prepend(sceneIcon("info"));
+$("skeys-close").append(sceneIcon("close"));
 // What an item draws, by its source: [icon, tag, words]. A source with alpha is listed as such whatever its kind.
 const INPUT_KINDS = {video: "video file", v210: "raw 4:2:2", nv12: "raw 4:2:0", p010: "raw 10-bit 4:2:0", mxl: "MXL", ndi: "NDI"};
 function itemKind(source) {
@@ -2257,6 +2327,7 @@ async function reloadShow() {
 function showSceneCard(open) {
   const card = $("scene-card"), inside = card.contains(document.activeElement);
   card.hidden = !open || !selected;
+  if (!card.hidden && !$("skeys-pop").hidden) showSceneKeys(null);
   renderSceneCard();
   if (!card.hidden) card.focus({preventScroll: true});
   else if (inside) $("scene-card-open").focus();
@@ -2269,17 +2340,13 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("pointerdown", (e) => {
   if (!$("scene-card").hidden && !e.target.closest?.("#scene-card, #scene-card-open, #scenes")) showSceneCard(false);
 });
-addEventListener("resize", () => placeSceneCard());
-addEventListener("scroll", () => placeSceneCard(), {passive: true});   // a stacked deck scrolls the page
-// The card beside the selected scene's tile, or the Scene button while that tile is on another page: above or below
-// it, whichever holds the card (the larger room when neither does; the body scrolls the rest), moved along to stay
-// 8 px inside the window. The caret points at the anchor while the card is beside it, not over it.
-function placeSceneCard() {
-  const card = $("scene-card");
-  const tile = card.hidden ? null : [...$("scenes").children].find((t) => t.dataset.scene === selected && t.checkVisibility());
-  for (const t of $("scenes").children) t.classList.toggle("carded", t === tile);
-  if (card.hidden) return;
-  const anchor = (tile || $("scene-card-open")).getBoundingClientRect(), body = card.querySelector(".sc-body");
+addEventListener("resize", () => { placeSceneCard(); placeSceneKeys(); });
+addEventListener("scroll", () => { placeSceneCard(); placeSceneKeys(); }, {passive: true});   // a stacked deck scrolls the page
+// A popover (.scard) at its anchor: above or below it, whichever holds the card (the larger room when neither does;
+// the body, .sc-body, scrolls the rest), moved along to stay 8 px inside the window. The caret points at the anchor
+// while the card is beside it, not over it.
+function placePop(card, anchorElement) {
+  const anchor = anchorElement.getBoundingClientRect(), body = card.querySelector(".sc-body");
   const {clientWidth: vw, clientHeight: vh} = document.documentElement, margin = 8, gap = 9;
   // Its whole height without changing its size, which would scroll the body back to its top.
   const w = card.offsetWidth, h = card.offsetHeight - (body ? body.clientHeight - body.scrollHeight : 0);
@@ -2293,6 +2360,13 @@ function placeSceneCard() {
   card.classList.toggle("down", !up && beside);
   card.style.setProperty("--caret", `${Math.min(Math.max(anchor.left + anchor.width / 2 - left, 18), w - 18)}px`);
   Object.assign(card.style, {left: `${left}px`, top: `${top}px`, maxHeight: `${height}px`});
+}
+// The Scene card beside the selected scene's tile, or the Scene button while that tile is on another page.
+function placeSceneCard() {
+  const card = $("scene-card");
+  const tile = card.hidden ? null : [...$("scenes").children].find((t) => t.dataset.scene === selected && t.checkVisibility());
+  for (const t of $("scenes").children) t.classList.toggle("carded", t === tile);
+  if (!card.hidden) placePop(card, tile || $("scene-card-open"));
 }
 // The Scene card of the scene last picked: what it is, its flatten (Setup saves a change for the next reload), what
 // uses it, what it contains, and other scenes to add as its sources.
@@ -3344,6 +3418,7 @@ function renderHint() {
     ["⇧D", "Direct cut: picks cut straight to Program"],
     ["[ ]", "Previous / next Multiviewer page or Thumbnails bank"], ["K", "All keys off if any are on; otherwise all on"],
     ["I", "The selected scene's card: flatten, what uses it and what it contains, scenes as sources"],
+    ["U", "The selected scene's keys (upstream keys): switch them, set their opacity"],
     ...(slots ? [[`⇧1–${Math.min(slots, 9)}`, "Assign the selected scene to a slot"]] : []),
   ], (rows) => [tipTable(["", ""], rows.map(([key, what]) => [el("kbd", "", key), what]))], true);
 }
@@ -3502,6 +3577,7 @@ addEventListener("keydown", (e) => {
   else if (k === "w") selectWipe();
   else if (k === "m") selectMove();
   else if (k === "i") showSceneCard($("scene-card").hidden);
+  else if (k === "u") toggleSceneKeys(selected, null);
   else if (k === "d" && e.shiftKey) $("direct").click();   // Shift, not the letter's case: D with Caps Lock still dips
   else if (k === "d") selectDip();
   else if (flip) flipPage(flip);
