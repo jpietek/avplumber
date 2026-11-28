@@ -304,5 +304,10 @@ def test_commands_are_registered_and_flat_status_describes_unbuilt_scenes(native
     assert (row["id"], row["built"], row["state"], row["width"]) == ("graphics", False, "off", 1920)
     assert [item["id"] for item in row["items"]] == ["ticker", "lt", "bug_l", "bug_r"]
     assert json.loads(registered["mixer.flatten"]('{"scene": "graphics"}')) == {"scene": "graphics", "flatten": True}
-    with pytest.raises(mixer_config.ConfigError, match="applied when\\s+it starts"):
-        registered["mixer.flatten"]('{"scene": "graphics", "flatten": false}')
+    # Switched while the show runs, as a scene edit (live_scenes.py): nothing draws it, so it applies at once.
+    reply = json.loads(registered["mixer.flatten"]('{"scene": "graphics", "flatten": false}'))
+    assert reply["flatten"] is False and reply["state"] == "applying"
+    while (status := json.loads(registered["mixer.scene_edit_status"]("")))["busy"]:
+        pass
+    assert status["last"]["state"] == "applied"
+    assert json.loads(registered["mixer.flatten"]('{"scene": "graphics"}')) == {"scene": "graphics", "flatten": False}

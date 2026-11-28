@@ -315,7 +315,8 @@ def test_config_renditions_do_not_need_cli_output_flags(tmp_path):
     assert app.mixer.parameters["fps"] == (60, 1)
     # The show's settings, with the NVENC load of its outputs; its media cannot be probed here: no decode load.
     assert json.loads(app.avp.commands_registered["mixer.settings"]("")) == {
-        **cfg.settings(), "encode_by_codec": [{"codec": "h264", "sessions": 1, "fps": 60}]}
+        **cfg.settings(), "encode_by_codec": [{"codec": "h264", "sessions": 1, "fps": 60}],
+        "live_scenes": {"revision": 0, "slots": 0, "free": 0}}
     from pyplumber.mixer.cli import GraphOptions, build_application as build_cli
     path = tmp_path / "show.json"
     doc = {**CONFIG, "sources": CONFIG["sources"][:1], "scenes": CONFIG["scenes"][:1],

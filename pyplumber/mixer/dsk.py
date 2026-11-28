@@ -96,6 +96,12 @@ class DownstreamKeyer:
             # next program frame; a pool source no key names is not subscribed.
             mixer.add_aux_destination(source, edge)
 
+    def rebind(self, cfg) -> None:
+        """The show as a live scene edit left it (live_scenes.py): its keys and pool are the same,
+        what a flattened scene draws and which slot it is in may not be."""
+        with self.lock:
+            self.cfg = cfg
+
     def _mask(self, on: dict):
         return source_mask_param(1 | sum(1 << self.layer[k.id] for k in self.keys if on[k.id])
                                  | (1 << self.ftb_layer if self.ftb_on else 0))

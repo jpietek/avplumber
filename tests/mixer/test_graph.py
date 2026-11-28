@@ -1410,6 +1410,7 @@ def test_config_builds_one_chain_per_source_with_alias_fanout(tmp_path, monkeypa
         "alpha_sources": [{"id": "page", "kind": "browser", "alpha_label": "web", "layout": "native", "label": "page",
                            "width": 1920, "height": 1080, "on_demand": False}],
         "inputs": [["cam", "video"], ["cam", "video"], ["page", "browser"]],
+        "live_scenes": {"revision": 0, "slots": 0, "free": 0},
         "audio_sources": [],
         "direct": False, "fade_seconds": 0.8, "fade_curve": "linear", "fade_color": None, "move_unmatched": "fade", "transition": "cut",
         "wipe_file": "/media/swoosh.mov",

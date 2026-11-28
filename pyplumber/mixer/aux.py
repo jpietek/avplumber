@@ -209,6 +209,17 @@ class AuxBus:
                 self.follower_status = {"error": str(exc)}
             return None
 
+    def rebind(self, cfg):
+        """The show as a live scene edit left it (live_scenes.py): every scene's preview layers and
+        the slots' layers again, under a new revision. Its pads are the same (one per declared
+        source and flatten slot, fixed at build). Returns the revision sent."""
+        with self.lock:
+            self.cfg, self.error = cfg, ""
+            if self.layout.get("preset") == "source_pages":   # a page may have gone with a flattened scene
+                self.layout = {**self.layout, "page": min(self.layout["page"], page_count(cfg) - 1)}
+            self._send()
+            return self.revision
+
     def _send(self):
         """The current layout under a new revision to the follower."""
         self.revision = uuid.uuid4().hex

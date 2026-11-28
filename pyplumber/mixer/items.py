@@ -30,6 +30,18 @@ class ItemStates:
         self.described = {f"{scene.id}/{item.id}": item for scene in cfg.scenes for item in scene.items if item.id}
         self.state: Dict[str, Dict[str, Any]] = {}   # commanded: {"on": bool, "opacity": float}
         self.lock = threading.Lock()
+        self.revision = 0   # scene edits applied while the show runs (live_scenes.py)
+
+    def rebind(self, cfg) -> None:
+        """The show as a live scene edit left it (live_scenes.py): an item it no longer has loses its
+        commanded state, on every compositor too, so one added later under its key starts as described."""
+        with self.lock:
+            described = {f"{scene.id}/{item.id}": item for scene in cfg.scenes for item in scene.items if item.id}
+            for key in [key for key in self.state if key not in described]:
+                del self.state[key]
+                self._send({"key": key, "reset": True})
+            self.cfg, self.described = cfg, described
+            self.revision += 1
 
     def _on(self, key: str) -> bool:
         return self.state.get(key, {}).get("on", self.described[key].on)
@@ -131,7 +143,7 @@ class ItemStates:
     def scene_keys_status(self) -> Dict[str, Any]:
         """``mixer.scene_keys_status`` (polled): every scene's upstream keys (config.scene_keys)
         with their state now: on, opacity and level, the same on every bus that draws the scene.
-        `revision` counts scene redefinitions, none in this version."""
+        `revision` counts the scene edits applied while the show runs (live_scenes.py)."""
         try:   # one read of the map for every key: each compositor holds all of it
             levels = {row["key"]: row.get("level") for node in self.mixer.compositors[:1]
                       for row in self.avp.node(node).getObject("layer_fades")}
@@ -148,7 +160,7 @@ class ItemStates:
                         row = {**row, "on": on, "opacity": row["opacity"] * self.state.get(key, {}).get("opacity", 1.0),
                                "level": levels.get(key) if levels.get(key) is not None else (1.0 if on else 0.0)}
                     scenes[scene].append(row)
-        return {"revision": 0, "scenes": scenes}
+        return {"revision": self.revision, "scenes": scenes}
 
 
 def register_item_commands(avp, mixer, cfg) -> ItemStates:

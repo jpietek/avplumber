@@ -191,23 +191,12 @@ def flat_status(avp, mixer, cfg, items) -> List[Dict[str, Any]]:
     return rows
 
 
-def register_flatten_commands(avp, mixer, cfg) -> None:
-    """``mixer.flat_status`` (polled), ``mixer.item`` and its status (items.py) and ``mixer.flatten``,
-    the per-scene switch. The switch answers the scene's setting; changing it while the show runs needs the graph
-    rebuilt, which this version does only at start, so a change is refused with that reason."""
+def register_flatten_commands(avp, mixer, cfg):
+    """``mixer.flat_status`` (polled), ``mixer.item`` and its status (items.py); returns the items'
+    state, whose ``cfg`` is the show as live scene edits left it (live_scenes.py, which answers
+    ``mixer.flatten``, the per-scene switch)."""
     from .items import register_item_commands
     items = register_item_commands(avp, mixer, cfg)
-
-    def switch(arg: str) -> str:
-        request = json.loads(arg)
-        scene = next((s for s in cfg.scenes if s.id == request.get("scene")), None)
-        if scene is None or not isinstance(request.get("flatten", scene.flatten), bool):
-            raise config.ConfigError("mixer.flatten needs a known scene and a boolean flatten")
-        now = any(f.id == scene.id for f in cfg.flattened)
-        if request.get("flatten", now) != now:
-            raise config.ConfigError(f"scene '{scene.id}': flattening is set in the show ('flatten': true) and applied when "
-                                     "it starts; turning it on or off while it runs is not in this version")
-        return json.dumps({"scene": scene.id, "flatten": now}) + "\n"
-
-    avp.registerControlCommand("mixer.flat_status", lambda _arg: json.dumps(flat_status(avp, mixer, cfg, items)) + "\n", True, True)
-    avp.registerControlCommand("mixer.flatten", switch, True)
+    avp.registerControlCommand("mixer.flat_status", lambda _arg: json.dumps(flat_status(avp, mixer, items.cfg, items)) + "\n",
+                               True, True)
+    return items
