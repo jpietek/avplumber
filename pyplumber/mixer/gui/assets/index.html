@@ -321,7 +321,7 @@
     #deck.upright > * { grid-column: 1 / -1; }
     #deck.upright > #scenes-card { grid-column: 1; grid-row: -2; }
     #deck.upright > #tp { grid-column: 2; grid-row: -2; }
-    .upright .tp { width: 360px; box-sizing: border-box; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto minmax(0, 1fr);
+    .upright .tp { width: 360px; box-sizing: border-box; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, auto) 1fr;
                    grid-template-areas: "side tbar" "ctrl tbar" "take tbar"; }
     .upright .side { flex-direction: column; align-items: stretch; align-self: start; gap: 8px; }
     .upright .side > *, .upright .side .seg button { flex: 1; }
@@ -329,7 +329,7 @@
     .upright .ctrl { flex-direction: column; align-items: stretch; flex-wrap: nowrap; }
     /* Fade and Dip side by side, each key letter at its button's right edge so F and D line up; Dip's colours on their own
        row under them, three small swatches; the wipes two to a row under a label set in the divider. */
-    .upright .types { flex: 0 1 auto; display: grid; grid-template-columns: 1fr 1fr; align-items: center; }
+    .upright .types { flex: 0 1 auto; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; align-items: center; }
     .upright .types > button { justify-content: flex-start; }
     .upright #fade kbd.k, .upright #dip kbd.k { margin-left: auto; }
     .upright .dips { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 3px 8px 5px; }
@@ -337,10 +337,15 @@
     .upright .wipes { grid-column: 1 / -1; position: relative; flex-direction: column; align-items: stretch; margin: 6px 0 0; padding: 8px 0 0; border-left: 0; border-top: 1px solid var(--edge); }
     .upright .wipes .grp { position: absolute; top: -8px; left: 8px; padding: 0 6px; background: var(--well); font: 600 9.5px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
     .upright .wipes .grp kbd.k { margin-left: 5px; }
-    .upright .wipes .list { display: grid; grid-template-columns: 1fr 1fr; overflow: visible; }
+    /* The wipes in equal cells, two to a row: as many rows as the panel has room for once Cut and Auto have their least
+       height (a row at least, three and a peek of the fourth at most), the rest scrolled to inside. */
+    .upright .wipes { --wipe-h: 26px; align-self: stretch; min-height: calc(var(--wipe-h) + 3px); }
+    .upright .wipes .list { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: var(--wipe-h); gap: 4px; padding-bottom: 3px;
+                            max-height: calc(3.4 * var(--wipe-h) + 3 * 4px); overflow: hidden auto; }
+    .upright .wipes .list.more { mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
     .upright .types button { padding-block: 5px; }
-    .upright .wipes .list button { justify-content: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .upright .again { margin: 0; }
+    .upright .wipes .list button { min-width: 0; height: var(--wipe-h); padding: 0 6px; }
+    .upright .again { flex: none; margin: 0; }
     .upright .again button { flex: 1; }
     /* Cut over Auto beside the bar take the room left under the transitions. */
     .upright .takes { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr 1fr; }
@@ -368,9 +373,12 @@
   }
   /* A short window (under 860 px): the upright panel tightens before the page scrolls. */
   @media (width > 1150px) and (660px <= height < 860px) {
-    .upright .tp { row-gap: 6px; } .upright .side { gap: 5px; } .upright .types button { padding-block: 3px; }
+    .upright .tp { row-gap: 6px; } .upright .side { gap: 5px; } .upright .types button { padding-block: 3px; } .upright .wipes { --wipe-h: 23px; }
     .upright .takes { grid-template-columns: 1fr 1fr; grid-template-rows: auto; }
   }
+  /* The upright panel as tall as the scenes beside it, however many wipes: they scroll inside. A window too short even
+     for a row of them lets the panel grow and the page scroll, as before. */
+  @media (width > 1150px) and (height >= 720px) { #deck.upright > #tp { min-height: 0; } }
   @media not ((width > 1150px) and (height >= 660px)) { #tbar-turn { display: none; } }
   .ctrl { grid-area: ctrl; display: flex; gap: 10px; align-items: center; min-width: 0; }
   .types { flex: 1; min-width: 0; }
@@ -398,7 +406,11 @@
   .wipes .grp kbd.k { background: rgb(0 0 0 / .25); margin-left: 7px; }
   .wipes .list { flex: 1; min-width: 0; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
   .wipes .list::-webkit-scrollbar { display: none; }
-  .wipes .list button { flex: 1 1 auto; min-width: 6em; }
+  /* Each clip a toggle: a hairline at rest, as the groups' own edge, a fill when selected, as the other toggles. */
+  .wipes .list button { flex: 1 1 auto; min-width: 6em; box-sizing: border-box; box-shadow: inset 0 0 0 1px var(--edge); }
+  .wipes .list button:hover { box-shadow: inset 0 0 0 1px var(--cap-hi); }
+  .wipes .list button[aria-pressed="true"] { box-shadow: 0 1px 2px rgb(0 0 0 / .6); }
+  .wipes .list button:focus-visible { outline-offset: -2px; }
   .wipes .list button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .wipes .list.more { mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
   /* A show without a wipe library: the clip's path on the mixer host, typed. */
@@ -954,11 +966,12 @@ function selectTransition(kind, clip) {
   if (clip) currentWipe = clip;
   renderTransition();
   renderNext();
-  // W too: the list scrolls sideways to the chosen wipe, the page stays where it is.
+  // W too: the list scrolls to the chosen wipe, the page stays where it is.
   const list = $("wipes"), chosen = kind === "wipe" && list.querySelector('[aria-pressed="true"]');
   if (chosen) {
     const l = list.getBoundingClientRect(), b = chosen.getBoundingClientRect();
-    list.scrollBy({left: b.left < l.left ? b.left - l.left : Math.max(0, b.right - l.right)});
+    list.scrollBy({left: b.left < l.left ? b.left - l.left : Math.max(0, b.right - l.right),
+                   top: b.top < l.top ? b.top - l.top : Math.max(0, b.bottom - l.bottom)});
   }
   restFocus();
 }
@@ -1006,8 +1019,11 @@ function setDirect(on) {
   $("direct").setAttribute("aria-pressed", String(on));
   renderBuses();
 }
-// One button per clip: during a live show a wipe must be one click away. More than fit scroll sideways.
-const fadeWipes = () => { const list = $("wipes"); list.classList.toggle("more", list.scrollLeft + list.clientWidth < list.scrollWidth - 1); };
+// One button per clip: during a live show a wipe must be one click away. More than fit scroll sideways (upright: down).
+const fadeWipes = () => {
+  const list = $("wipes");
+  list.classList.toggle("more", list.scrollLeft + list.clientWidth < list.scrollWidth - 1 || list.scrollTop + list.clientHeight < list.scrollHeight - 1);
+};
 function renderWipes(library) {
   if (JSON.stringify(library) === JSON.stringify(wipes)) return;
   wipes = library;
@@ -1015,9 +1031,9 @@ function renderWipes(library) {
   $("wipe-custom").hidden = library.length > 0;
   $("wipes").replaceChildren(...(library.length ? library : [null]).map((clip) => {
     const button = el("button", "wipe");
-    button.append(el("span", "", clip ? clip.name || clip.id : "Media wipe"));
+    button.append(el("span", "", clip ? shortLabel(clip.name || clip.id) : "Media wipe"));
     button.type = "button";
-    if (clip) button.title = `Select for Auto: ${clip.path}${clip.duration_seconds ? ` · ${clip.duration_seconds} s` : ""}`;
+    if (clip) button.title = `${clip.name || clip.id}\nSelect for Auto: ${clip.path}${clip.duration_seconds ? ` · ${clip.duration_seconds} s` : ""}`;
     button.dataset.clip = clip ? clip.id : "";
     button.setAttribute("aria-pressed", "false");
     button.onclick = () => selectTransition("wipe", clip);
@@ -1589,8 +1605,10 @@ function renderFtb() {
 // rows' all_rate. A mixer without the All rate reports no all_rate, one without key rates no rate.
 // The show's label for the key (dsk.keys[].label, or mixer.dsk {"key", "label"}), else its id as words.
 const keyLabel = (key) => { if (key.label) return key.label; const name = key.id.replaceAll("_", " "); return name[0].toUpperCase() + name.slice(1); };
-// What the card shows of it: the label up to its details, "Ticker" of "Ticker (qtrle ARGB)"; the tip has the whole.
-const keyShortLabel = (key) => keyLabel(key).split(/ \(|: /)[0];
+// What a key's card and a wipe's button show: the label up to its details, "Ticker" of "Ticker (qtrle ARGB)"; the
+// tip or title has the whole.
+const shortLabel = (label) => label.split(/ \(|: /)[0];
+const keyShortLabel = (key) => shortLabel(keyLabel(key));
 const keyRateText = (seconds) => seconds === undefined ? "" : seconds ? formatRate(seconds) : "CUT";   // "": hides the tag
 // A tag's change shows at once and goes to the mixer 300 ms after its last click or wheel step; the target null is
 // the All rate. A value the mixer took stays shown until a poll reports it (a poll already on its way may not have it),

@@ -5,7 +5,8 @@
 // slot, scene tile and the NEXT row stay inside their panel; the keys fill as many columns as fit, no card wide enough
 // for two, their names and sources whole; all 8 slots show; the Keys card pages what its room does not hold, a red
 // dot on the arrow towards a key on air; a hover shows a key's details and a combo's item toggles, which a slanted
-// pointer reaches; a slot assigned from the keyboard on another page comes into view. The Scene card, at the first and
+// pointer reaches; a slot assigned from the keyboard on another page comes into view; the wipe buttons of one height,
+// their names centred on one line, more than the group holds scrolled inside it. The Scene card, at the first and
 // the last tile of the page or at its button, stays inside the window at every size, with long labels and many items,
 // its body scrolling what does not fit and nothing in it wider than the card. The 192-input show with the graphics pack
 // in the operator's window (1440x790 CSS px at 250 %): no page scroll, the Graphics filter among chips that fit their
@@ -252,7 +253,54 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
       assert.deepEqual(errors, []);
       await context.close();
     }
-    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its Graphics filter, the Scene card inside the window at every size');
+    // The wipe clips, 2 to 14 of them, upright and flat: buttons of one height, each name centred on the same line as
+    // its neighbours', the name up to its details ("Stinger"), the whole on a hover; more than the group holds scroll
+    // inside it, the transition panel keeps its place and size.
+    const WIPES = ['Stinger (ProRes 4444 10-bit, 960x544 scaled 2:1)', 'Diagonal sweep', 'Sliding panels', 'Iris (circle, soft edge)', 'Push left',
+                   'Venetian blinds (12 slats)', 'Clock wipe', 'Heart', 'Page curl (3D)', 'Zoom burst', 'Ink bleed', 'Barn doors', 'Star', 'Checkerboard'];
+    for (const size of [[1440, 790], [1536, 864], [1800, 1000], [1920, 1080]]) for (const upright of [false, true]) {
+      const show = alphaDemoShow({keys: 8});
+      const {page, context, errors} = await openPage(browser, {...show, viewport: {width: size[0], height: size[1]}, storage: {...show.storage, tbarUpright: upright}});
+      let tp;
+      for (const count of [2, 3, 4, 6, 14]) {
+        const at = `${size.join('x')} ${upright ? 'upright' : 'flat'}, ${count} wipes`;
+        show.state.settings.wipes = WIPES.slice(0, count).map((name, i) => ({id: `w${i}`, name, path: `/wipes/w${i}.mov`, duration_seconds: 1}));
+        await page.evaluate(() => refresh());
+        await page.waitForFunction((n) => $('wipes').children.length === n, count);
+        await page.keyboard.press('w');
+        const m = await page.evaluate(() => {
+          const list = $('wipes'), l = list.getBoundingClientRect(), mid = (r) => r.top + r.height / 2, se = document.scrollingElement;
+          // The buttons in the group's view (upright: the rows above its fold; flat: those not scrolled past).
+          const shown = [...list.children].filter((b) => { const r = b.getBoundingClientRect(); return r.bottom <= l.bottom + 0.5 && r.right <= l.right + 0.5; });
+          return {heights: shown.map((b) => b.getBoundingClientRect().height), shown: shown.length,
+                  off: shown.map((b) => mid(b.firstChild.getBoundingClientRect()) - mid(b.getBoundingClientRect())),
+                  rows: Object.values(Object.groupBy(shown, (b) => Math.round(b.getBoundingClientRect().top))).map((row) => row.map((b) => mid(b.firstChild.getBoundingClientRect()))),
+                  first: [list.children[0].textContent, list.children[0].title.split('\n')[0]],
+                  list: [l.top, l.bottom], again: $('auto-ctl').getBoundingClientRect().top,
+                  more: list.scrollHeight > list.clientHeight + 1 || list.scrollWidth > list.clientWidth + 1, tp: (({x, y, width, height}) => ({x, y, width, height}))($('tp').getBoundingClientRect()),
+                  scroll: [se.scrollWidth - se.clientWidth, se.scrollHeight - se.clientHeight]};
+        });
+        assert(m.shown >= Math.min(count, upright ? 4 : 1), `${at}: ${m.shown} wipes in view`);
+        assert(m.shown === count || m.more, `${at}: ${m.shown} of ${count} wipes in view, the rest out of reach`);
+        assert(Math.max(...m.heights) - Math.min(...m.heights) <= 1, `${at}: wipe buttons of different heights ${m.heights}`);
+        assert(m.off.every((d) => Math.abs(d) <= 1), `${at}: a wipe's name off its button's centre ${m.off}`);
+        for (const row of m.rows) assert(Math.max(...row) - Math.min(...row) <= 1, `${at}: names of one row on different lines ${row}`);
+        assert.deepEqual(m.first, ['Stinger', WIPES[0]], `${at}: the name shortened to its details, the whole in the title`);
+        assert.deepEqual(m.scroll, [0, 0], `${at}: the page scrolls`);
+        assert(m.list[1] <= (upright ? m.again : m.tp.y + m.tp.height), `${at}: the wipes run into Halt and Complete or out of the panel`);
+        // W steps through them all; the group scrolls to the one chosen.
+        await page.evaluate(() => selectTransition('wipe', wipes[0]));
+        for (let i = 1; i < count; i++) await page.keyboard.press('w');
+        assert(await page.evaluate(() => { const l = $('wipes').getBoundingClientRect(), b = $('wipes').lastElementChild.getBoundingClientRect();
+          return $('wipes').lastElementChild.ariaPressed === 'true' && b.top >= l.top - 0.5 && b.bottom <= l.bottom + 0.5 && b.right <= l.right + 0.5; }),
+               `${at}: W's last wipe out of view`);
+        tp ??= m.tp;
+        assert(near(m.tp, tp), `${at}: the transition panel moved: ${JSON.stringify(m.tp)} with 2 wipes ${JSON.stringify(tp)}`);
+      }
+      await context.close();
+      assert.deepEqual(errors, []);
+    }
+    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its Graphics filter, the Scene card inside the window at every size, wipe buttons aligned and bounded');
   } finally {
     await browser.close();
   }
