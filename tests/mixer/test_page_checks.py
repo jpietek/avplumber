@@ -1,13 +1,15 @@
 """The operator page's Node checks (tests/mixer/check_*.cjs, check_*.mjs) under pytest.
 
 The Playwright checks find Playwright on NODE_PATH and drive Chrome: CHROMIUM names its binary, else google-chrome,
-chromium or Playwright's own browser is used. Without Node, Playwright or a browser the checks skip."""
+chromium or Playwright's own browser is used. Without Node, Playwright or a browser the checks skip. A check that
+asks Python for the instance profiles (check_setup.cjs) runs this interpreter (PYTHON)."""
 
 from __future__ import annotations
 
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -23,7 +25,7 @@ def node(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
 def node_env() -> dict[str, str]:
     if not shutil.which("node"):
         pytest.skip("requires Node.js")
-    return dict(os.environ)
+    return {"PYTHON": sys.executable, **os.environ}
 
 
 @pytest.fixture(scope="session")
@@ -45,12 +47,13 @@ def run_check(script: str, env: dict[str, str]) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_the_outputs_page_check_passes(node_env):
-    run_check("check_outputs.mjs", node_env)
+@pytest.mark.parametrize("script", ["check_outputs.mjs", "check_workspace.cjs"])
+def test_the_node_check_passes(script, node_env):
+    run_check(script, node_env)
 
 
 @pytest.mark.parametrize("script", ["check_mute.cjs", "check_thumbnails.cjs", "check_alpha.cjs", "check_dsk_picker.cjs",
                                     "check_scene_keys.cjs", "check_scene_editor.cjs", "check_layout.cjs", "check_deck.cjs",
-                                    "check_meters.cjs"])
+                                    "check_meters.cjs", "check_setup.cjs"])
 def test_the_browser_page_check_passes(script, browser_env):
     run_check(script, browser_env)
