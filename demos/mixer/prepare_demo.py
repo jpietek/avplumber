@@ -25,10 +25,11 @@ from urllib.request import Request, urlopen
 
 import numpy as np
 
-from demos.mixer import ndi_senders
+from demos.mixer import graphics_pack, ndi_senders
 from demos.mixer.sdr_patterns import GENERATORS, GOP_SHAPES, input_kbps, encoding_options, render
 from demos.mixer.demo_recipe import COMBO_PAGES, DSK_WINDOWS, allocate, dsk_ref_source, scenes, validate_dsk, write_atomic
 from demos.mixer.hdr_patterns import write_hlg
+from pyplumber.mixer.application import MixerOptions
 from pyplumber.mixer.config import (MAX_SOURCES, default_browser_frame_queue, earlier_browser_ring_size, paint_rate, parse,
                                     parse_rate, rate_number)
 
@@ -65,6 +66,10 @@ def alpha_source(stem: Path, fmt: str, suffix: str, runtime_path, render):
     path = stem if sequence else stem.with_name(stem.name + suffix)
     return {"path": runtime_path(path) + (suffix if sequence else "")}, {path: lambda out: render(out, fmt)}
 
+
+# What the graphics pack's scene descriptions call a camera of each source kind.
+SOURCE_KINDS = {"video": "NVDEC video", "nv12": "raw NV12 upload", "p010": "raw P010 upload", "v210": "v210 upload",
+                "mxl": "MXL flow", "ndi": "NDI"}
 
 # Janus RTP port of the clean SDR program; 5004/5006 carry the keyed program and
 # 5008 the multiview. The clean feed is SDR, with an independent codec.
@@ -116,6 +121,28 @@ def ensure_asset(path: Path, writer) -> None:
 
 
 WIPE_NAMES = {"diagonal": "Diagonal sweep", "panels": "Sliding panels"}
+WIPE_SECONDS = 2
+
+
+def fit_wipes(wipes, budget_bytes=None):
+    """The wipes of *wipes*, (wipe, decoded bytes) pairs in the show's order, that the mixer's wipe
+    cache holds: it decodes every wipe at start and fails the start when one does not fit (budget:
+    the mixer's default --wipe-cache-mb). The first is the show's own and must fit; a later one that
+    does not is left out, and said so."""
+    budget = budget_bytes if budget_bytes is not None else int(MixerOptions.wipe_cache_mb * 1048576)
+    mib = lambda n: f"{n / 1048576:.0f} MiB"
+    if wipes and wipes[0][1] > budget:
+        raise ValueError(f"wipe {wipes[0][0]['id']} takes {mib(wipes[0][1])} decoded, above the "
+                         f"{mib(budget)} wipe cache")
+    kept, used = [], 0
+    for wipe, size in wipes:
+        if used + size > budget:
+            print(f"Wipe left out: {wipe['name']} ({mib(size)}) does not fit the {mib(budget)} wipe cache "
+                  f"beside {', '.join(w['name'] for w in kept)} ({mib(used)})", flush=True)
+            continue
+        kept.append(wipe)
+        used += size
+    return kept
 
 
 def render_wipe(path: Path, size: str, fps: int, ffmpeg: str, pattern: str = "diagonal") -> None:
@@ -240,8 +267,9 @@ INTERLACED_SAMPLE = ("interlaced inputs cannot be generated here: supply one as 
                      "encoder, or x264 --interlaced --tff (MBAFF), with its SPS and PPS in band")
 
 
-def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
-    """Validate and describe all work before creating files or downloading media."""
+def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg", *, vpx_ffmpeg=None):
+    """Validate and describe all work before creating files or downloading media. *vpx_ffmpeg*: an
+    FFmpeg with libvpx that writes the graphics pack's WebM variants *ffmpeg* cannot."""
     count = positive_int(recipe["source_count"], "source_count")
     if count > MAX_SOURCES:
         raise ValueError(f"source_count must be at most {MAX_SOURCES}")
@@ -417,12 +445,15 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
     # Graphics need fewer pixels than the program; the compositor scales them
     # in its draw pass. Bound decode/upload cost independently of canvas size.
     wipe_scale = min(1, 960 / max(width, height))
-    wipe_size = f"{max(2, round(width * wipe_scale / 2) * 2)}x{max(2, round(height * wipe_scale / 2) * 2)}"
+    wipe_w, wipe_h = (max(2, round(side * wipe_scale / 2) * 2) for side in (width, height))
+    wipe_size = f"{wipe_w}x{wipe_h}"
     wipes = []
     for pattern, name in WIPE_NAMES.items():
         wipe = media_dir / "media_wipes" / f"synthetic_v2_{pattern}_{wipe_size}_{fps_name}.mov"
         jobs[wipe] = lambda out, pattern=pattern: render_wipe(out, wipe_size, fps, ffmpeg, pattern)
-        wipes.append({"id": pattern, "name": name, "path": runtime_path(wipe), "duration_seconds": 2})
+        # Decoded as RGBA in the wipe cache: lavfi writes every picture that starts within the duration.
+        wipes.append(({"id": pattern, "name": name, "path": runtime_path(wipe), "duration_seconds": WIPE_SECONDS},
+                      wipe_w * wipe_h * 4 * math.ceil(WIPE_SECONDS * fps)))
     scene_list = scenes(sources, width, height, scene_count, recipe["layouts"], seed,
                         alpha_background=recipe.get("alpha_background"), keyed=recipe.get("keyed_scenes"))
     # The MXL and NDI sources also get one scene each of their own, the first on program at start, so
@@ -438,7 +469,11 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
     # Keys are added after scene generation: ordinary sources that scenes could
     # use, but generated layouts should not scatter graphics into grids.
     pages, rows = recipe.get("dsk", []), recipe.get("dsk_keys", [])
-    validate_dsk(pages, recipe.get("clean_feed", False), rows)
+    pack = recipe.get("graphics_pack", False)
+    if pack is not False and (not isinstance(pack, dict) or set(pack) != {"gallery"} or not isinstance(pack["gallery"], bool)):
+        raise ValueError('graphics_pack must be false or {"gallery": true | false}')
+    # The pack's keys are keys too: with it, a clean feed needs no page or row.
+    validate_dsk(pages, recipe.get("clean_feed", False) and not pack, rows)
     rects, keys = dsk_rects(width, height), []
     combo = any(row["source"] == COMBO_PAGES for row in rows)
     declared = [s["id"] for s in sources]   # before the pages: what the rows' references index
@@ -466,12 +501,33 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
         keys.append({"id": f"key_{i + 1}", "source": dsk_ref_source(row["source"], declared, flattened),
                      "dst": {"x": x, "y": y, "w": w, "h": h},
                      "fit": "contain", "on": row.get("on", False)})
+    default_wipe = "diagonal"
+    if pack:
+        # After the rows: scene:<n> counts the flattened scenes before the pack's. Its scenes and keys
+        # come last, its stinger first among the wipes: the web UI preselects the first wipe (W, and
+        # Auto once a wipe is chosen) and control.default_wipe names it to the other control surfaces.
+        short = generation.get("short", False)
+        if not isinstance(short, bool):
+            raise ValueError("generation.short must be true or false")
+        cameras = [{"id": s["id"], "what": SOURCE_KINDS.get(s["kind"], s["kind"])} for s in sources[:len(declared)]
+                   if s["kind"] != "browser" and not s.get("alpha")][:6]
+        built = graphics_pack.build({**canvas, "width": width, "height": height, "fps": fps}, cameras, media_dir,
+                                    runtime_path, short=short, gallery=pack["gallery"], keys_on=not pages,
+                                    ffmpeg=ffmpeg, vpx_ffmpeg=vpx_ffmpeg)
+        sources += built.sources
+        scene_list += built.scenes
+        keys += built.keys
+        jobs.update(built.jobs)
+        wipes[:0] = built.wipes
+        default_wipe = built.wipes[0][0]["id"]
+        if built.skipped:
+            print("Alpha formats left out: " + "; ".join(built.skipped), flush=True)
     renditions = with_clean_feed(recipe)
     doc = {"canvas": canvas, "sources": sources, "scenes": scene_list,
            "browser_frame_queue": recipe.get("browser_frame_queue", earlier_browser_ring_size(recipe.get("browser_ring_size", default_browser_frame_queue(fps)))),
            "initial_scene": scene_list[0]["id"], "renditions": renditions,
-           "wipes": wipes,
-           "wipe_color": "sdr", "control": {"direct": True, "transition": "cut", "default_wipe": "diagonal"}}
+           "wipes": fit_wipes(wipes),
+           "wipe_color": "sdr", "control": {"direct": True, "transition": "cut", "default_wipe": default_wipe}}
     if "aux_buses" in recipe:
         doc["aux_buses"] = recipe["aux_buses"]
     if keys:
@@ -531,13 +587,13 @@ def apply_scene_edits(doc, edits):
                                    "dst": {"x": even(x * width), "y": even(y * height), "w": even(w * width), "h": even(h * height)}})
 
 
-def prepare(recipe, media_dir: Path, *, runtime_media_dir=None, ffmpeg="ffmpeg", progress=None, planner=None) -> Path:
-    """Prepare cached assets; optional progress(completed, total) counts ready files. *planner*
-    replaces plan() (same arguments and result), for a show built on this one's sources."""
+def prepare(recipe, media_dir: Path, *, runtime_media_dir=None, ffmpeg="ffmpeg", vpx_ffmpeg=None, progress=None) -> Path:
+    """Prepare cached assets; optional progress(completed, total) counts ready files."""
     media_dir = media_dir.resolve()
-    doc, jobs, allocation = (planner or plan)(recipe, media_dir, runtime_media_dir, ffmpeg)
+    doc, jobs, allocation = plan(recipe, media_dir, runtime_media_dir, ffmpeg, vpx_ffmpeg=vpx_ffmpeg)
     if not shutil.which(ffmpeg):
         raise ValueError(f"FFmpeg not found: {ffmpeg}")
+    graphics_pack.remove_stale(media_dir)
     print("Independent sources: " + ", ".join(f"{name}={n}" for name, n in allocation.items()), flush=True)
     try:
         if progress:
@@ -554,16 +610,18 @@ def prepare(recipe, media_dir: Path, *, runtime_media_dir=None, ffmpeg="ffmpeg",
     return config_path
 
 
-def main(argv=None, planner=None, description=__doc__):
-    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("recipe", type=Path)
     parser.add_argument("--media-dir", type=Path, default=Path("media"))
     parser.add_argument("--runtime-media-dir", type=Path, help="media mount path seen by the mixer, if different")
     parser.add_argument("--ffmpeg", default="ffmpeg")
+    parser.add_argument("--vpx-ffmpeg", help="an FFmpeg with libvpx for the graphics pack's WebM files, when --ffmpeg has none")
     args = parser.parse_args(argv)
     try:
         recipe = json.loads(args.recipe.read_text(encoding="utf-8"))
-        prepare(recipe, args.media_dir, runtime_media_dir=args.runtime_media_dir, ffmpeg=args.ffmpeg, planner=planner)
+        prepare(recipe, args.media_dir, runtime_media_dir=args.runtime_media_dir, ffmpeg=args.ffmpeg,
+                vpx_ffmpeg=args.vpx_ffmpeg)
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Demo preparation failed: {error}\n")
 

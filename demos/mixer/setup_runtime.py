@@ -1,5 +1,7 @@
 """Synthetic source allocation and measured demo capacity policies."""
 from contextlib import suppress
+from dataclasses import asdict
+from functools import lru_cache
 import json
 import logging
 import math
@@ -13,7 +15,7 @@ import threading
 import time
 from typing import Any, Literal, TypedDict
 
-from . import gpu_spec, ndi_senders, prepare_demo
+from . import gpu_spec, graphics_pack, ndi_senders, prepare_demo
 from .demo_recipe import DEFAULT_KEYED, DSK_PAGES, KEYED_SHARES, allocate, generated, resolve_ref, validate_dsk, validate_keyed
 from .instance_profiles import INSTANCE_PROFILES, InstanceType, geforce_profile, mxl_sources
 from pyplumber.composition.nodes import MAX_INPUTS
@@ -52,24 +54,24 @@ class SetupSettings(TypedDict):
     decode_mix: str
     source_thumbnails: bool
     alpha_format: str
-    show: str   # SHOWS: the generic show of the counts above, or a fixed demo show
+    graphics_pack: str   # PACK_CHOICES: the broadcast graphics pack added to the show, with its format gallery or without
 
 
 DEFAULT_SETTINGS = SetupSettings(orientation="portrait", fps=60, bit_depth=10, chroma="422",
                                  source_count=16, scene_count=32, layout="balanced", keyed_scenes=dict(DEFAULT_KEYED), weights=[8, 4, 2, 0, 2, 0, 0, 0, 0, 0],
                                  encodes={}, dsk=[], dsk_keys=[], clean_feed=False, extra_aux=0, browser_motion="static",
                                  decode_mix="profile", source_thumbnails=False, alpha_format="prores4444",
-                                 show="generic")
-# "alpha_dsk": demos/mixer_alpha, whose sources, scenes and keys are fixed; the canvas rate, encodes,
-# clean feed, extra AUX and thumbnails still come from these settings.
-SHOWS = ("generic", "alpha_dsk")
+                                 graphics_pack="off")
+# The graphics pack (demos/mixer/graphics_pack): off, on, or on with its 16-card format gallery.
+PACK_CHOICES = ("off", "on", "gallery")
 
 
 def alpha_dsk_preset(profile=None):
-    """The alpha DSK demo's settings: landscape 1080p25 SDR 4:2:0, six decoded camera clips, clean feed on."""
+    """The Alpha DSK demo: the graphics pack with its format gallery over six decoded camera clips,
+    each with a full-screen scene, on a landscape 1080p25 SDR 4:2:0 canvas with the clean feed on."""
     return {**DEFAULT_SETTINGS, "orientation": "landscape", "fps": 25, "bit_depth": 8, "chroma": "420",
-            "source_count": 6, "scene_count": 1, "layout": "fullscreen", "weights": [6, *[0] * (len(SOURCE_TYPES) - 1)],
-            "clean_feed": True, "show": "alpha_dsk"}
+            "source_count": 6, "scene_count": 6, "layout": "fullscreen", "weights": [6, *[0] * (len(SOURCE_TYPES) - 1)],
+            "clean_feed": True, "graphics_pack": "gallery"}
 # The source types a show is mixed of, by their index in "weights". The table is fixed: a new type
 # is appended, and saved settings with fewer weights have none of the later types.
 SOURCE_TYPES = ("sdr420", "hlg420", "hlg422", "sdr422", "browser", "sdr420_raw", "hlg420_raw", "sdr_mxl", "sdr_ndi",
@@ -157,15 +159,39 @@ def current_settings(profile, settings):
     encodes = {**programs, "extra": dict(defaults["aux"]), **encodes}
     encodes = {o: {"codec": "hevc_nvenc" if o == "hdr" else "h264_nvenc", **e} if isinstance(e, dict) else e
                for o, e in encodes.items()}
+    # Saved as the former fixed Alpha DSK demo show ("show": "alpha_dsk"): its counts with the graphics pack and its gallery.
+    pack = "gallery" if settings.get("show") == "alpha_dsk" else DEFAULT_SETTINGS["graphics_pack"]
     return {"extra_aux": 0, "browser_motion": "static", "decode_mix": "profile", "source_thumbnails": False, "dsk_keys": [],
-            "alpha_format": DEFAULT_SETTINGS["alpha_format"], "keyed_scenes": dict(DEFAULT_KEYED), "show": "generic",
-            **{k: v for k, v in settings.items() if k not in ("browser_frame_queue", "browser_ring_size", "bitrate_kbps")},
+            "alpha_format": DEFAULT_SETTINGS["alpha_format"], "keyed_scenes": dict(DEFAULT_KEYED), "graphics_pack": pack,
+            **{k: v for k, v in settings.items() if k not in ("browser_frame_queue", "browser_ring_size", "bitrate_kbps", "show")},
             "encodes": encodes, **({"weights": [*weights, *[0] * (len(SOURCE_TYPES) - len(weights))]}
                                    if isinstance(weights, list) and 7 <= len(weights) < len(SOURCE_TYPES) else {})}
 
 
 def extra_aux_limit(profile, cfg, encodes):
     return output_limit(profile, cfg, encodes, reserve_clean=True)
+
+
+def working_format(bit_depth, chroma):
+    """The canvas's working format for Setup's mode."""
+    return {(8, "420"): "nv12", (8, "422"): "nv16", (10, "420"): "p010le", (10, "422"): "p210le"}[bit_depth, chroma]
+
+
+def pack_refusal(orientation, bit_depth, chroma):
+    """Why the graphics pack cannot go on Setup's canvas, or None (graphics_pack.supports)."""
+    width, height = PROGRAM_SIZE if orientation == "landscape" else PROGRAM_SIZE[::-1]
+    return graphics_pack.supports({"width": width, "height": height, "working_format": working_format(bit_depth, chroma)})
+
+
+@lru_cache(maxsize=1)
+def pack_status():
+    """What the Setup page knows of the graphics pack: its Cost at each rate (per PACK_CHOICES but
+    off), and why each orientation and mode refuses it ("<orientation> <bit depth>:<chroma>"). Fixed:
+    built once for every status the page polls."""
+    return {"cost": {str(fps): {choice: asdict(graphics_pack.cost(fps, choice == "gallery")) for choice in PACK_CHOICES[1:]}
+                     for fps in CANVAS_RATES},
+            "refused": {f"{o} {d}:{c}": pack_refusal(o, d, c)
+                        for o in ("portrait", "landscape") for d in (8, 10) for c in ("420", "422")}}
 
 
 def browser_limit(profile, fps):
@@ -184,18 +210,19 @@ def source_limit(profile, fps, bit_depth=8, chroma="420"):
 
 
 
-def source_counts(profile, total, weights, fps=25, reserved_browsers=0):
-    """*reserved_browsers* are downstream-key pages: browser inputs outside the weighted mix."""
+def source_counts(profile, total, weights, fps=25, reserved_browsers=0, reserved_nvdec=0, reserved_alpha=0):
+    """*reserved_browsers* are downstream-key pages: browser inputs outside the weighted mix;
+    *reserved_nvdec* and *reserved_alpha* NVDEC decodes and alpha clip units of the graphics pack."""
     counts = allocate(total, weights)
     fps = rate_weight(fps)
     # P010 uses twice the upload bytes of NV12, an MXL input takes one unit; SDR/HDR decode share NVDEC.
     for indices, costs, limit, name in (
             ((2, 3), (1, 1), profile["hlg_v210"], "4:2:2 upload"),
             ((4,), (1,), browser_limit(profile, fps) - reserved_browsers, "Browser"),
-            ((0, 1), (1, 1), profile["nvdec_decodes"][fps], "Combined NVDEC"),
+            ((0, 1), (1, 1), profile["nvdec_decodes"][fps] - reserved_nvdec, "Combined NVDEC"),
             ((8,), (1,), profile.get("ndi_sources", {}).get(fps, 0), "NDI"),
             # CPU-decoded: what the host's cores decode beside the show (instance_profiles.py).
-            ((ALPHA_WEIGHT,), (1,), profile.get("alpha_clips", {}).get(fps, 0), "Alpha clips"),
+            ((ALPHA_WEIGHT,), (1,), profile.get("alpha_clips", {}).get(fps, 0) - reserved_alpha, "Alpha clips"),
             ((5, 6, 7), (1, 2, 1), profile["raw_upload_units"][fps], "Raw 4:2:0 upload units")):
         group = [(i, cost) for i, cost in zip(indices, costs) if i < len(weights)]
         if sum(counts[i] * cost for i, cost in group) > limit:
@@ -208,7 +235,7 @@ def source_counts(profile, total, weights, fps=25, reserved_browsers=0):
             remaining = [0 if i in indices else w for i, w in enumerate(weights)]
             if not any(remaining):
                 raise ValueError(f"{name} is limited to {limit}; enable another source type")
-            counts = source_counts(profile, total - size, remaining, fps, reserved_browsers)
+            counts = source_counts(profile, total - size, remaining, fps, reserved_browsers, reserved_nvdec, reserved_alpha)
             for (i, _), count in zip(group, capped):
                 counts[i] = count
             break
@@ -233,26 +260,33 @@ def recipe_for(profile, settings):
                 if key == "fps" else settings[key] not in choices or key == "bit_depth" and type(settings[key]) is not int):
             raise ValueError(f"Unsupported {key}")
     dsk = settings["dsk"]
-    if settings["show"] not in SHOWS:
-        raise ValueError(f"show must be one of {', '.join(SHOWS)}")
-    alpha_dsk = settings["show"] == "alpha_dsk"
-    if alpha_dsk and (settings["orientation"], settings["bit_depth"], settings["chroma"]) != ("landscape", 8, "420"):
-        raise ValueError("The alpha DSK demo runs on a landscape 8-bit 4:2:0 SDR canvas: its graphics are SDR and laid out for 16:9")
-    if alpha_dsk and (dsk or settings["dsk_keys"] or settings["weights"][0] < 6):
-        raise ValueError("The alpha DSK demo has its own keys (no pages or key rows) and needs six decoded SDR 4:2:0 sources")
-    # Only the pages are sources of their own; the rows key sources the show has anyway. The alpha
-    # DSK demo's clean feed has the demo's own keys.
-    if alpha_dsk and not isinstance(settings["clean_feed"], bool):
+    pack = settings["graphics_pack"]
+    if pack not in PACK_CHOICES:
+        raise ValueError(f"graphics_pack must be one of {', '.join(PACK_CHOICES)}")
+    refused = pack != "off" and pack_refusal(settings["orientation"], settings["bit_depth"], settings["chroma"])
+    if refused:
+        raise ValueError(refused)
+    # The pack's sources, scenes, decodes and CPU decoding come out of the same budgets as the show's own.
+    cost = graphics_pack.cost(settings["fps"], pack == "gallery") if pack != "off" else graphics_pack.NO_COST
+    rate = rate_weight(settings["fps"])
+    for what, need, have in (("NVDEC decodes", cost.nvdec, for_mode(profile, settings["bit_depth"], settings["chroma"])["nvdec_decodes"][rate]),
+                             ("alpha clip units of CPU decoding", cost.cpu_units, profile.get("alpha_clips", {}).get(rate, 0))):
+        if need > have:
+            raise ValueError(f"The graphics pack{' with its format gallery' if pack == 'gallery' else ''} needs {need} "
+                             f"{what} at {rate_number(parse_rate(settings['fps']))} fps; this instance has {have}")
+    # Only the pages are sources of their own; the rows key sources the show has anyway. The pack's
+    # keys are keys too, so a clean feed needs no page or row with it.
+    validate_dsk(dsk, settings["clean_feed"] and pack == "off", settings["dsk_keys"])
+    if not isinstance(settings["clean_feed"], bool):
         raise ValueError("clean_feed must be a boolean")
-    validate_dsk(dsk, False if alpha_dsk else settings["clean_feed"], settings["dsk_keys"])
     validate_keyed(settings["keyed_scenes"])
     # Key pages are sources too: they take their share of the same budget. A show above the
     # limit of its rate and canvas is scaled down to it, not refused: switching 110 SDR inputs
     # at 30 fps to a 10-bit canvas keeps the mix at the capacity of the new mode.
-    limit = source_limit(profile, settings["fps"], settings["bit_depth"], settings["chroma"]) - len(dsk)
+    limit = source_limit(profile, settings["fps"], settings["bit_depth"], settings["chroma"]) - len(dsk) - cost.sources
     if type(settings["source_count"]) is int and settings["source_count"] > limit >= 1:
         settings = {**settings, "source_count": limit}
-    for key, maximum in (("source_count", limit), ("scene_count", profile.get("max_scenes", 192))):
+    for key, maximum in (("source_count", limit), ("scene_count", profile.get("max_scenes", 192) - cost.scenes)):
         value = settings[key]
         if type(value) is not int or not 1 <= value <= maximum:
             raise ValueError(f"{key} must be an integer from 1 to {maximum}")
@@ -288,7 +322,7 @@ def recipe_for(profile, settings):
     if settings["chroma"] == "420" and any(weights[2:4]):
         raise ValueError("4:2:0 mode supports 4:2:0 and browser sources only")
     counts = source_counts(for_mode(profile, settings["bit_depth"], settings["chroma"]), settings["source_count"],
-                           weights, settings["fps"], len(dsk))
+                           weights, settings["fps"], len(dsk), cost.nvdec, cost.cpu_units)
     _check_hdr_decodes(profile, counts[1], settings["fps"])
     _check_live(profile, "mxl", counts[7], settings["fps"])
     # The demo's writers and the mixer's readers of either load the host's CPUs beside the full show,
@@ -308,11 +342,10 @@ def recipe_for(profile, settings):
     recipe["clean_rendition"] = program_encode("sdr_clean")
     canvas_width, canvas_height = (height, width) if settings["orientation"] == "portrait" else (width, height)
     recipe["canvas"].update(width=canvas_width, height=canvas_height, fps=settings["fps"])
+    recipe["canvas"]["working_format"] = working_format(settings["bit_depth"], settings["chroma"])
     if settings["bit_depth"] == 8:
-        recipe["canvas"].update(working_format="nv16" if settings["chroma"] == "422" else "nv12", color="sdr")
+        recipe["canvas"]["color"] = "sdr"
         recipe["renditions"] = [recipe["renditions"][0]]
-    else:
-        recipe["canvas"]["working_format"] = "p010le" if settings["chroma"] == "420" else "p210le"
     recipe["generation"].update(width=width, height=height)
     for source in recipe["inputs"][:2]:
         source.update(profile.get("generated_decode", {}))
@@ -373,17 +406,9 @@ def recipe_for(profile, settings):
                                        "profile": "high"}
     recipe["setup"] = settings
     recipe["layouts"] = layouts
-    if alpha_dsk:
-        recipe["show"] = "alpha_dsk"
+    if pack != "off":
+        recipe["graphics_pack"] = {"gallery": pack == "gallery"}
     return recipe
-
-
-def planner(recipe):
-    """The planner of the recipe's show: prepare_demo.plan, or the alpha DSK demo's."""
-    if recipe.get("show") == "alpha_dsk":
-        from demos.mixer_alpha import prepare_demo as alpha_demo   # Pillow: only this show draws graphics
-        return alpha_demo.plan
-    return prepare_demo.plan
 
 
 
@@ -471,8 +496,9 @@ class SetupRuntime(BaseSetupRuntime):
         status = super().status()
         if self.desktop:
             status["desktop"] = self.desktop
-        # Fixed demo shows the page offers on every instance type, with the settings that load them.
+        # Demo presets the page offers on every instance type, with the settings that load them.
         status["demos"] = {"alpha_dsk": {"label": "Alpha DSK demo", "settings": alpha_dsk_preset(self.profile)}}
+        status["graphics_pack"] = pack_status()
         return status
 
     def _start(self, config):
@@ -551,18 +577,19 @@ class SetupRuntime(BaseSetupRuntime):
 
     def make_recipe(self, settings):
         recipe = recipe_for(self.profile, settings)
-        # The operator's scene edits (web UI) stay with the same show across an Apply.
+        # The operator's scene edits (web UI) stay across an Apply; an edit of a scene the new show
+        # does not have is dropped when it is planned (prepare_demo.apply_scene_edits).
         with suppress(OSError, ValueError):
             stored = json.loads(self.recipe_path.read_text())
-            if stored.get("show", "generic") == recipe.get("show", "generic") and stored.get("scene_edits"):
+            if stored.get("scene_edits"):
                 recipe["scene_edits"] = stored["scene_edits"]
         return recipe
 
     def plan(self, recipe):
-        return planner(recipe)(recipe, self.media_dir)
+        return prepare_demo.plan(recipe, self.media_dir)
 
     def prepare(self, recipe, progress):
-        return prepare_demo.prepare(recipe, self.media_dir, progress=progress, planner=planner(recipe))
+        return prepare_demo.prepare(recipe, self.media_dir, progress=progress)
 
     def page(self):
         return (DEMO_DIR / "setup.html").read_bytes()
