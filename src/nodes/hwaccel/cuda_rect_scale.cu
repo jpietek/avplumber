@@ -586,6 +586,34 @@ __device__ __forceinline__ float sample_alpha_tex(unsigned long long tex, int sx
 
 #include "cuda_rect_affine.cuh"
 
+// Whether a tile of a blended layer may draw anything: some source pixel its samples can read is
+// occupied (AvpRectLayer::occ). The tile, in plane units, goes to luma canvas units, is clipped to
+// the layer's luma rect and mapped to source pixels, grown by what a filter reaches past a
+// pixel's own footprint: a bilinear or area tap one pixel, the 4x4 cubic two; a chroma sample
+// reads source chroma pairs that are two luma pixels wide, so twice that and one pair more. A
+// tile it refuses reads only pixels whose alpha (and, premultiplied, colour) is 0, which leave
+// what lies below exactly as it was (out = acc (1 - 0) + 0), so the result is the same with the
+// test as without; it only saves the reads. A transformed layer is always drawn.
+__device__ __forceinline__ bool occupied(const AvpRectLayer &L, int plane, int tx, int ty, int tw, int th,
+                                         int sub_x, int sub_y) {
+    if (!L.occ || L.affine) return true;
+    const int shx = plane ? sub_x : 0, shy = plane ? sub_y : 0;
+    const int x0 = max(tx << shx, L.dx[0]), y0 = max(ty << shy, L.dy[0]);
+    const int x1 = min((tx + tw) << shx, L.dx[0] + L.dw[0]), y1 = min((ty + th) << shy, L.dy[0] + L.dh[0]);
+    if (x1 <= x0 || y1 <= y0) return false;
+    const int reach = (L.filter == AVP_RECT_FILTER_BICUBIC ? 2 : 1) * (plane ? 2 : 1) + (plane ? 2 : 0);
+    const float xs = float(L.sw[0]) / L.dw[0], ys = float(L.sh[0]) / L.dh[0];
+    const int u0 = max(L.sx[0] + int(floorf((x0 - L.dx[0]) * xs)) - reach, 0) / AVP_OCC_W;
+    const int v0 = max(L.sy[0] + int(floorf((y0 - L.dy[0]) * ys)) - reach, 0) / AVP_OCC_H;
+    const int u1 = min((L.sx[0] + int(ceilf((x1 - L.dx[0]) * xs)) + reach) / AVP_OCC_W, L.occ_stride - 1);
+    const int v1 = min((L.sy[0] + int(ceilf((y1 - L.dy[0]) * ys)) + reach) / AVP_OCC_H, L.occ_rows - 1);
+    const unsigned char *map = (const unsigned char *)L.occ;
+    for (int v = v0; v <= v1; ++v)
+        for (int u = u0; u <= u1; ++u)
+            if (map[v * L.occ_stride + u]) return true;
+    return false;
+}
+
 // Each thread owns AVP_RECT_PX consecutive lane groups of one row (4 luma samples, or 2 chroma
 // pairs): layer geometry is fetched once per thread and the results leave in one vector store.
 // kRgb=false compiles a lean YUV-only body (no transfer math, far fewer registers) for scenes
@@ -631,7 +659,10 @@ __device__ __forceinline__ void composite_body(
     __syncthreads();
     for (int i = tid; i < n; i += threads) {
         const AvpRectLayer &L = layers[i];
-        if (rect_overlaps(tile_x, tile_y, tile_w, blockDim.y, L.dx[plane], L.dy[plane], L.dw[plane], L.dh[plane]))
+        // Only the entries that draw blended layers test occupancy: the lean YUV entries keep
+        // their code (a YUV layer is opaque, and the host sets occ on blended layers only).
+        if (rect_overlaps(tile_x, tile_y, tile_w, blockDim.y, L.dx[plane], L.dy[plane], L.dw[plane], L.dh[plane]) &&
+            (!(kRgb || kYuva) || occupied(L, plane, tile_x, tile_y, tile_w, blockDim.y, sub_x, sub_y)))
             atomicOr(&hit[i >> 5], 1u << (i & 31));
     }
     __syncthreads();
@@ -1050,4 +1081,42 @@ extern "C" __global__ void __launch_bounds__(256) composite_planes_flatten(AVP_C
 extern "C" __global__ void __launch_bounds__(256) composite_planes_flatten_chroma(AVP_COMPOSITE_ARGS) {
     composite_body<true, 2, true, true, true, 2, true, true, true>(AVP_COMPOSITE_PASS);
 }
+// A flatten whose layers are all bilinear and untransformed, as a graphics combo's usually are
+// (graphics placed at their own size): the same alpha out without the filters and the transforms,
+// both planes in one launch. The pair above costs a combo of four packed graphics 0.057 ms at
+// 1080p NV12 (0.131 ms P010 PQ) on an RTX 5080, more than keying the four separately, which made
+// flattening them dearer than not (tests/cuda/bench_keyer.cu).
+extern "C" __global__ void __launch_bounds__(256) composite_planes_flatten_lean(AVP_COMPOSITE_ARGS) {
+    if (blockIdx.z) composite_body<true, 2, true, true, true, 0, false, true, true>(AVP_COMPOSITE_PASS);
+    else composite_body<true, 1, false, true, true, 0, false, true, true>(AVP_COMPOSITE_PASS);
+}
 #endif   // AVP_RECT_ENTRIES_ALPHA
+
+// The occupancy a table entry's `occ` names (AvpRectLayer): one block of AVP_OCC_W x 8 threads per
+// AVP_OCC_W x AVP_OCC_H tile of a source's alpha, writing the tile's byte: 1 when any pixel's
+// `mask`ed bits are not 0, else 0 (every byte is written: nothing to clear first). The source is `step` bytes per pixel from `src` (a device pointer, or
+// with `textured` a texture of uchar4 texels whose bytes the mask covers): packed RGBA (mask the
+// alpha byte, or every byte of a premultiplied pixel, whose colour shows even where its alpha is
+// 0), or the alpha plane of an alpha layer (step 1 or 2, mask its sample). `out` holds rows of
+// `stride` bytes. In every entry group:
+// the keyer loads it beside the composite entries.
+extern "C" __global__ void __launch_bounds__(256) alpha_occupancy(unsigned long long src, int textured, int pitch,
+                                                                  int step, unsigned int mask, int w, int h,
+                                                                  unsigned char *out, int stride) {
+    const int x = blockIdx.x * AVP_OCC_W + threadIdx.x, y0 = blockIdx.y * AVP_OCC_H;
+    unsigned int any = 0;
+    if (x < w)
+        for (int y = y0 + threadIdx.y; y < min(y0 + AVP_OCC_H, h); y += blockDim.y) {
+            unsigned int v;
+            if (textured) {
+                const uchar4 t = tex2D<uchar4>((cudaTextureObject_t)src, x + .5f, y + .5f);
+                v = t.x | t.y << 8 | t.z << 16 | unsigned(t.w) << 24;
+            } else {
+                const unsigned char *p = (const unsigned char *)src + size_t(y) * pitch + size_t(x) * step;
+                v = step == 4 ? *(const unsigned int *)p : step == 2 ? *(const unsigned short *)p : *p;
+            }
+            any |= v & mask;
+        }
+    const int occupied = __syncthreads_or(any != 0);
+    if (threadIdx.x == 0 && threadIdx.y == 0) out[blockIdx.y * stride + blockIdx.x] = occupied ? 1 : 0;
+}

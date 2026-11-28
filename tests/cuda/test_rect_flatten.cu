@@ -1,4 +1,5 @@
-// NVIDIA integration test of flattened scenes (composite_planes_flatten and the alpha layer kind):
+// NVIDIA integration test of flattened scenes (composite_planes_flatten, its lean twin for bilinear,
+// untransformed combos, which must draw the same frame, and the alpha layer kind):
 // a combo of alpha layers flattened at its own size into an alpha layer (yuva_frame.hpp) and keyed
 // 1:1 over a program must equal the same layers drawn directly over that program.
 // Premultiplied "over" is associative; what differs is where each path rounds, so per plane:
@@ -123,6 +124,14 @@ static Outcome flattenAndKey(const Format &format, int transfer, const Surface &
     Surface flat(format, kComboW, kComboH, true);
     compose(composite_planes_flatten, flat, combo, transfer);
     flat.download();
+    // A combo of bilinear, untransformed layers takes the lean flatten entry: the same frame.
+    bool lean_differs = false;
+    if (std::none_of(combo.begin(), combo.end(), [](const AvpRectLayer &l) { return l.affine || l.filter != AVP_RECT_FILTER_BILINEAR; })) {
+        Surface lean(format, kComboW, kComboH, true);
+        compose(composite_planes_flatten_lean, lean, combo, transfer);
+        lean.download();
+        lean_differs = !lean.sameAs(flat);
+    }
     if (ablate) {
         const int bh = 1 << format.sub_y;
         flat.fill([&](int p, int x, int y, int c) {
@@ -149,6 +158,7 @@ static Outcome flattenAndKey(const Format &format, int transfer, const Surface &
     }
     Outcome out;
     for (int p = 0; p < 2; ++p) out.planes[p] = comparePlane(p, direct, keyed, program, alone, resampled);
+    if (lean_differs) out.planes[0].failure += " the lean flatten entry drew another frame";
     return out;
 }
 

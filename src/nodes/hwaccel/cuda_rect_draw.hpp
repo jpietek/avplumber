@@ -20,6 +20,7 @@ extern "C" {
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace avp::mixer {
@@ -103,6 +104,21 @@ public:
     /// rectangles drawn; outside them the frame is exactly transparent (kAlphaRectsKey).
     std::vector<RectViewport> drawFlatten(CUstream stream, const std::vector<DrawOp> &ops, AVFrame *canvas,
                                           const AVFrame *color_src, const std::vector<RectViewport> &previous);
+    /// Where a source frame's alpha may show (AvpRectLayer::occ): a map on the device, one byte
+    /// per AVP_OCC_W x AVP_OCC_H pixels. Empty (map 0): unknown, every tile is drawn.
+    struct AlphaOccupancy {
+        CUdeviceptr map = 0;
+        int stride = 0, rows = 0;
+    };
+    /// Reduces `frame`'s alpha into this instance's buffer number `buffer` (one per caller input,
+    /// kept until unload) on `stream`, after the frame's producer: one read of its alpha. The
+    /// result stays valid until the same buffer is reduced into again. Empty for a frame whose
+    /// alpha it cannot read (a CUarray, a format without alpha, a YUV frame without alpha planes).
+    AlphaOccupancy occupancy(CUstream stream, size_t buffer, const AVFrame *frame);
+    /// The occupancy every later draw culls blended layers of these source frames with, until set
+    /// again. Output is the same with it as without; it only skips tiles that draw nothing.
+    void setOccupancy(std::vector<std::pair<const AVFrame *, AlphaOccupancy>> occupancy) { occupancy_ = std::move(occupancy); }
+
     /// Blended alpha layers left out because this canvas cannot draw them (a packed or other-format
     /// canvas, or a frame that lost its alpha planes): never drawn as an opaque box instead.
     uint64_t alphaLayersSkipped() const { return alpha_skipped_; }
@@ -143,7 +159,11 @@ private:
     // Tables holding an alpha layer: bilinear ones, lean and beside packed layers, and everything,
     // which also draws an alpha canvas (Canvas::alpha_out).
     CUfunction composite_yuva_kernel_ = nullptr, composite_yuva_rgb_kernel_ = nullptr, composite_flatten_kernel_ = nullptr,
-               composite_flatten_chroma_kernel_ = nullptr;   // the flatten pair: luma, chroma
+               composite_flatten_chroma_kernel_ = nullptr,   // the flatten pair: luma, chroma
+               composite_flatten_lean_kernel_ = nullptr;     // an alpha canvas of bilinear, untransformed layers
+    CUfunction occupancy_kernel_ = nullptr;   // alpha_occupancy
+    std::vector<std::pair<CUdeviceptr, size_t>> occupancy_buffers_;   // device map, bytes; by caller buffer number
+    std::vector<std::pair<const AVFrame *, AlphaOccupancy>> occupancy_;
     bool transform_warned_ = false; // a transformed layer on a packed canvas, drawn plain, logged once
     bool opacity_warned_ = false;   // an op with opacity < 1 on a kind that cannot blend, logged once
     bool filter_warned_ = false;    // an op naming a filter on a kind drawn bilinear, logged once

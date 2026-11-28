@@ -89,7 +89,16 @@ struct AvpRectLayer {
     // viewport; a transformed layer's map m takes canvas ones. The viewport's origin per plane
     // (x, y in lane groups), added as integers before the map so that it gives the same floats.
     int origin[2][2];
+    // Alpha occupancy of the source frame (alpha_occupancy in cuda_rect_scale.cu): one byte per
+    // AVP_OCC_W x AVP_OCC_H source pixels, not 0 where some pixel the layer may read could show,
+    // in occ_rows rows of occ_stride bytes. 0: none, every tile of the layer's rect is drawn, as
+    // before. Only the entries that draw blended layers read it, never for a transformed layer: a
+    // tile whose source footprint is all 0 there draws nothing.
+    unsigned long long occ;
+    int occ_stride, occ_rows;
 };
+#define AVP_OCC_W 32
+#define AVP_OCC_H 16
 
 // What the flatten entry (composite_planes_flatten) writes beside the colour planes: the coverage every layer left on each
 // luma sample (A) and on each chroma pair (Ac, compounded with the weights the chroma pass blended

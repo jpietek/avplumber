@@ -129,7 +129,9 @@ void CudaRectDraw::ensureKernels() {
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuva_kernel_, module_, "composite_planes_yuva")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuva_rgb_kernel_, module_, "composite_planes_yuva_rgb")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_flatten_kernel_, module_, "composite_planes_flatten")) ||
-        AVP_CHECK_CU(cuModuleGetFunction(&composite_flatten_chroma_kernel_, module_, "composite_planes_flatten_chroma")))
+        AVP_CHECK_CU(cuModuleGetFunction(&composite_flatten_chroma_kernel_, module_, "composite_planes_flatten_chroma")) ||
+        AVP_CHECK_CU(cuModuleGetFunction(&composite_flatten_lean_kernel_, module_, "composite_planes_flatten_lean")) ||
+        AVP_CHECK_CU(cuModuleGetFunction(&occupancy_kernel_, module_, "alpha_occupancy")))
         throw Error("cuda_rect_overlay: cannot load the composite kernel");
     int shared_limit = 0;
     CUdevice device;
@@ -154,6 +156,10 @@ void CudaRectDraw::unload() {
         if (table_done_) { AVP_CHECK_CU(cuEventDestroy(table_done_)); table_done_ = nullptr; }
         table_in_use_ = false;
         array_textures_.reset();
+        for (auto &buffer : occupancy_buffers_)
+            if (buffer.first) AVP_CHECK_CU(cuMemFree(buffer.first));
+        occupancy_buffers_.clear();
+        occupancy_.clear();
         if (table_device_) { AVP_CHECK_CU(cuMemFree(table_device_)); table_device_ = 0; }
         if (table_host_) { AVP_CHECK_CU(cuMemFreeHost(table_host_)); table_host_ = nullptr; }
         AVP_CHECK_CU(cuModuleUnload(module_));
@@ -162,8 +168,64 @@ void CudaRectDraw::unload() {
         composite_array_kernel_ = composite_yuv_array_kernel_ = composite_opacity_array_kernel_ = nullptr;
         composite_yuv_filter_kernel_ = composite_yuv_array_filter_kernel_ = composite_filter_kernel_ = nullptr;
         composite_yuv_wide_filter_kernel_ = composite_yuva_kernel_ = composite_yuva_rgb_kernel_ = nullptr;
-        composite_flatten_kernel_ = composite_flatten_chroma_kernel_ = nullptr;
+        composite_flatten_kernel_ = composite_flatten_chroma_kernel_ = composite_flatten_lean_kernel_ = nullptr;
+        occupancy_kernel_ = nullptr;
     }
+}
+
+CudaRectDraw::AlphaOccupancy CudaRectDraw::occupancy(CUstream stream, size_t buffer, const AVFrame *src) {
+    ensureKernels();
+    if (!src || src->format != AV_PIX_FMT_CUDA || !src->hw_frames_ctx) return {};
+    const AVPixelFormat fmt = ((const AVHWFramesContext *)src->hw_frames_ctx->data)->sw_format;
+    unsigned long long data = 0;
+    int textured = 0, pitch = 0, step = 0, rgb_step, r_off, g_off, b_off;
+    unsigned int mask = 0;
+    YuvaPlanes alpha;
+    if (yuvaPlanes(src, &alpha)) {
+        // An alpha layer is premultiplied over black: where A is 0 its colour is black.
+        data = alpha.a;
+        pitch = alpha.a_pitch;
+        step = sampleBytes(fmt);
+        mask = step == 2 ? 0xFFFFu : 0xFFu;
+    } else if (isPackedRgb8(fmt, rgb_step, r_off, g_off, b_off) && rgb_step == 4 && packedAlphaOffset(fmt) >= 0) {
+        bool premultiplied = false;
+#if LIBAVUTIL_VERSION_MAJOR >= 60
+        premultiplied = src->alpha_mode == AVALPHA_MODE_PREMULTIPLIED;
+#endif
+        // Premultiplied colour is drawn even where alpha is 0 (it adds light): every byte counts.
+        mask = premultiplied ? ~0u : 0xFFu << (8 * packedAlphaOffset(fmt));
+        step = 4;
+        if (const TextureFrameDesc *tex = textureFrameDesc(src)) {
+            data = tex->tex;
+            textured = 1;
+        } else {
+            data = (unsigned long long)(uintptr_t)src->data[0];
+            pitch = src->linesize[0];
+        }
+    } else {
+        return {};
+    }
+    int w = src->width, h = src->height;
+    int stride = (w + AVP_OCC_W - 1) / AVP_OCC_W;
+    const int rows = (h + AVP_OCC_H - 1) / AVP_OCC_H;
+    const size_t bytes = size_t(stride) * rows;
+    if (occupancy_buffers_.size() <= buffer) occupancy_buffers_.resize(buffer + 1, {0, 0});
+    auto &[map, capacity] = occupancy_buffers_[buffer];
+    if (capacity < bytes) {
+        // The stream may still read the old map: wait before freeing it.
+        if (map && (AVP_CHECK_CU(cuStreamSynchronize(stream)) || AVP_CHECK_CU(cuMemFree(map))))
+            throw Error("cuda_rect_overlay: cannot free an occupancy map");
+        map = 0;
+        capacity = 0;
+        if (AVP_CHECK_CU(cuMemAlloc(&map, bytes))) throw Error("cuda_rect_overlay: cannot allocate an occupancy map");
+        capacity = bytes;
+    }
+    waitForProducer(src, stream);
+    unsigned char *out = (unsigned char *)(uintptr_t)map;
+    void *args[] = {&data, &textured, &pitch, &step, &mask, &w, &h, &out, &stride};
+    if (AVP_CHECK_CU(cuLaunchKernel(occupancy_kernel_, stride, rows, 1, AVP_OCC_W, 8, 1, 0, stream, args, nullptr)))
+        throw Error("cuda_rect_overlay: occupancy launch failed");
+    return {map, stride, rows};
 }
 
 void CudaRectDraw::validateSourceColor(const av::VideoFrame &src, bool packed_rgb, const AVFrame *canvas) const {
@@ -557,6 +619,15 @@ int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, con
                           << bad_sources_ << " so far)";
             continue;
         }
+        if (!entry.affine && (entry.kind == AVP_RECT_KIND_RGBA || entry.kind == AVP_RECT_KIND_RGBA_TEX ||
+                              entry.kind == AVP_RECT_KIND_YUVA))
+            for (const auto &[frame, occ] : occupancy_)
+                if (frame == op.src->raw()) {
+                    entry.occ = occ.map;
+                    entry.occ_stride = occ.stride;
+                    entry.occ_rows = occ.rows;
+                    break;
+                }
         kinds.array = kinds.array || entry.yuv_texture;
         kinds.affine = kinds.affine || entry.affine;
         const bool alpha_layer = entry.kind == AVP_RECT_KIND_YUVA;
@@ -638,6 +709,7 @@ void CudaRectDraw::launch(CUstream stream, const TableKinds &kinds, CUdeviceptr 
     case Entry::Yuva: kernel = composite_yuva_kernel_; break;
     case Entry::YuvaRgb: kernel = composite_yuva_rgb_kernel_; break;
     case Entry::Flatten: kernel = composite_flatten_kernel_; break;
+    case Entry::FlattenLean: kernel = composite_flatten_lean_kernel_; break;
     }
     // 128x8 luma tiles per block; gridDim.z spans the planes, except for the full filter entry,
     // whose rows interleave them (cuda_rect_table.h), and for the flatten pair, one entry per plane.
@@ -743,12 +815,20 @@ bool CudaRectDraw::drawOver(CUstream stream, const std::vector<DrawOp> &whole_op
     for (size_t v = 0; v < views.size(); ++v) {
         AvpRectLayer *host = table_host_ + tableStride() * (v + 1);
         const CUdeviceptr device = table_device_ + sizeof(AvpRectLayer) * tableStride() * (v + 1);
-        for (int i = 0; i < n; ++i) host[i] = viewportLayer(table_host_[i], views[v], sub_x, sub_y);
-        host[n] = AvpRectLayer{};   // as in draw()
-        if (AVP_CHECK_CU(cuMemcpyHtoDAsync(device, host, sizeof(AvpRectLayer) * (size_t(n) + kinds.yuva), stream)))
+        // Only the layers that reach this rectangle: with many keys, each viewport's table stays
+        // as small as what it draws (the kernel would cull the others per tile anyway).
+        const RectViewport &view = views[v];
+        int m = 0;
+        for (int i = 0; i < n; ++i) {
+            const AvpRectLayer &L = table_host_[i];
+            if (L.dx[0] < view.x + view.w && view.x < L.dx[0] + L.dw[0] && L.dy[0] < view.y + view.h && view.y < L.dy[0] + L.dh[0])
+                host[m++] = viewportLayer(L, view, sub_x, sub_y);
+        }
+        host[m] = AvpRectLayer{};   // as in draw()
+        if (AVP_CHECK_CU(cuMemcpyHtoDAsync(device, host, sizeof(AvpRectLayer) * (size_t(m) + kinds.yuva), stream)))
             throw Error("cuda_rect_overlay: rect table upload failed");
         tableQueued(stream);
-        launch(stream, kinds, device, n, canvas, color_src, views[v]);
+        launch(stream, kinds, device, m, canvas, color_src, view);
         tableQueued(stream);
     }
     if (views != over_views_) {

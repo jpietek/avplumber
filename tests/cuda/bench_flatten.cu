@@ -30,81 +30,12 @@
 #include "../../src/nodes/hwaccel/cuda_rect_sampler.h"
 #include "../../src/mixer/primitives/compositor_affine.hpp"
 #include "rect_test_harness.cuh"
+#include "rect_bench.cuh"
 
 static constexpr int kW = 1920, kH = 1080;
 struct Graphic { const char *name; Box box; };
 static const Graphic kCombo[] = {{"ticker", {0, 968, 1920, 80}}, {"lower third", {32, 764, 1016, 172}},
                                  {"bug left", {32, 32, 304, 152}}, {"bug right", {1584, 32, 304, 152}}};
-
-// A row's frames are timed on the device from the first launch to the last. On a GPU that other
-// processes use, a frame that meets a foreign time slice takes that much longer, whatever it draws:
-// measured back to back, a row's few hundred frames last a few ticks of the other process, and its
-// p95 says only whether one slice fell into them. So the rows are measured together: one frame of
-// every row per round, a round every kPaceMs (about a tick: the launches then start on an idle
-// device, as a compositor's do), in kRuns runs of kFrames rounds. A row's cost is its median over
-// all of them; its p95 is the best of the runs', printed beside the worst, and the controls (the
-// rows of code the flatten pass did not touch) show what the device added to every row.
-static constexpr int kRuns = 5, kFrames = 200, kPaceMs = 8;
-struct Row {
-    std::string what;
-    std::function<void()> frame;
-    std::vector<std::vector<float>> runs;   // per run, its frames' ms
-    float median() const {
-        std::vector<float> all;
-        for (const auto &run : runs) all.insert(all.end(), run.begin(), run.end());
-        std::sort(all.begin(), all.end());
-        return all[all.size() / 2];
-    }
-    // (best, worst) of the runs' p95.
-    std::pair<float, float> p95() const {
-        float best = INFINITY, worst = 0;
-        for (auto run : runs) {
-            std::sort(run.begin(), run.end());
-            const float p = run[run.size() * 95 / 100];
-            best = std::min(best, p);
-            worst = std::max(worst, p);
-        }
-        return {best, worst};
-    }
-};
-
-static void measure(std::vector<Row> &rows) {
-    CUevent start, stop;
-    check(cuEventCreate(&start, CU_EVENT_DEFAULT), "event");
-    check(cuEventCreate(&stop, CU_EVENT_DEFAULT), "event");
-    for (int i = 0; i < 20; ++i)
-        for (Row &row : rows) row.frame();
-    check(cuCtxSynchronize(), "warm up");
-    for (int run = 0; run < kRuns; ++run) {
-        for (Row &row : rows) row.runs.emplace_back();
-        for (int i = 0; i < kFrames; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(kPaceMs));
-            // Another row first each round: the first launch after the pause must not always be the same row's.
-            for (size_t k = 0; k < rows.size(); ++k) {
-                Row &row = rows[(k + size_t(i)) % rows.size()];
-                check(cuEventRecord(start, nullptr), "record");
-                row.frame();
-                check(cuEventRecord(stop, nullptr), "record");
-                check(cuEventSynchronize(stop), "wait");
-                float elapsed = 0;
-                check(cuEventElapsedTime(&elapsed, start, stop), "elapsed");
-                row.runs.back().push_back(elapsed);
-            }
-        }
-    }
-    cuEventDestroy(start);
-    cuEventDestroy(stop);
-    for (const Row &row : rows)
-        std::printf("  %-64s median %.3f ms  p95 best %.3f worst %.3f ms\n", row.what.c_str(), row.median(), row.p95().first, row.p95().second);
-}
-
-using Launches = std::vector<std::unique_ptr<Launch>>;
-static void runAll(const Launches &launches) { for (const auto &l : launches) l->run(); }
-
-// The program copied onto `out`, as CudaRectDraw::drawOver starts.
-static void copyProgram(const Surface &program, Surface &out) {
-    for (int p = 0; p < 2; ++p) check(cuMemcpyDtoDAsync(out.device[p], program.device[p], program.host[p].size(), nullptr), "copy");
-}
 
 // Whether the flatten pass met its limit: the median, and the p95 of the quietest run. With the
 // control's p95 over the limit in every run the device was too busy to tell.

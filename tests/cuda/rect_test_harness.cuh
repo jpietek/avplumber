@@ -392,7 +392,7 @@ using avp::mixer::RectViewport;
 // One launch of `kernel` drawing `layers` into `out`, as CudaRectDraw issues it: over `view` when
 // given (the kernel's canvas is the viewport, the table relative to it), with the slot after the
 // layers naming the alpha planes for a flatten (`out` has them and the kernel is
-// composite_planes_flatten) and empty otherwise. The table is uploaded once; run() only launches.
+// composite_planes_flatten or _lean) and empty otherwise. The table is uploaded once; run() only launches.
 struct Launch {
     Kernel kernel = nullptr;
     Surface *out = nullptr;
@@ -406,7 +406,7 @@ struct Launch {
         const Format &f = surface.format;
         for (auto &layer : layers) layer = avp::mixer::viewportLayer(layer, v, 1, f.sub_y);
         layers.emplace_back();
-        if (kernel == composite_planes_flatten && surface.alpha) {
+        if ((kernel == composite_planes_flatten || kernel == composite_planes_flatten_lean) && surface.alpha) {
             AvpRectAlphaOut slot{};
             slot.dst[0] = surface.device[2] + size_t(v.y) * surface.pitch + size_t(v.x) * f.bytes;
             slot.dst[1] = surface.device[3] + size_t(v.y >> f.sub_y) * surface.pitch + size_t(v.x >> 1) * f.bytes;

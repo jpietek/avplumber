@@ -6,7 +6,7 @@ namespace avp::mixer {
 
 enum class CompositeEntry {
     Packed4, Yuv, YuvArray, Full, Array, Opacity, OpacityArray, YuvFilter, YuvArrayFilter, YuvWideFilter, Filter,
-    YuvAffine, Affine, Yuva, YuvaRgb, Flatten
+    YuvAffine, Affine, Yuva, YuvaRgb, Flatten, FlattenLean
 };
 
 /// What a table holds: packed RGB(A) layers, faded keys, CUarray sources, filtered or demoted
@@ -23,8 +23,10 @@ struct TableKinds {
 inline CompositeEntry compositeEntry(const TableKinds &k, int planes) {
     if (planes == 1) return CompositeEntry::Packed4;
     // An alpha canvas, or an alpha layer under a filter or transformed: the one entry that does
-    // everything. Alpha layers drawn bilinear have their own two, lean and beside packed layers.
-    if (k.alpha_out || (k.yuva && (k.affine || k.filter))) return CompositeEntry::Flatten;
+    // everything; an alpha canvas of bilinear, untransformed layers, its lean twin. Alpha layers
+    // drawn bilinear have their own two, lean and beside packed layers.
+    if (k.alpha_out) return k.affine || k.filter ? CompositeEntry::Flatten : CompositeEntry::FlattenLean;
+    if (k.yuva && (k.affine || k.filter)) return CompositeEntry::Flatten;
     if (k.yuva) return k.rgb || k.fade ? CompositeEntry::YuvaRgb : CompositeEntry::Yuva;
     if (k.affine) return !k.rgb && !k.array && !k.fade ? CompositeEntry::YuvAffine : CompositeEntry::Affine;
     // Filter is the only entry that draws packed layers under a filter, and the only one launched on
