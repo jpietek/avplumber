@@ -3,15 +3,15 @@
 // transition panel, the scenes and the outputs keep their place and size with 0, 4, 8, 16 or 32 keys, at the default
 // deck width and at a narrower one (780 px, the operator's); the page never scrolls in a landscape window; every key,
 // slot, scene tile and the NEXT row stay inside their panel; the keys fill as many columns as fit, no card wide enough
-// for two, their names and sources whole; all 8 slots show; the Keys card pages what its room does not hold, a red
-// dot on the arrow towards a key on air; a hover shows a key's details and a combo's item toggles, which a slanted
-// pointer reaches; a slot assigned from the keyboard on another page comes into view; the wipe buttons of one height,
-// their names centred on one line, more than the group holds scrolled inside it. The Scene card, at the first and
-// the last tile of the page or at its button, stays inside the window at every size, with long labels and many items,
-// its body scrolling what does not fit and nothing in it wider than the card. The 192-input show with the graphics pack
-// in the operator's window (1440x790 CSS px at 250 %): no page scroll, the Graphics filter among chips that fit their
-// row, the pack's upstream-keyed scenes under Graphics, its eleven keys within the Keys card's pages, each scene's label
-// readable beside its badges and key marks.
+// for two, their names and sources whole; all 8 slots show; the Keys card pages what its room does not hold, a red dot
+// on the arrow towards a key on air; a hover shows a key's details and a combo's item toggles, which a slanted pointer
+// reaches; a slot assigned from the keyboard on another page comes into view; the wipe buttons of one height, their
+// names centred on one line, more than the group holds scrolled inside it (upright: counted in its divider). The Scene
+// card, at the first and the last tile of the page or at its button, stays inside the window at every size, with long
+// labels and many items, its body scrolling what does not fit and nothing in it wider than the card. The 192-input show
+// with the graphics pack in the operator's window (1440x790 CSS px at 250 %): no page scroll, the Graphics filter among
+// chips that fit their row, the pack's upstream-keyed scenes under Graphics, its eleven keys within the Keys card's
+// pages, each scene's label readable beside its badges and key marks.
 const assert = require('node:assert/strict');
 const {launch, openPage, alphaDemoShow, packShow} = require('./page_fixture.cjs');
 
@@ -268,15 +268,19 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
         await page.evaluate(() => refresh());
         await page.waitForFunction((n) => $('wipes').children.length === n, count);
         await page.keyboard.press('w');
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));   // W's scroll event
         const m = await page.evaluate(() => {
           const list = $('wipes'), l = list.getBoundingClientRect(), mid = (r) => r.top + r.height / 2, se = document.scrollingElement;
-          // The buttons in the group's view (upright: the rows above its fold; flat: those not scrolled past).
-          const shown = [...list.children].filter((b) => { const r = b.getBoundingClientRect(); return r.bottom <= l.bottom + 0.5 && r.right <= l.right + 0.5; });
+          // The buttons whole in the group's view.
+          const shown = [...list.children].filter((b) => { const r = b.getBoundingClientRect(); return r.top >= l.top - 0.5 && r.left >= l.left - 0.5 && r.bottom <= l.bottom + 0.5 && r.right <= l.right + 0.5; });
           return {heights: shown.map((b) => b.getBoundingClientRect().height), shown: shown.length,
                   off: shown.map((b) => mid(b.firstChild.getBoundingClientRect()) - mid(b.getBoundingClientRect())),
                   rows: Object.values(Object.groupBy(shown, (b) => Math.round(b.getBoundingClientRect().top))).map((row) => row.map((b) => mid(b.firstChild.getBoundingClientRect()))),
                   first: [list.children[0].textContent, list.children[0].title.split('\n')[0]],
                   list: [l.top, l.bottom], again: $('auto-ctl').getBoundingClientRect().top,
+                  below: [...list.children].filter((b) => b.getBoundingClientRect().bottom > l.bottom + 0.5).length,
+                  outside: $('wipes-more').hidden ? null : [$('wipes-more').textContent, $('wipes-more').getBoundingClientRect().bottom - l.top,
+                                                            $('wipes-more').getBoundingClientRect().left - list.parentElement.querySelector('.grp').getBoundingClientRect().right],
                   more: list.scrollHeight > list.clientHeight + 1 || list.scrollWidth > list.clientWidth + 1, tp: (({x, y, width, height}) => ({x, y, width, height}))($('tp').getBoundingClientRect()),
                   scroll: [se.scrollWidth - se.clientWidth, se.scrollHeight - se.clientHeight]};
         });
@@ -288,6 +292,15 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
         assert.deepEqual(m.first, ['Stinger', WIPES[0]], `${at}: the name shortened to its details, the whole in the title`);
         assert.deepEqual(m.scroll, [0, 0], `${at}: the page scrolls`);
         assert(m.list[1] <= (upright ? m.again : m.tp.y + m.tp.height), `${at}: the wipes run into Halt and Complete or out of the panel`);
+        // Upright, the wipes out of view are counted in the divider, clear of its label and the buttons, even when the
+        // group ends on a row's edge and no peek shows (1536x864); a click on the count scrolls to them.
+        if (upright && m.shown < count) {
+          assert.equal(m.outside?.[0], `${m.below ? '▾' : '▴'} ${count - m.shown} more`, `${at}: ${count - m.shown} wipes out of view, counted ${m.outside?.[0]}`);
+          assert(m.outside[1] <= 0.5 && m.outside[2] > 0, `${at}: the count of wipes out of view off the divider ${m.outside}`);
+          const top = await page.evaluate(() => $('wipes').scrollTop);
+          await page.click('#wipes-more');
+          await page.waitForFunction((t) => $('wipes').scrollTop !== t, top);
+        } else assert.equal(m.outside, null, `${at}: a count of wipes out of view with none out of view`);
         // W steps through them all; the group scrolls to the one chosen.
         await page.evaluate(() => selectTransition('wipe', wipes[0]));
         for (let i = 1; i < count; i++) await page.keyboard.press('w');

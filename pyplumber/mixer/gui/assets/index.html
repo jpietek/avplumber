@@ -343,6 +343,10 @@
     .upright .wipes .list { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: var(--wipe-h); gap: 4px; padding-bottom: 3px;
                             max-height: calc(3.4 * var(--wipe-h) + 3 * 4px); overflow: hidden auto; }
     .upright .wipes .list.more { mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
+    /* How many wipes are out of view, at the divider's right end: a group that ends on a row's edge shows no peek. */
+    .upright .wipes .outside { position: absolute; top: -8px; right: 8px; padding: 0 6px; background: var(--well); cursor: pointer;
+                               font: 600 9.5px/16px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+    .upright .wipes .outside:hover { color: var(--text); }
     .upright .types button { padding-block: 5px; }
     .upright .wipes .list button { min-width: 0; height: var(--wipe-h); padding: 0 6px; }
     .upright .again { flex: none; margin: 0; }
@@ -712,7 +716,7 @@
           <span class="dips" id="dips" role="group" aria-label="Dip colour"><button type="button" aria-pressed="false" data-dip="#000000" style="background:#000" title="Dip to black"></button><button type="button" aria-pressed="false" data-dip="#ffffff" style="background:#fff" title="Dip to white"></button><button class="custom" type="button" aria-pressed="false" data-dip="custom" title="Dip to a colour you pick"><input type="color" tabindex="-1" aria-hidden="true"></button></span>
           <button id="move" type="button" aria-pressed="false" title="Select move for Auto (M): what both scenes show glides to its new place; the rest fades or cuts" aria-keyshortcuts="M">Move<kbd class="k">M</kbd></button>
           <span class="unmatched" id="move-unmatched" role="group" aria-label="A move's sources in one scene only"><button type="button" aria-pressed="false" data-unmatched="fade" title="A move fades what only one scene shows">fade</button><button type="button" aria-pressed="false" data-unmatched="cut" title="A move cuts what only one scene shows, at the half">cut</button></span>
-          <span class="wipes"><b class="grp">Wipe<kbd class="k" title="W selects a wipe; again: the next one">W</kbd></b><span class="list" id="wipes"></span>
+          <span class="wipes"><b class="grp">Wipe<kbd class="k" title="W selects a wipe; again: the next one">W</kbd></b><span class="list" id="wipes"></span><span class="outside" id="wipes-more" hidden></span>
             <label id="wipe-custom" hidden><input id="wipe-file" type="text" placeholder="wipe clip path on the mixer host" aria-label="Wipe clip path on the mixer host"></label></span>
         </div>
         <div class="seg again" id="auto-ctl" role="group" aria-label="Auto pressed again during its mix" title="Pressing Auto again while its mix runs: Halt holds it, Complete finishes it"><b>Auto</b><button type="button" data-value="halt" title="Holds the mix; Auto once more runs it on">Halt</button><button type="button" data-value="complete" title="Finishes the mix at once">Complete</button></div>
@@ -1021,9 +1025,23 @@ function setDirect(on) {
 }
 // One button per clip: during a live show a wipe must be one click away. More than fit scroll sideways (upright: down).
 const fadeWipes = () => {
-  const list = $("wipes");
-  list.classList.toggle("more", list.scrollLeft + list.clientWidth < list.scrollWidth - 1 || list.scrollTop + list.clientHeight < list.scrollHeight - 1);
+  const list = $("wipes"), l = list.getBoundingClientRect(), more = $("wipes-more");
+  // Upright, the wipes out of view counted in the divider ("▾ 3 more"): the fade alone says nothing when the group
+  // ends on a row's edge. Flat, the list holds about one button, the fade over its end says enough.
+  let below = 0, above = 0;
+  for (const b of list.children) {
+    const r = b.getBoundingClientRect();
+    if (r.bottom > l.bottom + 0.5) below++; else if (r.top < l.top - 0.5) above++;
+  }
+  list.classList.toggle("more", list.scrollLeft + list.clientWidth < list.scrollWidth - 1 || below > 0);
+  const n = below + above;
+  more.hidden = !n;
+  more.textContent = `${below ? "▾" : "▴"} ${n} more`;
+  more.title = `${n} more ${n > 1 ? "wipes" : "wipe"}: click, scroll the group or press W`;
+  more.dataset.dir = below ? 1 : -1;
 };
+// A click on the count scrolls the group a view's height towards the wipes it counts.
+$("wipes-more").onclick = (e) => { const list = $("wipes"); list.scrollBy({top: e.currentTarget.dataset.dir * Math.max(list.clientHeight - 8, 20), behavior: "smooth"}); };
 function renderWipes(library) {
   if (JSON.stringify(library) === JSON.stringify(wipes)) return;
   wipes = library;
