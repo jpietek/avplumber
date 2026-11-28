@@ -40,10 +40,15 @@ SHOW_FORMATS = {
     "bug_score": ("vp9_alpha", "prores4444"),
     "bug_weather": ("vp8_alpha", "png_seq"),
     "ticker": ("qtrle",),
-    "stinger": ("prores4444",),
     "sponsor": ("tiff_still",),
     "station": ("png_still",),
 }
+# Graphics that are media wipes, not sources: a file each (no sequence, no key and fill pair) that
+# the mixer's wipe chain plays once per take, so nothing decodes them between takes.
+WIPE_FORMATS = {"stinger": ("prores4444",)}
+# A graphic drawn differently gets a new file name: prepare keeps any file it finds
+# (prepare_demo.ensure_asset), so a media dir prepared before writes the new drawing.
+REVISIONS = {"stinger": 2}
 # The gallery: one format card per variant, in this order.
 GALLERY = ("prores4444", "prores4444xq", "prores4444_12", "prores4444xq_12", "qtrle", "png_mov", "vp9_alpha",
            "vp8_alpha", "png_seq", "tga_seq", "png_still", "tiff_still", "key_fill", "cineform", "utvideo", "ffv1")
@@ -79,20 +84,27 @@ def writer(graphic: graphics.Graphic, caption: str, frames: int, ffmpeg: str):
 
 
 def plan(media_dir: Path, runtime_path, *, short: bool, ffmpeg: str, vpx_ffmpeg: str | None = None):
-    """(sources, jobs, info, skipped): the graphics' sources and asset jobs; info maps a source id to
-    {"graphic", "format", "label", "size"}; skipped lists formats not written and why. *vpx_ffmpeg*:
-    an FFmpeg with libvpx that writes the WebM variants this one cannot."""
+    """(sources, jobs, info, skipped): the graphics' sources and asset jobs; info maps a source id,
+    or "wipe_<graphic>" for a media wipe (no source), to {"graphic", "format", "label", "size",
+    "seconds", "path"}; skipped lists formats not written and why. *vpx_ffmpeg*: an FFmpeg with
+    libvpx that writes the WebM variants this one cannot."""
     main = formats_of(ffmpeg)
     extra = formats_of(vpx_ffmpeg) & {"vp8_alpha", "vp9_alpha"} if vpx_ffmpeg else frozenset()
     root = media_dir / "assets" / f"alpha_demo_v1_{'short' if short else 'full'}"
     sources, jobs, info = [], {}, {}
 
-    def add(source_id: str, graphic_name: str, graphic: graphics.Graphic, fmt: str):
+    def add(source_id: str, graphic_name: str, graphic: graphics.Graphic, fmt: str, *, wipe: bool = False):
         label = FORMAT_LABELS[fmt]
         frames = graphic.frames(0.25 if short else 1.0)
         encoder = ffmpeg if fmt in main else vpx_ffmpeg
-        fields, more = alpha_source(root / f"{graphic_name}_{fmt}", fmt, suffix(fmt), runtime_path,
+        revision = f"_r{REVISIONS[graphic_name]}" if graphic_name in REVISIONS else ""
+        fields, more = alpha_source(root / f"{graphic_name}{revision}_{fmt}", fmt, suffix(fmt), runtime_path,
                                     writer(graphic, f"{label} - {graphic.role}", frames, encoder))
+        jobs.update(more)
+        info[source_id] = {"graphic": graphic_name, "format": fmt, "label": label, "size": graphic.size,
+                           "seconds": frames / graphics.FPS if graphic.seconds else 0, "path": fields["path"]}
+        if wipe:
+            return
         # One decoding thread: a small graphic does not need the default four. A pair's fields
         # bring its own alpha object (layout and key), decoded on the GPU.
         source = {"id": source_id, "kind": "video", "width": graphic.size[0], "height": graphic.size[1],
@@ -100,15 +112,17 @@ def plan(media_dir: Path, runtime_path, *, short: bool, ffmpeg: str, vpx_ffmpeg:
         if suffix(fmt).startswith("/"):
             source["fps"] = SEQUENCE_FPS
         sources.append(source)
-        jobs.update(more)
-        info[source_id] = {"graphic": graphic_name, "format": fmt, "label": label, "size": graphic.size,
-                           "seconds": frames / graphics.FPS if graphic.seconds else 0}
 
-    for name, preference in SHOW_FORMATS.items():
+    def pick(name: str, preference: tuple) -> str:
         fmt = next((f for f in preference if f in main | extra), None)
         if fmt is None:
             raise ValueError(f"{name}: this FFmpeg writes none of {', '.join(preference)}")
-        add(f"gfx_{name}", name, graphics.GRAPHICS[name], fmt)
+        return fmt
+
+    for name, preference in SHOW_FORMATS.items():
+        add(f"gfx_{name}", name, graphics.GRAPHICS[name], pick(name, preference))
+    for name, preference in WIPE_FORMATS.items():
+        add(f"wipe_{name}", name, graphics.GRAPHICS[name], pick(name, preference), wipe=True)
     skipped = []
     for fmt in GALLERY:
         if fmt in main | extra:

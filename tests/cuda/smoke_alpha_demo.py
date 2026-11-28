@@ -1,14 +1,15 @@
 """NVIDIA host smoke: the alpha DSK demo (demos/mixer_alpha) as Setup builds it, in its short mode.
 
 Prepares the demo's media under MEDIA_DIR (cached: a second run reuses it), builds the show with
-private ports, and with every one of its eight keys on (the combo, a 2:1 scaled ProRes stinger, a
-rotated TIFF still, WebM when the FFmpeg at hand has libvpx...) cuts to each of its twelve scenes:
+private ports, and with every one of its seven keys on (the combo, a rotated TIFF still, WebM when
+the FFmpeg at hand has libvpx...) cuts to each of its twelve scenes:
 
  - every scene shows a picture with the graphics over it (the keyed program is downloaded);
  - every alpha source decodes (mixer.alpha_status names the pixel format it got), the key and
    fill pair in the flattened combo included;
  - the flattened scenes it uses are built and miss no deadline (mixer.flat_status);
- - every key is on air (mixer.dsk_status), the stinger also plays as a media wipe; no node error.
+ - every key is on air (mixer.dsk_status); the stinger plays as a media wipe, and is no source
+   (mixer.alpha_status does not list it); no node error.
 
 The keyed program of each scene is written as a PNG under MEDIA_DIR/smoke/, for a look.
 
@@ -90,13 +91,14 @@ def main():
         # A decoded source names the pixel format it got; a fallback source converts on the CPU first.
         bad = [a["source"] for a in alpha if a.get("layout") != "fallback" and "format" in a and not a["format"]]
         assert not bad, f"no frame decoded: {bad}"
+        assert not any("stinger" in a["source"] for a in alpha), "the stinger is decoded as a source"
         flat = {f["id"]: f for f in control("mixer.flat_status")}
         for row in flat.values():
             print(row["id"], row["built"], row["state"], row.get("renders"), row.get("missed_deadlines"), row.get("draw_mean_ms"))
         assert flat["gfx_package"]["built"] and flat["studio_wide_flat"]["built"]
         assert not any(f.get("missed_deadlines") for f in flat.values()), flat
         assert errors == [], errors
-        print(f"PASS: twelve scenes with eight keys on; previews in {shots}")
+        print(f"PASS: twelve scenes with seven keys on; previews in {shots}")
     finally:
         app.stop()
 

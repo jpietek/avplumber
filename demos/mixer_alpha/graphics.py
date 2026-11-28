@@ -5,7 +5,8 @@ alpha all around its shapes and not only 0 and 255.
 
 Every frame carries a small caption pill naming the file's format and the graphic's role
 (``ProRes 4444 10-bit - lower third``), drawn from the same table that picks the encoder, so a
-caption cannot disagree with its file.
+caption cannot disagree with its file. The stinger's frames carry it only while it covers the
+whole frame, so the wipe is clear where it starts and ends.
 
 Static parts (plates, shadows, text) are built once per graphic; a frame only places, fades,
 wipes or turns them, so a few hundred small frames take seconds.
@@ -32,11 +33,13 @@ ACCENT = {"news": (255, 166, 0), "guest": (0, 196, 180), "breaking": (226, 28, 4
 @dataclass(frozen=True)
 class Graphic:
     """One graphic: its canvas size (even), loop length in seconds (0: a still), the role words
-    its caption ends with, and draw(t) -> RGBA image of the canvas at loop phase t in [0, 1)."""
+    its caption ends with, and draw(t) -> RGBA image of the canvas at loop phase t in [0, 1).
+    *caption_on_cover*: the caption goes only on frames opaque everywhere (a transition's)."""
     size: tuple[int, int]
     seconds: float
     role: str
     draw: Callable[[float], Image.Image]
+    caption_on_cover: bool = False
 
     def frames(self, scale: float = 1.0) -> int:
         """Frames in one loop at FPS, its length times *scale* (the demo's short mode); 1 for a still."""
@@ -45,8 +48,9 @@ class Graphic:
     def render(self, n: int, frames: int, caption: str) -> np.ndarray:
         """Frame *n* of *frames* with *caption* burnt in, as an HxWx4 uint8 straight-RGBA array."""
         img = self.draw(n / frames).copy()
-        pill = caption_pill(caption, self.size[0] - 8)
-        img.alpha_composite(pill, (4, self.size[1] - pill.height - 2))
+        if not self.caption_on_cover or img.getchannel("A").getextrema()[0] == 255:
+            pill = caption_pill(caption, self.size[0] - 8)
+            img.alpha_composite(pill, (4, self.size[1] - pill.height - 2))
         return np.asarray(img)
 
 
@@ -365,21 +369,27 @@ def ticker(t: float) -> Image.Image:
     return img
 
 
-STINGER_SIZE = (960, 544)   # keyed 2:1 over a 1080p canvas: a quarter of the pixels to decode
+STINGER_SIZE = (960, 544)   # scaled 2:1 over a 1080p canvas by the wipe: a quarter of the pixels to decode
+# Band width and the lag of each band behind the one before, along the diagonal (frame: 0..1).
+STINGER_BAND, STINGER_STEP = 1.6, 0.12
+# Loop phase the first band enters at, and the last one has left by 1 minus it: clear first and
+# last frames, a short loop's too (its last frame is at 11/12).
+STINGER_CLEAR = 0.09
 
 
 def stinger(t: float) -> Image.Image:
-    """Diagonal bands sweep in, cover the whole frame at mid-clip and clear: a transition with alpha.
-    Clear at both ends and opaque at the midpoint, where a media wipe cuts (the show's wipes)."""
+    """Diagonal bands sweep in, cover the whole frame from about 40 to 60 % of the clip and clear: a
+    transition with alpha. A media wipe cuts at the midpoint, under the cover (the show's wipes)."""
     w, h = STINGER_SIZE
     y, x = np.mgrid[0:h, 0:w].astype(np.float32)
     pos = (x / w + 0.5 * y / h) / 1.5                 # 0 at the top left, 1 at the bottom right
     img = np.zeros((h, w, 4), np.float32)
     colours = ((226, 28, 40), (255, 166, 0), (12, 24, 54))
+    # The first band's front reaches 0 at STINGER_CLEAR; the last band's back reaches 1 at 1 - STINGER_CLEAR.
+    speed = (1 + 2 * STINGER_STEP + STINGER_BAND) / (1 - 2 * STINGER_CLEAR)
     for i, colour in enumerate(colours):
-        # Each band 0.95 wide runs 0.12 behind the one before: at t = 0.5 they cover 0..1 between them.
-        lead = 2.3 * t - 0.06 - 0.12 * i
-        cover = np.clip((lead - pos) * 18, 0, 1) * np.clip((pos - (lead - 0.95)) * 18, 0, 1)
+        lead = speed * (t - STINGER_CLEAR) - STINGER_STEP * i
+        cover = np.clip((lead - pos) * 18, 0, 1) * np.clip((pos - (lead - STINGER_BAND)) * 18, 0, 1)
         a = cover[..., None]
         img[..., :3] = img[..., :3] * (1 - a) + np.array(colour, np.float32) * a
         img[..., 3] = img[..., 3] * (1 - cover) + cover * 255
@@ -442,7 +452,7 @@ GRAPHICS = {
     "bug_score": Graphic(SCORE_SIZE, 4, "score bug", bug_score),
     "bug_weather": Graphic(WEATHER_SIZE, 4, "weather bug", bug_weather),
     "ticker": Graphic(TICKER_SIZE, 6, "ticker", ticker),
-    "stinger": Graphic(STINGER_SIZE, 2, "stinger", stinger),
+    "stinger": Graphic(STINGER_SIZE, 2, "stinger", stinger, caption_on_cover=True),
     "sponsor": Graphic((384, 128), 0, "sponsor tag", sponsor),
     "station": Graphic((256, 96), 0, "station ID", station),
 }

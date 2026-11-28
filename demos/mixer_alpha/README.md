@@ -45,13 +45,17 @@ on, cuts to each scene and plays the stinger wipe, and saves the keyed program o
 | Camera 3 + Graphics package as a scene layer | the same render the package key shows, as an item |
 | Every alpha format over camera 2 | one card per format this FFmpeg writes, each its own file |
 
-The stinger is also a media wipe (**Stinger** among the wipes, beside the generic demo's two): the
-cut happens at its midpoint, where its bands cover the whole frame.
+The stinger is a media wipe, not a key: **Stinger** is the first of the wipes (beside the generic
+demo's two), so it is the one **W** selects. Select it and **Auto** plays it once; a scene click
+and **Cut** still cut. It is a 960x544 ProRes 4444 clip scaled 2:1 over the frame: its bands sweep
+in, cover the whole frame from about 0.8 to 1.2 s of its 2 s, where the cut happens and its caption
+shows, and clear again; its first and last frames are fully transparent. It is no source, so
+nothing decodes it between takes.
 
-Eight downstream keys, each at its own size and place: **package** (the combo) and **ticker** are
-on at start; **stinger** (a 960x544 clip keyed 2:1 over the frame), **score**, **weather** (90 %
-opacity), **guest** (a lower third that animates in and out by itself), **sponsor** (a TIFF still
-turned 6 degrees at 75 % size) and **spare** wait for the operator.
+Seven downstream keys, each at its own size and place: **package** (the combo) and **ticker** are
+on at start; **score**, **weather** (90 % opacity), **guest** (a lower third that animates in and
+out by itself), **sponsor** (a TIFF still turned 6 degrees at 75 % size) and **spare** wait for the
+operator.
 
 Formats in the show: ProRes 4444 and 4444 XQ (10-bit), QuickTime Animation (qtrle ARGB), PNG in
 QuickTime, PNG and TGA sequences, PNG and TIFF stills, a key and fill pair of H.264 files (the LIVE
@@ -66,9 +70,9 @@ FFV1 in the gallery. Left out, and listed when the media is prepared:
   captioned as such. `--vpx-ffmpeg` names an FFmpeg with libvpx for the WebM files only; the mixer
   that plays them must decode with libvpx too, which the mixer image does.
 
-The graphics are clips, so they loop (the stinger key too: as a transition, use the wipe): the clock counts its loop (its caption says it is not real
+The graphics are clips, so they loop: the clock counts its loop (its caption says it is not real
 time), and a key that goes on does not restart its clip. Each small graphic decodes on one CPU
-thread; the eight keys cost about 0.5 ms of a 40 ms frame (`mixer.dsk_status`, the Keys panel).
+thread; the seven keys cost about 0.5 ms of a 40 ms frame (`mixer.dsk_status`, the Keys panel).
 
 ## Driving it
 

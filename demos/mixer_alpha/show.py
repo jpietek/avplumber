@@ -140,8 +140,6 @@ def build(width: int, height: int, cams: list[str], gfx: dict[str, dict[str, Any
         {"id": "package", "label": "Graphics package (combo: L3 + 2 bugs + clock, flattened)", "source": "gfx_package",
          "on": True},
         {"id": "ticker", "label": f"Ticker ({fmt['ticker']})", "source": g["ticker"], **at(0, -132), "on": True},
-        {"id": "stinger", "label": f"Stinger ({fmt['stinger']}, 960x544 scaled 2:1)", "source": g["stinger"],
-         **L.full(), "fit": "cover"},
         {"id": "score", "label": f"Score bug ({fmt['bug_score']})", "source": g["bug_score"], **at(720, 20)},
         {"id": "weather", "label": f"Weather bug ({fmt['bug_weather']})", "source": g["bug_weather"], **at(-344, 410),
          "opacity": 0.9},
