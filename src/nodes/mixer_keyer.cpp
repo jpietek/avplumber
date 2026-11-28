@@ -42,8 +42,10 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
     std::vector<bool> subscribed_;
     bool subscriptions_known_ = false;
     // Per input, why its last frame could not be drawn ("" when it could): a key never takes the
-    // program down. Under masks_mutex_ (the tally reads it).
+    // program down. Under masks_mutex_ (the tally reads it). input_failed_: the render thread's
+    // own copy of whether it is set, so a drawable frame clears it without taking the lock.
     std::vector<std::string> input_error_;
+    std::vector<bool> input_failed_;
     std::chrono::steady_clock::time_point error_logged_{};
     // Key fades. The control thread records, per key, how the latest command that
     // flipped it asked for the change; the render thread reads that as it steps one
@@ -242,6 +244,7 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
             occupancy_[i] = {};
             std::lock_guard<std::mutex> lock(masks_mutex_);
             input_error_[i].clear();
+            input_failed_[i] = false;
         }
         subscribed_ = std::move(wanted);
         subscriptions_known_ = true;
@@ -254,6 +257,7 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
             std::lock_guard<std::mutex> lock(masks_mutex_);
             input_error_[input] = why;
         }
+        input_failed_[input] = true;
         const auto now = std::chrono::steady_clock::now();
         if (now - error_logged_ < std::chrono::minutes(1)) return;
         error_logged_ = now;
@@ -332,6 +336,7 @@ public:
           held_valid_(config.inputs),
           subscribed_(config.inputs, false),
           input_error_(config.inputs),
+          input_failed_(config.inputs, false),
           key_change_(config.layers.size()),
           key_opacity_(config.layers.size(), 1.f),
           bounded_layer_(config.layers.size(), false),
@@ -381,6 +386,12 @@ public:
                     if (const std::string why = drawProblem(*frame); !why.empty()) {
                         rejectKeyFrame(i, why);
                     } else {
+                        // A drawable frame again: the error reported the bad one only.
+                        if (input_failed_[i]) {
+                            std::lock_guard<std::mutex> lock(masks_mutex_);
+                            input_error_[i].clear();
+                            input_failed_[i] = false;
+                        }
                         auto &queue = key_queue_[i];
                         queue.push_back(*frame);
                         if (queue.size() > queue_limit_[i]) {
