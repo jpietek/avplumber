@@ -176,8 +176,13 @@ def main():
             wait_for(lambda: status()["renders"] > renders, "the combo to be drawn without the item")
             without = probe.frame(settle=1.0)
             assert np.array_equal(without[0][regions["logo"]], camera[0][regions["logo"]]), "the item turned off is still drawn"
-            for item in ("lt", "kf", "tiff"):
+            for item in ("lt", "tiff"):
                 assert np.array_equal(without[0][regions[item]], keyed[0][regions[item]]), f"turning logo off changed {item}"
+            # The key and fill pair is two H.264 files with P frames: two frames of its still picture
+            # taken apart in time may differ by a code (of 8 bits), whatever the combo does.
+            moved = int(np.abs(without[0][regions["kf"]] - keyed[0][regions["kf"]]).max())
+            unit = 4 if args.canvas in ("p010le", "p210le") else 1
+            assert moved <= unit, f"turning logo off changed kf by {moved} codes"
             control("mixer.item " + json.dumps({"scene": "graphics", "item": "logo", "on": True, "fade_seconds": 0}))
             # Every key on at once: seven keys, each drawing its own picture.
             for key in control("mixer.dsk_status"):
