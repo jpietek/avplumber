@@ -594,7 +594,8 @@ const {launch, openPage, bigShow} = require('./page_fixture.cjs');
     await showsTags([['15f', true], ['1:15', true]]);
     await page.evaluate(() => restFocus());
     const take = n => page.locator(`#keys .key:nth-child(${n}) .take`);
-    assert.match(await take(2).getAttribute('title'), /^Title · take off air at 1:15 · Shift: cut/);
+    // The key's tip (a hover over its name) says what a click does.
+    assert.match(await page.locator('#keys .key:nth-child(2) > .tip').textContent(), /^2 · Title.*Taketake off air at 1:15 · Shift: cut/);
     await Promise.all([sent(), take(2).click()]);
     const click = commands.splice(0)[0];
     assert(click.key === 'title' && !('fade_seconds' in click) && click.curve, 'a click takes the key at its own rate');

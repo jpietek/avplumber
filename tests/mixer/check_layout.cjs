@@ -1,0 +1,130 @@
+// Playwright; all requests are intercepted, so this never controls a live mixer. The deck's room on the Alpha DSK demo
+// (page_fixture.cjs alphaDemoShow): the Keys and Slots cards have a fixed room, so the Program and Preview headers, the
+// transition panel, the scenes and the outputs keep their place and size with 0, 4, 8, 16 or 32 keys; the page never
+// scrolls in a landscape window; every key, slot, scene tile and the NEXT row stay inside their panel; the Keys card
+// pages what its room does not hold, a red dot on the arrow towards a key on air; a hover shows a key's details and a
+// combo's item toggles.
+const assert = require('node:assert/strict');
+const {launch, openPage, alphaDemoShow} = require('./page_fixture.cjs');
+
+const SIZES = [[1800, 1000], [1920, 1080], [1440, 900], [1280, 800], [1200, 1700]];
+const STACKED = [1000, 1500];   // the deck over the outputs: the page may scroll down, never sideways
+const KEYS = [0, 4, 8, 16, 32];
+const FIXED = ['#buses', '#tp', '#scenes-card', '#scenes', '#wall .viewer:nth-of-type(1) .screen', '#wall .viewer:nth-of-type(2) .screen'];
+
+// The rows of `count` keys, as alphaDemoShow makes them.
+const keyRows = (count) => alphaDemoShow({keys: count}).state.dsk;
+
+async function measure(page) {
+  return page.evaluate((fixed) => {
+    const box = (e) => { const r = e.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom}; };
+    const shown = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.checkVisibility());
+    const inside = (items, panel) => {
+      if (!panel.checkVisibility()) return [];
+      const p = box(panel);
+      return shown(items).map(box).filter((r) => r.x < p.x - 0.5 || r.y < p.y - 0.5 || r.r > p.r + 0.5 || r.b > p.b + 0.5);
+    };
+    const se = document.scrollingElement;
+    return {
+      overflow: [se.scrollWidth - se.clientWidth, se.scrollHeight - se.clientHeight],
+      fixed: Object.fromEntries(fixed.map((sel) => [sel, document.querySelector(sel) && box(document.querySelector(sel))])),
+      escaped: {keys: inside('#keys .key', $('keys-card')), slots: inside('#slots .slotc', $('slots-card')),
+                tiles: inside('#scenes .tile', $('scenes')), next: inside('#next', document.querySelector('.bus.pvw'))},
+      clipped: {keys: shown('#keys .key').filter((k) => k.scrollHeight > k.clientHeight + 1).length},
+      keys: shown('#keys .key').length, pager: $('keys-card').querySelector('.pager').checkVisibility(),
+      grid: box($('scenes')), tiles: shown('#scenes .tile').length,
+    };
+  }, FIXED);
+}
+
+async function room(browser, [width, height], {upright, scenes}) {
+  const show = alphaDemoShow({keys: 0, scenes});
+  const {page, context, errors} = await openPage(browser, {...show, viewport: {width, height}, storage: {...show.storage, tbarUpright: upright}});
+  await page.waitForFunction(() => state && $('scenes').children.length);
+  const results = [];
+  for (const count of KEYS) {
+    show.state.dsk = keyRows(count);
+    await page.evaluate(() => refresh());
+    await page.waitForFunction((n) => $('keys').children.length === n && (!n || !$('keys-card').hidden), count);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    results.push([count, await measure(page)]);
+  }
+  await context.close();
+  assert.deepEqual(errors, []);
+  return results;
+}
+
+const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
+
+(async () => {
+  const browser = await launch();
+  try {
+    for (const size of [...SIZES, STACKED]) for (const upright of [false, true]) for (const scenes of [12, 256]) {
+      const where = `${size.join('x')} ${upright ? 'upright' : 'flat'} ${scenes} scenes`, results = await room(browser, size, {upright, scenes});
+      const [, none] = results[0];
+      for (const [count, m] of results) {
+        const at = `${where}, ${count} keys`;
+        assert.equal(m.overflow[0], 0, `${at}: the page scrolls sideways`);
+        if (size !== STACKED) assert.equal(m.overflow[1], 0, `${at}: the page scrolls`);
+        for (const [sel, rect] of Object.entries(m.fixed))
+          assert(rect && near(rect, none.fixed[sel]), `${at}: ${sel} moved: ${JSON.stringify(rect)} with 0 keys ${JSON.stringify(none.fixed[sel])}`);
+        for (const [what, out] of Object.entries(m.escaped)) assert.deepEqual(out, [], `${at}: ${what} leave their panel`);
+        assert.equal(m.clipped.keys, 0, `${at}: a key card clips its line`);
+        assert(m.tiles > 0 && m.grid.y < size[1] && m.grid.b <= size[1] + 0.5, `${at}: the scenes grid is off screen`);
+        assert(count <= 8 || m.pager, `${at}: ${count} keys without a pager`);
+        assert(count === 0 || m.keys >= Math.min(count, 6), `${at}: only ${m.keys} keys on a page`);
+      }
+    }
+
+    // The Alpha DSK demo in the operator's window: its 8 keys on one page, the scenes grid on screen.
+    const show = alphaDemoShow({keys: 32});
+    const {page, errors, commands} = await openPage(browser, {...show, viewport: {width: 1800, height: 1000}});
+    await page.waitForFunction(() => $('keys').children.length === 32);
+    const shownKeys = () => page.locator('#keys .key').evaluateAll((all) => all.filter((k) => !k.hidden).map((k) => k.querySelector('.kn').textContent));
+    const pager = page.locator('#keys-card .pager'), [prev, next] = [pager.locator('.pg').first(), pager.locator('.pg').last()];
+    const perPage = (await shownKeys()).length;
+    assert.deepEqual(await shownKeys(), Array.from({length: perPage}, (_, i) => String(i + 1)));
+    assert.equal(await pager.locator('.mono').textContent(), `1 / ${Math.ceil(32 / perPage)}`);
+    assert.equal(await pager.locator('.mono').getAttribute('title'), `Keys 1–${perPage} of 32`);
+    assert.deepEqual(await page.locator('#next-keys button').allTextContents(), ['BKGD', ...await shownKeys()], 'NEXT lists the page’s keys');
+
+    // The pager turns; the keys on air (1 and 2) mark the arrow back to them; NEXT follows the page.
+    await next.click();
+    assert.deepEqual(await shownKeys(), Array.from({length: perPage}, (_, i) => String(perPage + i + 1)));
+    assert(await prev.evaluate((b) => b.classList.contains('air')), 'the keys on air on page 1 mark ‹');
+    assert.match(await prev.getAttribute('title'), /on air there: 1 Graphics package, 2 Ticker/);
+    assert(!await next.evaluate((b) => b.classList.contains('air')));
+    assert.deepEqual(await page.locator('#next-keys button').allTextContents(), ['BKGD', ...await shownKeys()]);
+    // An armed key on another page stays in NEXT.
+    await page.locator('#next-keys button').nth(1).click();
+    await prev.click();
+    await page.waitForFunction((n) => [...$('next-keys').children].some((b) => b.textContent === n), String(perPage + 1));
+    assert.deepEqual(await shownKeys(), Array.from({length: perPage}, (_, i) => String(i + 1)));
+    await next.focus();
+    await page.keyboard.press('Enter');
+    assert.deepEqual((await shownKeys())[0], String(perPage + 1), 'the pager works from the keyboard');
+    await prev.click();
+
+    // A hover on a key's name shows what the line leaves out.
+    const first = page.locator('#keys .key').first();
+    assert.equal(await first.locator('.take').textContent(), '1Graphics package');
+    await first.locator('.take').hover();
+    const tip = first.locator(':scope > .tip');
+    assert(await tip.isVisible(), 'the key’s tip shows on a hover');
+    const text = await tip.textContent();
+    for (const part of ['Graphics package (combo: L3 + 2 bugs + clock, flattened)', 'gfx_package', 'SCN α · 1920×1080', 'on air', 'l3, logo, live, clock (out)'])
+      assert(text.includes(part), `the tip has ${part}: ${text}`);
+    // A combo's items: their count on the card, their toggles on a hover.
+    const items = first.locator('.kitems');
+    assert.equal(await items.locator('> .kit').textContent(), '3/4');
+    assert(!await items.locator('.tip').isVisible());
+    await items.hover();
+    await items.locator('.tip .kit', {hasText: 'clock'}).click();
+    assert.deepEqual(commands.at(-1), {command: 'item', scene: 'gfx_package', item: 'clock', on: true});
+    await page.waitForFunction(() => $('keys').querySelector('.kitems > .kit').textContent === '4/4');
+    assert.deepEqual(errors, []);
+    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys, key pages and tally, key and item hovers');
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => { console.error(error); process.exit(1); });

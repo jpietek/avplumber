@@ -133,4 +133,50 @@ function bigShow() {
   return {state, config, stats, storage: {viewers: ['program', 'pvw']}};
 }
 
-module.exports = {launch, openPage, bigShow};
+// The Alpha DSK demo's deck (demos/mixer_alpha/show.py) over bigShow: its eight keys with their long labels, the first a
+// combo of four items, the first two on air; its 12 labelled scenes and six cameras. `keys` repeats the eight to any
+// count (0 for none); `scenes` other than 12 keeps bigShow's 256 scene ids.
+const ALPHA_KEYS = [
+  ['package', 'Graphics package (combo: L3 + 2 bugs + clock, flattened)', 'gfx_package'],
+  ['ticker', 'Ticker (qtrle ARGB)', 'gfx_ticker'],
+  ['stinger', 'Stinger (ProRes 4444 10-bit, 960x544 scaled 2:1)', 'gfx_stinger'],
+  ['score', 'Score bug (WebM VP9 alpha)', 'gfx_bug_score'],
+  ['weather', 'Weather bug (WebM VP9 alpha, PNG sequence)', 'gfx_bug_weather'],
+  ['guest', 'Guest L3 (ProRes 4444 XQ, animates in and out by itself)', 'gfx_l3_guest'],
+  ['sponsor', 'Sponsor tag (TIFF still, turned 6 degrees, 75 % size)', 'gfx_sponsor'],
+  ['spare', 'Spare key: pick any alpha source (live swap; now PNG in MOV)', 'gfx_station'],
+];
+const ALPHA_SCENES = {
+  cam_full: 'Camera 1 full screen (NVDEC video)', cam_grid: 'Cameras 1-4, 2x2 grid (NVDEC video)',
+  studio_wide: 'Studio wide: camera 2 + camera 3 inset', studio_wide_flat: 'Studio wide, flattened (same items, rendered once)',
+  l3_upstream: 'L3 over camera 1 (upstream key: ProRes 4444)', l3_upstream_live: 'L3 + LIVE over camera 4 (upstream keys: ProRes + key+fill)',
+  pip_inline: 'PiP of "Studio wide" over camera 5 (scene re-entry, inline)', pip_flat: 'PiP of "Studio wide" over camera 6 (scene re-entry, flattened)',
+  two_box: '"Studio wide" twice, left and right (one scene in two places, inline)',
+  gfx_package: 'Graphics package (combo: L3 + 2 bugs + clock, flattened)',
+  cam_package: 'Camera 3 + Graphics package as a scene layer (flattened scene re-entry)',
+  formats: 'Every alpha format over camera 2 (one card per format)',
+};
+function alphaDemoShow({keys = 8, scenes = 12} = {}) {
+  const show = bigShow(), {state} = show;
+  const sources = ALPHA_KEYS.map(([, label, id]) => ({id, kind: id === 'gfx_package' ? 'scene' : 'video', alpha_label: id === 'gfx_package' ? 'scene' : 'clip',
+                                                     label: id, description: label, width: 1920, height: 1080}));
+  state.dsk = Array.from({length: keys}, (_, i) => {
+    const [id, label, source] = ALPHA_KEYS[i % ALPHA_KEYS.length], n = Math.floor(i / ALPHA_KEYS.length);
+    const on = i < 2;
+    return {id: n ? `${id}_${n + 1}` : id, label: n ? `${label} #${n + 1}` : label, source, on, phase: on ? 'on' : 'off', on_air: on,
+            available: true, next_take: false, rate: null, all_rate: 0.4,
+            ...(source === 'gfx_package' && {items: ['l3', 'logo', 'live', 'clock'].map((item) => ({id: item, source: `gfx_${item}`, on: item !== 'clock'}))})};
+  });
+  if (scenes === 12) {
+    state.scenes = Object.keys(ALPHA_SCENES);
+    state.settings.scene_info = Object.fromEntries(Object.entries(ALPHA_SCENES).map(([id, label]) => [id, {label, description: `Items of ${id}.`}]));
+    Object.assign(state.status, {pgm_scene: 'cam_full', pvw_scene: 'cam_full'});
+    state.aux_buses[0].scenes = state.aux_buses[0].scenes.map(() => null);
+    state.aux_buses[0].pvw_scene = 'cam_full';
+  }
+  Object.assign(state.settings, {alpha_sources: sources, dsk_sources: sources, dsk_max_keys: 32,
+                                 dsk_keys: state.dsk.map((k) => ({id: k.id, source: k.source}))});
+  return show;
+}
+
+module.exports = {launch, openPage, bigShow, alphaDemoShow};
