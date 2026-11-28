@@ -10,10 +10,14 @@
 //                definition (yuva_frame.hpp), which the packed path's chroma average follows too.
 // Sources: 8-bit straight RGBA (PNG, QuickTime Animation, NDI) and 12-bit Y'CbCrA 4:4:4 (ProRes
 // 4444), both of SDR BT.709 colour; the picture has opaque, clear, ramped and random alpha.
-// Canvases NV12, NV16, P010, P210, SDR. Gate: every sample within one code of the rounded
-// reference with yuva storage on every canvas and with bgra storage on 8-bit canvases, and
-// bit-exact background where alpha is 0. bgra on a 10-bit canvas is reported, not gated: its
-// premultiplied 8-bit colour is a step of about 3.4 ten-bit codes.
+// Canvases NV12, NV16, P010, P210, SDR. Gate, with yuva storage on every canvas and with bgra
+// storage on 8-bit canvases: every sample within one code of the reference's nearest code
+// (|out - round(R)| <= 1), within the analytic bound of the unrounded reference (|out - R| <= 1.45
+// luma, 1.25 chroma), and bit-exact background where alpha is 0. The bound: a layer stored at
+// canvas depth is rounded three times, its colour (0.5 code), its alpha (0.5 / max, times the
+// background's distance from black: up to 0.43 luma, 0.22 chroma) and the canvas (0.5), so some
+// samples land over 1 from R whatever the arithmetic while the layer is stored at canvas depth. bgra on a 10-bit
+// canvas is reported, not gated: its premultiplied 8-bit colour is a step of about 3.4 ten-bit codes.
 //   nvcc -std=c++17 -O2 -gencode arch=compute_89,code=compute_89 -I<ffmpeg prefix>/include \
 //        tests/cuda/test_alpha_key_accuracy.cu -L<ffmpeg prefix>/lib -lavutil -lcuda -o test_alpha_key_accuracy
 #define AVP_ALPHA_HOST 1
@@ -121,6 +125,7 @@ static AVPixelFormat avFormat(const Format &f) {
 }
 
 struct Tally { double worst = 0, sum = 0; long samples = 0, over = 0; };
+static constexpr double kLumaBound = 1.45, kChromaBound = 1.25;   // |out - R|, the header's analytic bound
 
 // The keyed canvas against the float64 blend of the source. `stored`: the picture's codes in
 // [0, 1] (R'G'B' or Y'CbCr) and alpha. Returns luma and chroma tallies; `over` counts samples more
@@ -198,7 +203,7 @@ static bool keyed(const Format &f, AVPixelFormat source_format, bool yuva, const
         alphaIdentity(reader, target);
         for (int p = 0; p < 4; ++p) target.plane[p] = layer.device[p], target.pitch[p] = layer.pitch;
         alphaGrid(kGW, kGH, target.log2_ch, gx, gy);
-        alpha_to_yuva<<<dim3(gx, gy), dim3(kAlphaBlockX, kAlphaBlockY)>>>(reader, target);
+        alphaToYuva(dim3(gx, gy), dim3(kAlphaBlockX, kAlphaBlockY), reader, target);
     } else {
         target.plane[0] = bgra.device, target.pitch[0] = bgra.pitch;
         alphaGrid(kGW, kGH, 0, gx, gy);
@@ -217,7 +222,8 @@ static bool keyed(const Format &f, AVPixelFormat source_format, bool yuva, const
     const std::string where = std::string(av_get_pix_fmt_name(source_format)) + " as " + (yuva ? "yuva" : "bgra") + " on " + f.name;
     Tally tally[2];
     compare(out, bg, source_format == AV_PIX_FMT_RGBA, stored, tally, where);
-    const bool gated = yuva || f.depth == 8, met = !tally[0].over && !tally[1].over;
+    const bool gated = yuva || f.depth == 8,
+               met = !tally[0].over && !tally[1].over && tally[0].worst <= kLumaBound && tally[1].worst <= kChromaBound;
     std::printf("  %-32s luma max %.3f mean %.3f, %ld over 1 code; chroma max %.3f mean %.3f, %ld over; %s\n", where.c_str(),
                 tally[0].worst, tally[0].sum / tally[0].samples, tally[0].over, tally[1].worst, tally[1].sum / tally[1].samples,
                 tally[1].over, !gated ? "reported" : met ? "ok" : "FAILED");

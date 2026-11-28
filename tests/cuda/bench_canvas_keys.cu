@@ -6,20 +6,35 @@
 // keyer draws over one, and the launches, by the entries the host picks (cuda_rect_entries.h):
 //   a  one key 1:1             a full-canvas clip (a lower third), culled by its occupancy
 //   b  one key 3:1 under area  a full-canvas page drawn 640x360: bgra by composite_planes_rgb_filter
-//                              (texture-unit taps on 8-bit canvases, exact on 10-bit), yuva by the
-//                              flatten pair
+//                              (texture-unit taps on 8-bit canvases, exact on 10-bit), yuva by
+//                              composite_planes_yuva_filter
 //   c  a combo keyed as one    four full-canvas clips (lower third, ticker, two bugs) flattened
 //                              (composite_planes_flatten_lean, each member culled by its occupancy
 //                              in a launch that writes every tile: CudaRectDraw::drawFlatten) and
 //                              keyed as one alpha layer with the occupancy of its A plane
 //   d  8 keys on               eight full-canvas clips, one launch, each culled by its occupancy
 // Beside each: the draw alone (the tick less its conversions), and for c what the same four cost
-// keyed inline and what the flatten cost before its members were culled.
+// keyed inline and what the flatten cost before its members were culled. Then the draw alone of a
+// key beside other layers, which moves a table to another entry (cost only):
+//   e  the lower third 1:1 over an area PiP (480x270)      bgra composite_planes_filter, yuva _yuva_filter
+//   f  the lower third 1:1 over a quad split under area    the same
+//   g  the lower third cut to its box, turned 5 degrees    bgra composite_planes_affine, yuva the flatten pair
+//   h  the lower third 1:1 beside the PiP turned 5 degrees the same
+// each beside the table without the key, by the entry it takes (_yuv_wide_filter, _yuv_affine).
 // Sources are 8-bit straight RGBA (PNG, QuickTime Animation, NDI), noise-coloured with soft edges.
 // Accuracy: the keyed canvas of each case against the float64 blend of the sources themselves
 // (premultiplied means over a chroma block, and over 3x3 source pixels for case b; layers in draw
-// order), in codes of the canvas depth over the samples a key covers; `over` counts samples more
-// than one code from the rounded reference, `stray` samples no key covers that differ from the program.
+// order), in codes of the canvas depth over the samples a key covers; `stray` counts samples no key
+// covers that differ from the program. Gated with yuva storage on every canvas and bgra on 8-bit
+// ones (bgra on 10-bit is reported: its 8-bit colour is a step of 3.4 ten-bit codes), against the
+// float64 reference R and its nearest code round(R), by the number n of soft layers (0 < alpha < 1,
+// an opaque layer restarting the count) on the sample:
+//   n <= 1  |out - round(R)| <= 1 (`over` counts the others), and for one key (a, b) also
+//           |out - R| <= 1.45 luma, 1.25 chroma: a layer stored at canvas depth is rounded three
+//           times, its colour (0.5), its alpha (0.5 / max, times the background's distance from
+//           black: up to 0.43 luma, 0.22 chroma) and the canvas (0.5);
+//   n >= 2  |out - round(R)| <= min(n, 3), and at most 1 % of these samples over 1 (`stacked`):
+//           every stored layer is rounded once more (contracts C2.4, D-TOL).
 //   nvcc -std=c++17 -O2 -gencode arch=compute_89,code=compute_89 -I<ffmpeg prefix>/include \
 //        tests/cuda/bench_canvas_keys.cu -L<ffmpeg prefix>/lib -lavutil -lcuda -o bench_canvas_keys
 //   bench_canvas_keys [markdown table path]
@@ -38,6 +53,7 @@
 #include "../../src/nodes/hwaccel/alpha_convert.cu"
 #include "../../src/nodes/hwaccel/cuda_rect_scale.cu"
 #include "../../src/nodes/hwaccel/cuda_rect_sampler.h"
+#include "../../src/mixer/primitives/compositor_affine.hpp"
 #include "rect_test_harness.cuh"
 #include "rect_bench.cuh"
 
@@ -101,7 +117,7 @@ struct Conversion {
     }
     void run() const {
         if (bgra) alpha_to_bgra<<<dim3(gx, gy), dim3(kAlphaBlockX, kAlphaBlockY)>>>(reader, target);
-        else alpha_to_yuva<<<dim3(gx, gy), dim3(kAlphaBlockX, kAlphaBlockY)>>>(reader, target);
+        else alphaToYuva(dim3(gx, gy), dim3(kAlphaBlockX, kAlphaBlockY), reader, target);
     }
 };
 
@@ -110,7 +126,12 @@ struct Placed { const Clip *clip; Box dst; int ratio; };   // the whole frame dr
 struct Reference {
     std::vector<double> luma, chroma;   // chroma: two lanes per site
     std::vector<char> luma_drawn, chroma_drawn;
+    std::vector<unsigned char> luma_soft, chroma_soft;   // soft layers since the last opaque one
 };
+static void countSoft(unsigned char &n, double a) {
+    if (a >= 1) n = 0;
+    else if (a > 0) ++n;
+}
 // A source pixel shaped: a, a (Y' - ky), a (Cb - kc), a (Cr - kc), at the canvas's code scale `s`.
 static std::array<double, 4> source(const Clip &clip, int x, int y, double s) {
     const unsigned char *px = &clip.rgba[(size_t(y) * kW + x) * 4];
@@ -143,6 +164,7 @@ static Reference reference(const Surface &program, const std::vector<Placed> &la
     Reference ref;
     ref.luma.resize(size_t(kW) * kH), ref.chroma.resize(size_t(cw) * ch * 2);
     ref.luma_drawn.assign(ref.luma.size(), 0), ref.chroma_drawn.assign(size_t(cw) * ch, 0);
+    ref.luma_soft.assign(ref.luma.size(), 0), ref.chroma_soft.assign(size_t(cw) * ch, 0);
     for (int y = 0; y < kH; ++y)
         for (int x = 0; x < kW; ++x) ref.luma[size_t(y) * kW + x] = program.code(0, x, y);
     for (int y = 0; y < ch; ++y)
@@ -169,6 +191,7 @@ static Reference reference(const Surface &program, const std::vector<Placed> &la
                 double &acc = ref.luma[size_t(y0 + y) * kW + x0 + x];
                 acc = ky + out[1] + (1 - out[0]) * (acc - ky);
                 if (out[0] > 0) ref.luma_drawn[size_t(y0 + y) * kW + x0 + x] = 1;
+                countSoft(ref.luma_soft[size_t(y0 + y) * kW + x0 + x], out[0]);
             }
         for (int cy = 0; cy < h / rows; ++cy)
             for (int cx = 0; cx < w / 2; ++cx) {
@@ -198,21 +221,35 @@ static Reference reference(const Surface &program, const std::vector<Placed> &la
                     acc = kc + c[k] / n + (1 - a / n) * (acc - kc);
                 }
                 if (a > 0) ref.chroma_drawn[site] = 1;
+                countSoft(ref.chroma_soft[site], a / n);
             }
     }
     return ref;
 }
 
 struct Tally {
-    double worst = 0, sum = 0;
+    double worst = 0, sum = 0, single_worst = 0;   // single_worst: |out - R| where n <= 1
     long samples = 0, over = 0, stray = 0;
-    void add(double got, double want) {
-        const double off = std::fabs(got - want);
+    long stacked_samples = 0, stacked = 0, beyond = 0;   // n >= 2: all, over 1, over min(n, 3)
+    void add(double got, double want, int n) {
+        const double off = std::fabs(got - want), code_off = std::fabs(got - std::floor(want + 0.5));
         worst = std::max(worst, off), sum += off, ++samples;
-        if (std::fabs(got - std::floor(want + 0.5)) > 1) ++over;
+        if (n <= 1) {
+            single_worst = std::max(single_worst, off);
+            if (code_off > 1) ++over;
+            return;
+        }
+        ++stacked_samples;
+        if (code_off > 1) ++stacked;
+        if (code_off > std::min(n, 3)) ++beyond;
     }
     double mean() const { return samples ? sum / samples : 0; }
+    // The gate in the header; `bound`: the |out - R| of a sample under one layer, or 0 for none.
+    bool met(double bound) const {
+        return !over && !beyond && stacked * 100 <= stacked_samples && (bound <= 0 || single_worst <= bound);
+    }
 };
+static constexpr double kSingleLumaBound = 1.45, kSingleChromaBound = 1.25;
 // tally[0] luma, tally[1] chroma.
 static std::array<Tally, 2> compare(Surface &out, const Surface &program, const Reference &ref) {
     out.download();
@@ -221,14 +258,14 @@ static std::array<Tally, 2> compare(Surface &out, const Surface &program, const 
     for (int y = 0; y < kH; ++y)
         for (int x = 0; x < kW; ++x) {
             const size_t i = size_t(y) * kW + x;
-            if (ref.luma_drawn[i]) t[0].add(out.code(0, x, y), ref.luma[i]);
+            if (ref.luma_drawn[i]) t[0].add(out.code(0, x, y), ref.luma[i], ref.luma_soft[i]);
             else if (out.code(0, x, y) != program.code(0, x, y)) ++t[0].stray;
         }
     for (int y = 0; y < ch; ++y)
         for (int x = 0; x < cw; ++x) {
             const size_t i = size_t(y) * cw + x;
             for (int c = 0; c < 2; ++c) {
-                if (ref.chroma_drawn[i]) t[1].add(out.code(1, x, y, c), ref.chroma[i * 2 + c]);
+                if (ref.chroma_drawn[i]) t[1].add(out.code(1, x, y, c), ref.chroma[i * 2 + c], ref.chroma_soft[i]);
                 else if (out.code(1, x, y, c) != program.code(1, x, y, c)) ++t[1].stray;
             }
         }
@@ -242,8 +279,8 @@ static float pooledP95(const Row &row) {
     return all[all.size() * 95 / 100];
 }
 
-static AvpRectLayer bgraEntry(const Rgba &store, Box dst, const Format &canvas, int filter = AVP_RECT_FILTER_BILINEAR) {
-    AvpRectLayer key = rgbaEntry(store, kWhole, dst, canvas, true, 1.f, filter);
+static AvpRectLayer bgraEntry(const Rgba &store, Box dst, const Format &canvas, int filter = AVP_RECT_FILTER_BILINEAR, Box crop = kWhole) {
+    AvpRectLayer key = rgbaEntry(store, crop, dst, canvas, true, 1.f, filter);
     key.r_off = 2, key.g_off = 1, key.b_off = 0, key.a_off = 3;   // alpha_to_bgra's byte order
     return key;
 }
@@ -306,8 +343,8 @@ static bool bench(const Format &format, std::mt19937 &rng, const std::vector<std
     }
     const RectViewport small_view = avp::mixer::alignViewport(kSmall.x, kSmall.y, kSmall.w, kSmall.h, kW, kH);
     Launch small0(composite_planes_rgb_filter, keyed, {base, small_bgra}, 2, &small_view);
-    Launch small1(composite_planes_flatten, keyed, {base, surfaceEntry(*yuva[kPage], kWhole, kSmall, true, 1.f, AVP_RECT_FILTER_AREA)}, 2,
-                  nullptr, 2);
+    Launch small1(composite_planes_yuva_filter, keyed, {base, surfaceEntry(*yuva[kPage], kWhole, kSmall, true, 1.f, AVP_RECT_FILTER_AREA)},
+                  2, nullptr, 2);
     const Launch *small[2] = {&small0, &small1};
 
     // c: the combo flattened from each storage, then keyed with the occupancy of its A plane.
@@ -338,6 +375,40 @@ static bool bench(const Format &format, std::mt19937 &rng, const std::vector<std
         flat_key[s] = std::make_unique<Launch>(composite_planes_yuva, keyed,
                                                std::vector<AvpRectLayer>{base, flat_occ[s]->with(surfaceEntry(*flat[s], kWhole, kWhole, true))});
     }
+    // e to h: the lower third (clip 0) beside a filtered or turned picture, by the entries the host
+    // picks with each storage (cuda_rect_entries.h), and the same tables without it.
+    Surface camera(format, kW, kH, false);
+    camera.noise(rng);
+    const Box pip{1360, 60, 480, 270}, &third = kGraphics[0];
+    const auto turned = [&](AvpRectLayer layer, Box crop, Box at, int source_sub_y) {
+        avp::mixer::LayerTransform t;
+        t.crop = t.edges = {double(crop.x), double(crop.y), double(crop.w), double(crop.h)};
+        t.box = {double(at.x), double(at.y), double(at.w), double(at.h)};
+        t.rotation_deg = 5;
+        t.pivot_x = at.x + at.w / 2.0, t.pivot_y = at.y + at.h / 2.0;
+        t.clip = {0, 0, kW, kH};
+        makeAffine(layer, t, format, source_sub_y);
+        return layer;
+    };
+    const AvpRectLayer small_pip = surfaceEntry(camera, kWhole, pip, false, 1.f, AVP_RECT_FILTER_AREA);
+    const AvpRectLayer turned_pip = turned(surfaceEntry(camera, kWhole, pip, false, 1.f, AVP_RECT_FILTER_AREA), kWhole, pip, format.sub_y);
+    std::vector<AvpRectLayer> quad;
+    for (int i = 0; i < 4; ++i)
+        quad.push_back(surfaceEntry(camera, kWhole, {(i & 1) * (kW / 2), (i >> 1) * (kH / 2), kW / 2, kH / 2}, false, 1.f, AVP_RECT_FILTER_AREA));
+    const auto plus = [](std::vector<AvpRectLayer> v, const AvpRectLayer &layer) { v.push_back(layer); return v; };
+    const AvpRectLayer turned_key[2] = {turned(bgraEntry(*bgra[0], third, format, AVP_RECT_FILTER_BILINEAR, third), third, third, 0),
+                                        turned(surfaceEntry(*yuva[0], third, third, true), third, third, format.sub_y)};
+    const Kernel over_filtered[2] = {composite_planes_filter, composite_planes_yuva_filter},
+                 over_turned[2] = {composite_planes_affine, composite_planes_flatten};
+    std::unique_ptr<Launch> beside[4][2];
+    for (int s = 0; s < 2; ++s) {
+        beside[0][s] = std::make_unique<Launch>(over_filtered[s], keyed, std::vector<AvpRectLayer>{base, small_pip, key(s, 0)});
+        beside[1][s] = std::make_unique<Launch>(over_filtered[s], keyed, plus(quad, key(s, 0)));
+        beside[2][s] = std::make_unique<Launch>(over_turned[s], keyed, std::vector<AvpRectLayer>{base, turned_key[s]});
+        beside[3][s] = std::make_unique<Launch>(over_turned[s], keyed, std::vector<AvpRectLayer>{base, turned_pip, key(s, 0)});
+    }
+    Launch pip_alone(composite_planes_yuv_wide_filter, keyed, {base, small_pip}), quad_alone(composite_planes_yuv_wide_filter, keyed, quad),
+        turned_alone(composite_planes_yuv_affine, keyed, {base, turned_pip});
     check(cuCtxSynchronize(), "prepare");
 
     const auto convertSome = [&](int s, int first, int count) { for (int k = first; k < first + count; ++k) convert[s][k].run(); };
@@ -370,10 +441,15 @@ static bool bench(const Format &format, std::mt19937 &rng, const std::vector<std
             draw[c](s);
             tally[c][s] = compare(keyed, program, ref);
             const auto &t = tally[c][s];
-            std::printf("  accuracy %-26s %s%s: luma max %.3f mean %.3f over %ld; chroma max %.3f mean %.3f over %ld; stray %ld\n", names[c],
-                        storage[s], c == 1 && s == 0 ? (unit ? " (unit taps)" : " (exact taps)") : "", t[0].worst, t[0].mean(), t[0].over,
-                        t[1].worst, t[1].mean(), t[1].over, t[0].stray + t[1].stray);
-            ok = ok && !(t[0].stray + t[1].stray);
+            const bool gated = s == 1 || format.depth == 8, one_key = c < 2;
+            const bool met = t[0].met(one_key ? kSingleLumaBound : 0) && t[1].met(one_key ? kSingleChromaBound : 0);
+            std::printf("  accuracy %-26s %s%s: luma max %.3f (n<=1 %.3f) mean %.3f over %ld, stacked %ld of %ld, beyond %ld; "
+                        "chroma max %.3f (n<=1 %.3f) mean %.3f over %ld, stacked %ld of %ld, beyond %ld; stray %ld; %s\n",
+                        names[c], storage[s], c == 1 && s == 0 ? (unit ? " (unit taps)" : " (exact taps)") : "", t[0].worst,
+                        t[0].single_worst, t[0].mean(), t[0].over, t[0].stacked, t[0].stacked_samples, t[0].beyond, t[1].worst,
+                        t[1].single_worst, t[1].mean(), t[1].over, t[1].stacked, t[1].stacked_samples, t[1].beyond,
+                        t[0].stray + t[1].stray, !gated ? "reported" : met ? "ok" : "FAILED");
+            ok = ok && !(t[0].stray + t[1].stray) && (!gated || met);
         }
     }
 
@@ -393,15 +469,33 @@ static bool bench(const Format &format, std::mt19937 &rng, const std::vector<std
         rows.push_back({std::string("c key of the flat alone (+ its reduction), ") + storage[s], [&, s] { flat_occ[s]->reduce(); flat_key[s]->run(); }, {}});
     }
     rows.push_back({"control: program copy", [&] { copyProgram(program, keyed); }, {}});
+    const char *beside_names[4] = {"e key over an area PiP", "f key over a quad split under area", "g key turned 5 degrees",
+                                   "h key beside a turned PiP"};
+    const size_t beside_first = rows.size();
+    for (int c = 0; c < 4; ++c)
+        for (int s = 0; s < 2; ++s)
+            rows.push_back({std::string(beside_names[c]) + ", " + storage[s] + ": draw alone",
+                            [&, c, s] { if (c != 2) reduceSome(s, 1); beside[c][s]->run(); }, {}});
+    rows.push_back({"e/h without the key: area PiP (yuv_wide_filter)", [&] { pip_alone.run(); }, {}});
+    rows.push_back({"f without the key: quad split (yuv_wide_filter)", [&] { quad_alone.run(); }, {}});
+    rows.push_back({"h without the key: turned PiP (yuv_affine)", [&] { turned_alone.run(); }, {}});
     measure(rows);
     for (int c = 0; c < 4; ++c)
         for (int s = 0; s < 2; ++s) {
             const Row &tick = rows[size_t(c * 2 + s) * 2], &alone = rows[size_t(c * 2 + s) * 2 + 1];
             const auto &t = tally[c][s];
             char line[512];
-            std::snprintf(line, sizeof line, "| %s | %s | %s | %.3f / %.3f | %.3f / %.3f | %.2f / %.3f | %.2f / %.3f | %ld |\n", format.name, names[c],
-                          storage[s], tick.median(), pooledP95(tick), alone.median(), pooledP95(alone), t[0].worst, t[0].mean(), t[1].worst,
-                          t[1].mean(), t[0].over + t[1].over);
+            std::snprintf(line, sizeof line, "| %s | %s | %s | %.3f / %.3f | %.3f / %.3f | %.2f / %.3f | %.2f / %.3f | %ld / %ld |\n", format.name,
+                          names[c], storage[s], tick.median(), pooledP95(tick), alone.median(), pooledP95(alone), t[0].worst, t[0].mean(),
+                          t[1].worst, t[1].mean(), t[0].over + t[1].over, t[0].stacked + t[1].stacked);
+            table << line;
+        }
+    for (int c = 0; c < 4; ++c)
+        for (int s = 0; s < 2; ++s) {
+            const Row &alone = rows[beside_first + size_t(c * 2 + s)];
+            char line[512];
+            std::snprintf(line, sizeof line, "| %s | %s | %s | - | %.3f / %.3f | - | - | - |\n", format.name, beside_names[c], storage[s],
+                          alone.median(), pooledP95(alone));
             table << line;
         }
     if (pitched) { check(cuCtxSynchronize(), "finish"); cuTexObjectDestroy(pitched); }
@@ -418,7 +512,8 @@ int main(int argc, char **argv) {
         std::vector<std::unique_ptr<Clip>> clips;
         for (const Box &box : kGraphics) clips.push_back(std::make_unique<Clip>(box, rng));
         std::ostringstream table;
-        table << "| canvas | case | storage | tick ms p50 / p95 | draw alone ms p50 / p95 | luma max / mean codes | chroma max / mean codes | samples over 1 code |\n"
+        table << "| canvas | case | storage | tick ms p50 / p95 | draw alone ms p50 / p95 | luma max / mean codes | chroma max / mean codes | "
+                 "samples over 1 code: n <= 1 / stacked |\n"
                  "|---|---|---|---|---|---|---|---|\n";
         bool ok = true;
         for (const Format *format : {&NV12, &NV16, &P010, &P210}) ok = bench(*format, rng, clips, table) && ok;
