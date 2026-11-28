@@ -9,7 +9,7 @@
 //   nvcc -std=c++17 -O2 -arch=sm_89 -I<ffmpeg prefix>/include tests/cuda/test_alpha_convert.cu \
 //        -L<ffmpeg prefix>/lib -lavutil -o test_alpha_convert && ./test_alpha_convert
 //
-// Checked per case: colour within one code of the reference (the largest distance from the
+// Checked per case: alpha_to_yuva's two entries store the same bytes; colour within one code of the reference (the largest distance from the
 // unrounded reference is printed); alpha exact where the depths are equal, the codes 0, 1, 127,
 // 128, 254 and 255 among them; alpha 0 gives exactly black and neutral chroma, magenta under it or
 // not; Ac is the box mean of alpha; nothing is written outside the picture.
@@ -289,7 +289,7 @@ static Worst run(AVPixelFormat format, int width, int height, const Colour &colo
     unsigned gx, gy;
     alphaGrid(width, height, bgra ? 0 : target.log2_ch, gx, gy);
     if (bgra) alpha_to_bgra<<<dim3(gx, gy), dim3(kAlphaBlockX, kAlphaBlockY)>>>(reader, target);
-    else alpha_to_yuva<<<dim3(gx, gy), dim3(kAlphaBlockX, kAlphaBlockY)>>>(reader, target);
+    else alphaToYuva(dim3(gx, gy), dim3(kAlphaBlockX, kAlphaBlockY), reader, target);
     check(cudaGetLastError());
     check(cudaDeviceSynchronize());
     for (int p = 0; p < 4; ++p) {
@@ -298,6 +298,20 @@ static Worst run(AVPixelFormat format, int width, int height, const Colour &colo
         for (int y = 0; y <= plane_h[p]; ++y)
             for (int x = y < plane_h[p] ? plane_w[p] * bytes : 0; x < target.pitch[p]; ++x)
                 if (host[p][size_t(y) * target.pitch[p] + x] != 0xa5) fail("a write outside plane " + std::to_string(p), where);
+    }
+    if (!bgra) {   // alpha_to_yuva's other entry, into planes filled as before, stores the same bytes everywhere
+        for (int p = 0; p < 4; ++p)
+            if (plane_w[p]) check(cudaMemset(device[p]->data, 0xa5, host[p].size()));
+        alphaToYuva(dim3(gx, gy), dim3(kAlphaBlockX, kAlphaBlockY), reader, target, true);
+        check(cudaGetLastError());
+        check(cudaDeviceSynchronize());
+        std::vector<uint8_t> other;
+        for (int p = 0; p < 4; ++p) {
+            if (!plane_w[p]) continue;
+            other.resize(host[p].size());
+            check(cudaMemcpy(other.data(), device[p]->data, other.size(), cudaMemcpyDeviceToHost));
+            if (other != host[p]) fail("alpha_to_yuva and alpha_to_yuva_hdr differ in plane " + std::to_string(p), where);
+        }
     }
     const AVPixFmtDescriptor &d = *picture.desc;
     const bool has_alpha = d.flags & AV_PIX_FMT_FLAG_ALPHA;

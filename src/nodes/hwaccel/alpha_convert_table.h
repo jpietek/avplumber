@@ -229,6 +229,10 @@ inline void alphaIdentity(const AvpAlphaReader &reader, AvpAlphaTarget &target) 
     target.identity_gain = 1.f / float(1 << (depth - 8));
 }
 
+/// Whether `target` (of an alpha layer) takes alpha_to_yuva_hdr, not alpha_to_yuva: a PQ or HLG
+/// canvas (alpha_convert.cu says why there are two).
+inline bool alphaYuvaHdr(const AvpAlphaTarget &target) { return target.transfer != 2; }
+
 /// A launch of either kernel: blocks of kAlphaBlockX x kAlphaBlockY threads, a thread taking 8
 /// pixels of a row (alpha_to_bgra: `log2_rows` 0) or of the 1 << `log2_rows` rows of a chroma row.
 constexpr int kAlphaBlockX = 32, kAlphaBlockY = 8;

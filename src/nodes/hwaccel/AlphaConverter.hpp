@@ -120,7 +120,8 @@ public:
         inContext([&] {
             const std::string image(avpl_alpha_convert_ptx, avpl_alpha_convert_ptx + avpl_alpha_convert_ptx_len);
             CUresult r = cuModuleLoadDataEx(&module_, image.c_str(), 0, nullptr, nullptr);
-            if (r == CUDA_SUCCESS && (r = cuModuleGetFunction(&kernel_, module_, bgra ? "alpha_to_bgra" : "alpha_to_yuva")) != CUDA_SUCCESS)
+            const char *entry = bgra ? "alpha_to_bgra" : avp::mixer::alphaYuvaHdr(target_) ? "alpha_to_yuva_hdr" : "alpha_to_yuva";
+            if (r == CUDA_SUCCESS && (r = cuModuleGetFunction(&kernel_, module_, entry)) != CUDA_SUCCESS)
                 cuModuleUnload(module_);
             if (r != CUDA_SUCCESS) throw Error(std::string("alpha conversion: loading the kernels: ") + getCudaDrvErrorString(r));
         });
