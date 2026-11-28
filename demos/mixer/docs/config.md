@@ -118,7 +118,7 @@ Starting defaults for the web UI and TUI; operator choices take precedence. Publ
 
 ## scenes
 
-Each scene has an `id` and ordered `items`; later items draw above earlier ones. Padding is black. `cover` requires a known source size. A scene may also set `flatten` (below), a `label` (the name control surfaces show; the `id` is a protocol name without spaces) and a `description` (what its items are, for the operator: the web UI shows it in the scene's tooltip and Scene card). Both are strings and change nothing that is drawn; `mixer.settings` exports them under `scene_info` with each scene's flatten and the scenes it draws and is drawn in, for the scenes that have any of these. Scene items and the items of flattened scenes are one model (`pyplumber/mixer/layer_model.py`): every field below means the same in both.
+Each scene has an `id` and ordered `items`; later items draw above earlier ones. Padding is black. `cover` requires a known source size. A scene may also set `flatten` (below), a `label` (the name control surfaces show; the `id` is a protocol name without spaces) and a `description` (what its items are, for the operator: the web UI shows it in the scene's tooltip and Scene card). Both are strings and change nothing that is drawn; `mixer.settings` exports them under `scene_info` with each scene's flatten, the scenes it draws and is drawn in, and its items (`id`, `source`), for the scenes that have any of these. Scene items and the items of flattened scenes are one model (`pyplumber/mixer/layer_model.py`): every field below means the same in both.
 
 | field | default | meaning |
 | --- | --- | --- |

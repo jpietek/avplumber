@@ -447,19 +447,75 @@
   .tile .n { font: 700 10px var(--mono); color: var(--faint); width: 10px; flex: none; }
   .tile > .nm { font: 500 12.5px var(--mono); }
   .tile .lbl-name { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .tile .scene-badge { font: 700 9px var(--mono); color: var(--faint); border: 1px solid var(--edge); border-radius: 4px; padding: 0 3px; flex: none; }
-  .scenes { position: relative; }
-  #scene-card { position: absolute; right: 12px; bottom: 10px; z-index: 5; max-width: min(520px, calc(100% - 24px)); }
-  #scene-card > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; max-width: 100%; }
-  #scene-card > summary::-webkit-details-marker { display: none; }
-  #scene-card > summary .note { color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
-  #scene-card .body { position: absolute; right: 0; bottom: calc(100% + 6px); width: min(520px, 80vw); box-sizing: border-box;
-                      display: grid; gap: 8px; padding: 12px 14px; font-size: 12px; box-shadow: 0 8px 24px rgb(0 0 0 / .6); }
-  #scene-card .body p { margin: 0; }
-  #scene-card .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  #scene-card .nested li { display: flex; align-items: center; gap: 6px; }
-  #scene-card ul { margin: 0; padding-left: 16px; }
-  #scene-card .warn { color: var(--pgm); }
+  .scene-badge { font: 700 9px var(--mono); color: var(--faint); border: 1px solid var(--edge); border-radius: 4px; padding: 0 3px; flex: none; }
+  /* Small line icons (sceneIcon): drawn in the text's colour; a filled part is half as strong. */
+  .ic { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .ic .f { fill: currentColor; stroke: none; opacity: .45; }
+  /* The Scene button: opens the selected scene's card (I); in a tight header only its icon stays. */
+  .sc-open { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+  .sc-open[aria-expanded="true"] { color: var(--text); box-shadow: inset 0 0 0 1px var(--muted); }
+  .scenes > header.tight .sc-open > :not(svg) { display: none; }
+  .tile.carded { outline: 1.5px solid var(--muted); outline-offset: 1px; }
+  /* The Scene card: a popover at the selected scene's tile (placeSceneCard), above or below it, inside the window;
+     its body scrolls what the room does not hold. */
+  .scard { position: fixed; z-index: 40; width: min(420px, calc(100vw - 16px)); box-sizing: border-box; display: flex; flex-direction: column;
+           background: var(--panel-hi); border: 1px solid var(--edge); border-radius: 12px; box-shadow: 0 14px 34px rgb(0 0 0 / .65);
+           font-size: 12px; outline: none; }
+  /* The caret points at the tile: --caret is its x in the card. */
+  .scard::before { content: ""; position: absolute; left: calc(var(--caret, 24px) - 6px); width: 10px; height: 10px; rotate: 45deg;
+                   background: var(--panel-hi); border: 1px solid var(--edge); }
+  .scard.up::before { bottom: -6px; border-top: 0; border-left: 0; }
+  .scard.down::before { top: -6px; border-bottom: 0; border-right: 0; }
+  .scard:not(.up, .down)::before { display: none; }
+  .scard > header { display: flex; align-items: flex-start; gap: 6px; padding: 12px 12px 8px 14px; border-bottom: 1px solid var(--edge); }
+  .scard > header > div { flex: 1; min-width: 0; }
+  .scard h3 { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+  .scard .sid { font: 500 10.5px var(--mono); color: var(--faint); overflow-wrap: anywhere; }
+  .scard > header .mini { flex: none; width: 24px; height: 24px; padding: 0; display: grid; place-items: center; }
+  .scard > header .mini[aria-expanded="true"] { color: var(--text); background: var(--cap-hi); }
+  .scard .sc-body { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; min-height: 0; padding: 4px 14px 12px; position: relative; z-index: 1; }
+  .scard section { padding: 7px 0; border-bottom: 1px solid var(--groove); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .scard section:last-child { border-bottom: 0; }
+  .scard > footer { padding: 8px 14px 10px; border-top: 1px solid var(--edge); display: grid; gap: 6px; position: relative; z-index: 1; }
+  .scard h4 { margin: 0; display: flex; align-items: center; gap: 6px; font: 600 10px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  .scard p { margin: 0; line-height: 1.4; }
+  .scard .why { color: var(--muted); font-size: 11.5px; }
+  .scard .desc { color: var(--muted); margin-top: 6px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+  .scard .help { background: var(--well); border-radius: 8px; padding: 8px 10px; display: grid; gap: 6px; margin-top: 8px; }
+  .scard .legend { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: center; font-size: 11.5px; color: var(--muted); }
+  .scard .legend > :nth-child(odd) { justify-self: start; display: inline-flex; align-items: center; color: var(--text); }
+  /* Lists: Used by one per line, Contains as wrapping chips. */
+  .scard ul { margin: 0; padding: 0; list-style: none; }
+  .scard .uses { display: grid; gap: 3px; }
+  .scard .uses li, .scard .items li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .scard .uses li > span, .scard .items li > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .scard .items { display: flex; flex-wrap: wrap; gap: 4px; }
+  .scard .items li { background: var(--cap); border-radius: 6px; padding: 3px 7px; max-width: 100%; box-sizing: border-box; }
+  .scard .items li.added { box-shadow: inset 0 0 0 1px var(--accent); }
+  .scard small { color: var(--faint); font-size: 10.5px; white-space: nowrap; }
+  .scard .items .mini { width: 20px; height: 20px; padding: 0; display: grid; place-items: center; margin-right: -4px; }
+  .scard .none { color: var(--faint); }
+  /* Flatten: a switch, its state beside it. */
+  .scard .switch { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .scard .switch input { appearance: none; margin: 0; width: 30px; height: 17px; border-radius: 9px; background: var(--cap-hi); position: relative; flex: none; cursor: pointer; }
+  .scard .switch input::before { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--muted); transition: left .12s; }
+  .scard .switch input:checked { background: var(--accent); }
+  .scard .switch input:checked::before { left: 15px; background: #fff; }
+  .scard .switch input:disabled { opacity: .6; cursor: not-allowed; }
+  .scard .switch input:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
+  .scard .switch b { font-weight: 600; }
+  .scard .state { color: var(--muted); }
+  .scard .state.lock { color: var(--accent); }
+  .scard .add { display: flex; flex-wrap: wrap; gap: 6px; }
+  .scard select { min-width: 0; max-width: 100%; border: 0; border-radius: 6px; background: var(--cap); color: var(--text); font: inherit; padding: 5px 6px; }
+  .scard select:first-child { flex: 1 1 100%; }
+  .scard select:focus-visible { outline: 2px solid var(--muted); outline-offset: 1px; }
+  .scard .act { display: inline-flex; align-items: center; gap: 6px; }
+  .scard .act:disabled { opacity: .5; cursor: not-allowed; }
+  .scard .reload { display: flex; align-items: center; gap: 8px; }
+  .scard .reload p { flex: 1; }
+  .scard .pending { color: var(--accent); }
+  .scard .warn { color: var(--pgm); }
   .tile.pgm { background: linear-gradient(90deg, rgb(229 72 77 / .32), rgb(229 72 77 / .12)); box-shadow: inset 3px 0 0 var(--pgm); }
   .tile.pvw { background: linear-gradient(90deg, rgb(48 164 108 / .32), rgb(48 164 108 / .12)); box-shadow: inset 3px 0 0 var(--pvw); }
   #scenes.armed .tile:hover { box-shadow: inset 0 0 0 1px var(--accent); }   /* the next pick fills the armed slot */
@@ -646,13 +702,10 @@
         <span class="lbl">Scenes</span><kbd class="k" title="1–9 pick the scenes numbered on this page">1–9</kbd>
         <span class="seg small" id="chips" role="group" aria-label="Scene filter"></span>
         <span class="pager"><span class="count" id="count"></span><button class="pg" id="pg-prev" type="button" aria-label="Previous page" title="Previous page (&lt; or ,)">‹</button><span class="seg small" id="pages" role="group" aria-label="Scene pages"></span><button class="pg" id="pg-next" type="button" aria-label="Next page" title="Next page (&gt; or .)">›</button><kbd class="hint">&lt; &gt;</kbd></span>
+        <button class="chip sc-open" id="scene-card-open" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="scene-card"
+                aria-keyshortcuts="I"><span>Scene</span><kbd class="k">I</kbd></button>
       </header>
       <div class="grid" id="scenes" tabindex="-1"></div>
-      <!-- Over the grid, not beside it: the grid keeps every row it holds. -->
-      <details id="scene-card" aria-label="Scene">
-        <summary class="chip" title="The scene last picked: its sources, flatten and the scenes inside it"><span class="lbl">Scene</span><span class="note" id="scene-card-title"></span></summary>
-        <div class="body panel" id="scene-card-body"></div>
-      </details>
     </section>
 
   </section>
@@ -664,6 +717,8 @@
   </section>
 </main>
 </div>
+<!-- The selected scene's card, a popover over the page (placeSceneCard); renderSceneCard fills it. -->
+<section class="scard" id="scene-card" role="dialog" aria-labelledby="scene-card-title" tabindex="-1" hidden></section>
 
 <script src="/outputs.js"></script>
 <script>
@@ -878,6 +933,7 @@ function takeKeys(kind) {
 function pick(scene) {
   if (armedSlot !== null && gridAux()) return assignSlot(armedSlot, scene);
   selected = scene;
+  renderSceneCard();
   return take(direct ? "cut" : "preview", scene);
 }
 // As on a vision switcher, choosing the transition only prepares Auto; Cut and Auto take.
@@ -2017,23 +2073,90 @@ function renderScenes() {
     tile.classList.toggle("pvw", tile.dataset.scene === pvw && pvw !== pgm);
     tile.classList.toggle("keysoff", keyedScene(tile.dataset.scene) && !sceneKeyList(tile.dataset.scene).some((k) => k.on));
   }
+  renderSceneCard();   // the card follows the selection and its tile
 }
 /* ---------- scenes: what each shows, its flatten, scenes inside it ---------- */
-// settings.scene_info (config.scene_info): only scenes with a label, description, flatten or nesting.
+// settings.scene_info (config.scene_info): only scenes with a label, description, flatten or nesting, with their items.
 const sceneInfo = (id) => settings().scene_info?.[id] || {};
 const sceneLabel = (id) => sceneInfo(id).label || id;
-// INLINE: it draws a scene that is not flattened; FLAT: it is flattened; KEY: a key shows it.
+// INLINE: it draws a scene that is not flattened; FLAT: it is flattened; KEY: a key shows it. Their words are the
+// tile's hover and the Scene card's help.
 const sceneBadges = (info) => [info.uses?.some((u) => !u.flattened) && "INLINE", info.flatten && "FLAT", info.keyed_by && "KEY"].filter(Boolean);
+const BADGES = {INLINE: "draws another scene inline: that scene's items are layers of this one",
+                FLAT: "flattened: rendered once per frame into one transparent picture",
+                KEY: "a key shows this scene, which keeps it flattened"};
 const usesText = (info) => (info.uses || []).map((u) => `${sceneLabel(u.scene)} (${u.flattened ? "flattened" : "inline"})`).join("; ");
 function sceneTip(tile, id) {
   const info = sceneInfo(id);
   setTip(tile, info.label || id, [["Scene id", id], ["Sources", info.description || "—"],
                                   ["Flatten", info.flatten ? `on${info.keyed_by ? ` · key ${info.keyed_by.join(", ")} uses it` : ""}` : "off"],
                                   ...(info.uses ? [["Draws", usesText(info)]] : []),
-                                  ...(info.used_by ? [["Used in", info.used_by.map(sceneLabel).join("; ")]] : [])], undefined, true);
+                                  ...(info.used_by ? [["Used in", info.used_by.map(sceneLabel).join("; ")]] : []),
+                                  ...sceneBadges(info).map((badge) => [badge, BADGES[badge]]),
+                                  ["Scene card", "I or the Scene button above the tiles"]], undefined, true);
 }
+// Line icons of the Scene card, 16 px, in the text's colour (.ic).
+const ICONS = {
+  info: '<circle cx="8" cy="8" r="6.5"/><path d="M8 7.3v4M8 4.8v.2"/>',
+  help: '<circle cx="8" cy="8" r="6.5"/><path d="M6.1 6.3a2 2 0 1 1 2.7 1.9c-.5.2-.8.6-.8 1.1v.5M8 11.6v.2"/>',
+  close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+  flat: '<path d="M8 2 14 5 8 8 2 5z"/><path d="M2 8l6 3 6-3M2 11l6 3 6-3"/>',
+  key: '<circle cx="5" cy="8" r="2.8"/><path d="M7.8 8H14M12 8v2.6M10 8v2"/>',
+  nested: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><rect x="7.5" y="6.5" width="5" height="4.5" rx=".8"/>',
+  camera: '<rect x="1.5" y="4" width="9" height="8" rx="1.5"/><path d="M10.5 7.2 14.5 5v6l-4-2.2"/>',
+  alpha: '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path class="f" d="M2.5 4A1.5 1.5 0 0 1 4 2.5h4V8H2.5zM8 8h5.5v4a1.5 1.5 0 0 1-1.5 1.5H8z"/>',
+  browser: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13M3.8 4.2h.1M5.6 4.2h.1"/>',
+  add: '<path d="M8 3v10M3 8h10"/>',
+  remove: '<circle cx="8" cy="8" r="6.5"/><path d="M5.2 8h5.6"/>',
+  reload: '<path d="M13.5 8A5.5 5.5 0 1 1 11 3.4"/><path d="M11.5 1v3h-3"/>',
+};
+function sceneIcon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("class", "ic");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = ICONS[name];
+  return svg;
+}
+// A button of the card: an icon and its words, or the icon alone with the words as its name and title.
+function cardButton(className, iconName, words, focus, withText = false) {
+  const button = el("button", className);
+  button.type = "button";
+  button.dataset.focus = focus;
+  button.append(sceneIcon(iconName));
+  if (withText) button.append(el("span", "", words));
+  else { button.setAttribute("aria-label", words); button.title = words; }
+  return button;
+}
+$("scene-card-open").prepend(sceneIcon("info"));
+// What an item draws, by its source: [icon, tag, words]. A source with alpha is listed as such whatever its kind.
+const INPUT_KINDS = {video: "video file", v210: "raw 4:2:2", nv12: "raw 4:2:0", p010: "raw 10-bit 4:2:0", mxl: "MXL", ndi: "NDI"};
+function itemKind(source) {
+  if (scenes.some((s) => s.id === source))
+    return sceneInfo(source).flatten ? ["flat", "flat", "a scene, flattened: drawn as one picture"]
+      : ["nested", "inline", "a scene drawn inline: its items are layers here"];
+  const kind = settings().inputs?.find(([id]) => id === source)?.[1], alpha = alphaSource(source);
+  if (kind === "browser") return ["browser", alpha ? "web α" : "web", "a browser page"];
+  if (alpha) return ["alpha", `${alphaLabel(alpha)[0].toLowerCase()} α`, `${alphaLabel(alpha)[1].toLowerCase()} with alpha`];
+  return ["camera", "", INPUT_KINDS[kind] || "a video input"];
+}
+// The scenes `id` draws, running or added through Setup, and the path by which `from` draws `to` ([from, …, to]):
+// a scene added to `to` that draws it would contain itself.
+const drawnBy = (id) => [...(sceneInfo(id).uses || []).map((u) => u.scene), ...(setupEdits?.[id]?.nested || []).map((n) => n.source)];
+function drawPath(from, to, seen = new Set()) {
+  if (from === to) return [to];
+  if (seen.has(from)) return null;
+  seen.add(from);
+  for (const next of drawnBy(from)) {
+    const rest = drawPath(next, to, seen);
+    if (rest) return [from, ...rest];
+  }
+  return null;
+}
+const keyName = (id) => `“${keyShortLabel([...(state?.dsk || []), ...(settings().dsk_keys || [])].find((k) => k.id === id) || {id})}”`;
 // Setup's stored scene edits (GET /api/setup): what the show has after its next reload; null without Setup.
-let setupEdits = null, editsRevision, sceneError = "", reloading = false;
+let setupEdits = null, editsRevision, sceneError = "", reloading = false, sceneHelp = false;
+let addSource = "", addPlace = "pip_top_right";   // the Add picker's last choice, through the card's redraws
 const NESTED_PLACES = [["pip_top_right", "PiP top right"], ["pip_bottom_left", "PiP bottom left"], ["full", "Whole frame"]];
 async function loadSetupEdits() {
   editsRevision = state?.setup_revision;
@@ -2060,73 +2183,206 @@ async function reloadShow() {
   catch (exc) { sceneError = exc.message; reloading = false; }
   renderSceneCard();
 }
-// The scene last picked: its words, its flatten (Setup saves a change for the next reload) and the scenes inside it.
+function showSceneCard(open) {
+  const card = $("scene-card"), inside = card.contains(document.activeElement);
+  card.hidden = !open || !selected;
+  renderSceneCard();
+  if (!card.hidden) card.focus({preventScroll: true});
+  else if (inside) $("scene-card-open").focus();
+}
+$("scene-card-open").onclick = () => showSceneCard($("scene-card").hidden);
+// Escape, or a press outside the card, its button and the tiles (a tile shows its own scene in it), closes it.
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("scene-card").hidden && !e.target.closest?.("select")) showSceneCard(false);
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!$("scene-card").hidden && !e.target.closest?.("#scene-card, #scene-card-open, #scenes")) showSceneCard(false);
+});
+addEventListener("resize", () => placeSceneCard());
+addEventListener("scroll", () => placeSceneCard(), {passive: true});   // a stacked deck scrolls the page
+// The card beside the selected scene's tile, or the Scene button while that tile is on another page: above or below
+// it, whichever holds the card (the larger room when neither does; the body scrolls the rest), moved along to stay
+// 8 px inside the window. The caret points at the anchor while the card is beside it, not over it.
+function placeSceneCard() {
+  const card = $("scene-card");
+  const tile = card.hidden ? null : [...$("scenes").children].find((t) => t.dataset.scene === selected && t.checkVisibility());
+  for (const t of $("scenes").children) t.classList.toggle("carded", t === tile);
+  if (card.hidden) return;
+  const anchor = (tile || $("scene-card-open")).getBoundingClientRect(), body = card.querySelector(".sc-body");
+  const {clientWidth: vw, clientHeight: vh} = document.documentElement, margin = 8, gap = 9;
+  // Its whole height without changing its size, which would scroll the body back to its top.
+  const w = card.offsetWidth, h = card.offsetHeight - (body ? body.clientHeight - body.scrollHeight : 0);
+  const above = anchor.top - gap - margin, below = vh - anchor.bottom - gap - margin;
+  const up = h > below && above > below;
+  const height = Math.min(h, vh - 2 * margin, Math.max(up ? above : below, 180));
+  const top = Math.min(Math.max(up ? anchor.top - gap - height : anchor.bottom + gap, margin), vh - margin - height);
+  const left = Math.min(Math.max(anchor.left, margin), vw - margin - w);
+  const beside = up ? top + height <= anchor.top : top >= anchor.bottom;
+  card.classList.toggle("up", up && beside);
+  card.classList.toggle("down", !up && beside);
+  card.style.setProperty("--caret", `${Math.min(Math.max(anchor.left + anchor.width / 2 - left, 18), w - 18)}px`);
+  Object.assign(card.style, {left: `${left}px`, top: `${top}px`, maxHeight: `${height}px`});
+}
+// The Scene card of the scene last picked: what it is, its flatten (Setup saves a change for the next reload), what
+// uses it, what it contains, and other scenes to add as its sources.
 function renderSceneCard() {
-  const id = selected, card = $("scene-card");
-  card.hidden = !id;
-  if (!id) return;
+  const id = selected, card = $("scene-card"), open = $("scene-card-open");
+  open.hidden = !id;
+  open.title = id ? `Scene card of ${sceneLabel(id)}: its flatten, what uses it and what it contains, scenes as its sources (I)` : "";
+  if (!id) card.hidden = true;
+  open.setAttribute("aria-expanded", String(!card.hidden));
+  if (card.hidden) return placeSceneCard();
   const info = sceneInfo(id), edit = setupEdits?.[id] || {}, others = scenes.map((s) => s.id).filter((other) => other !== id);
-  $("scene-card-title").textContent = `${info.label || id}${info.description ? ` · ${info.description}` : ""}`;
-  if (!changed($("scene-card-body"), [id, info, edit, others, setupEdits === null, sceneError, reloading, pendingEdit(id)])) return;
-  const locked = setupEdits === null || reloading;
-  const flat = el("input"), flatLabel = el("label", "row");
-  flat.type = "checkbox";
-  flat.id = "scene-flatten";
-  const running = Boolean(info.flatten), wanted = edit.flatten ?? running;
-  // A key naming the scene flattens it whatever its setting: shown on, and fixed.
-  flat.checked = Boolean(info.keyed_by) || wanted;
-  flat.disabled = Boolean(info.keyed_by) || locked;
-  flat.onchange = () => editScene({scene: id, flatten: flat.checked});
-  const flatState = el("span", "note", info.keyed_by ? `on: key ${info.keyed_by.map((k) => `'${k}'`).join(", ")} uses it`
-    : `running: ${running ? "on" : "off"}${wanted !== running ? ` · after reload: ${wanted ? "on" : "off"}` : ""}`);
-  flatState.id = "scene-flatten-state";
-  flatLabel.append(flat, el("span", "", "Flatten (use as key/source)"), flatState);
-  // The scenes it draws, and those added from here, which can be taken out again.
-  const nested = el("ul", "nested");
-  for (const u of info.uses || []) nested.append(el("li", "", `${sceneLabel(u.scene)} · ${u.flattened ? "flattened" : "inline"}`));
-  for (const n of edit.nested || []) {
-    const li = el("li", "", `${sceneLabel(n.source)} · added (${NESTED_PLACES.find(([p]) => p === n.place)?.[1] || n.place})`);
-    const remove = el("button", "chip", "Remove");
-    remove.type = "button";
-    remove.disabled = locked;
-    remove.onclick = () => editScene({scene: id, remove: n.id});
-    li.append(remove);
-    nested.append(li);
+  const keys = (info.keyed_by || []).map(keyName);
+  if (changed(card, [id, settings().scene_info, setupEdits, others, keys, sceneError, reloading, sceneHelp])) {
+    const locked = setupEdits === null || reloading;
+    const head = el("header"), titles = el("div"), title = el("h3", "", info.label || id);
+    title.id = "scene-card-title";
+    titles.append(title, el("div", "sid", `scene id ${id}`));
+    const help = cardButton("mini", "help", "How scenes inside scenes work; the tile badges and icons", "help");
+    help.setAttribute("aria-expanded", String(sceneHelp));
+    help.onclick = () => { sceneHelp = !sceneHelp; renderSceneCard(); };
+    const close = cardButton("mini", "close", "Close (Escape)", "close");
+    close.onclick = () => showSceneCard(false);
+    head.append(titles, help, close);
+    const body = el("div", "sc-body"), section = (iconName, heading, ...nodes) => {
+      const box = el("section"), h4 = el("h4");
+      if (iconName) h4.append(sceneIcon(iconName));
+      h4.append(heading);
+      box.append(h4, ...nodes);
+      return box;
+    };
+    if (sceneHelp) {
+      const box = el("div", "help"), legend = el("div", "legend");
+      box.id = "scene-help";
+      for (const [badge, words] of Object.entries(BADGES)) legend.append(el("span", "scene-badge", badge), el("span", "", words));
+      for (const [name, words] of [["camera", "camera or video"], ["alpha", "source with alpha: clip, sequence, still, key + fill"],
+                                   ["browser", "browser page"], ["nested", "scene drawn inline"], ["flat", "flattened scene"], ["key", "downstream key"]]) {
+        const icon = el("span");
+        icon.append(sceneIcon(name));
+        legend.append(icon, el("span", "", words));
+      }
+      box.append(el("p", "", "Scene re-entry: a scene can be a source of another scene, a layer like a camera. Drawn inline, its " +
+                             "items become layers of the scene that uses it; flattened, it is rendered once into one transparent picture every use shares."),
+                 legend);
+      body.append(box);
+    }
+    if (info.description) {
+      const description = el("p", "desc", info.description);
+      description.title = info.description;   // three lines shown
+      body.append(description);
+    }
+
+    // Flatten: a key naming the scene flattens it whatever its setting: shown on, and fixed, with the key.
+    const flat = el("input"), flatLabel = el("label", "switch");
+    flat.type = "checkbox";
+    flat.id = "scene-flatten";
+    flat.dataset.focus = "flatten";
+    flat.setAttribute("role", "switch");
+    const running = Boolean(info.flatten), wanted = edit.flatten ?? running;
+    flat.checked = keys.length > 0 || wanted;
+    flat.disabled = keys.length > 0 || locked;
+    flat.onchange = () => editScene({scene: id, flatten: flat.checked});
+    const flatState = el("span", keys.length ? "state lock" : "state", keys.length
+      ? `On · locked: ${keys.length > 1 ? "keys" : "key"} ${keys.join(", ")} ${keys.length > 1 ? "use" : "uses"} it`
+      : `${running ? "On" : "Off"}${wanted !== running ? ` now · ${wanted ? "on" : "off"} after reload` : ""}`);
+    flatState.id = "scene-flatten-state";
+    flatLabel.append(flat, el("b", "", "Flatten"), flatState);
+    body.append(section("flat", "Flatten", flatLabel, el("p", "why", "Renders the scene once per frame into one transparent picture: " +
+      "a key needs that, and it saves GPU where the scene is used several times (used once, it costs a pass).")));
+
+    // Used by: the keys and the scenes that draw it.
+    const users = el("ul", "uses");
+    const user = (iconName, name, note) => {
+      const li = el("li");
+      li.append(sceneIcon(iconName), el("span", "", name), el("small", "", note));
+      return li;
+    };
+    for (const key of keys) users.append(user("key", `Key ${key}`, "downstream key"));
+    for (const other of info.used_by || []) users.append(user(running ? "flat" : "nested", sceneLabel(other), running ? "as one picture" : "inline"));
+    body.append(section("", "Used by", users.children.length ? users : el("p", "none", "Nothing: no key and no other scene uses it.")));
+
+    // Contains: its items, then the scenes added through Setup for the next reload, which can be taken out again.
+    const items = el("ul", "items");
+    const chip = (source, itemId) => {
+      const [iconName, tag, words] = itemKind(source), li = el("li");
+      const nested = scenes.some((s) => s.id === source);
+      li.title = `${itemId ? `item ${itemId} · ` : ""}${source}: ${words}`;
+      li.append(sceneIcon(iconName), el("span", "", nested ? sceneLabel(source) : source));
+      if (tag) li.append(el("small", "", tag));
+      return li;
+    };
+    for (const item of info.items || []) items.append(chip(item.source, item.id));
+    for (const n of edit.nested || []) {
+      const li = chip(n.source, n.id), remove = cardButton("mini", "remove", `Remove ${sceneLabel(n.source)}`, `remove:${n.id}`);
+      li.classList.add("added");
+      li.append(el("small", "", `added · ${NESTED_PLACES.find(([p]) => p === n.place)?.[1] || n.place}`));
+      remove.disabled = locked;
+      remove.onclick = () => editScene({scene: id, remove: n.id});
+      li.append(remove);
+      items.append(li);
+    }
+    const count = (info.items?.length || 0) + (edit.nested?.length || 0);
+    body.append(section("nested", `Contains${count ? ` · ${count}` : ""}`, items.children.length ? items
+      : el("p", "none", "Not listed: the show gives this scene no label or description.")));
+
+    // Add scene as source: grouped by how the chosen scene is drawn; one that would contain this scene is refused,
+    // with the path (the server checks again, and also refuses a flattened scene inside a flattened one).
+    const source = el("select"), place = el("select"), add = cardButton("chip act", "add", "Add", "add", true);
+    source.id = "scene-add-source";
+    source.dataset.focus = "source";
+    source.setAttribute("aria-label", "Scene to add");
+    const groups = [["Flattened: drawn as one picture", []], ["Inline: its items become layers here", []], ["Refused: it contains this scene", []]];
+    for (const other of others) {
+      const path = drawPath(other, id), option = el("option", "", sceneLabel(other));
+      option.value = other;
+      if (path) { option.disabled = true; option.textContent += ` (${[id, ...path].join(" → ")})`; }
+      groups[path ? 2 : sceneInfo(other).flatten ? 0 : 1][1].push(option);
+    }
+    source.append(...groups.filter(([, options]) => options.length).map(([label, options]) => {
+      const group = el("optgroup");
+      group.label = label;
+      group.append(...options);
+      return group;
+    }));
+    const choices = [...source.options].filter((o) => !o.disabled).map((o) => o.value);
+    source.value = choices.includes(addSource) ? addSource : choices[0] ?? "";
+    source.onchange = () => { addSource = source.value; };
+    place.dataset.focus = "place";
+    place.setAttribute("aria-label", "Where");
+    place.append(...NESTED_PLACES.map(([value, name]) => { const o = el("option", "", name); o.value = value; return o; }));
+    place.value = addPlace;
+    place.onchange = () => { addPlace = place.value; };
+    add.id = "scene-add";
+    add.title = "Add the chosen scene as a layer of this one";
+    source.disabled = place.disabled = add.disabled = locked || !choices.length;
+    add.onclick = () => editScene({scene: id, add: {source: source.value, place: place.value}});
+    const addRow = el("div", "add");
+    addRow.append(source, place, add);
+    body.append(section("add", "Add scene as source", el("p", "why", "Adds a scene as a layer of this one, inline or flattened as its own " +
+      "Flatten says; one that would contain this scene is refused, with the path."), addRow));
+
+    // How an edit applies, next to the button that applies it: under the body, never scrolled away.
+    const applies = el("footer");
+    if (setupEdits === null) applies.append(el("p", "why", "Flatten and scenes as sources are edited through Setup: this show was not made by it."));
+    else if (pendingEdit(id) || reloading) {
+      const row = el("div", "reload"), reload = cardButton("chip act", "reload", reloading ? "Reloading…" : "Reload show", "reload", true);
+      row.id = "scene-pending";
+      reload.id = "scene-reload";
+      reload.disabled = reloading;
+      reload.onclick = reloadShow;
+      row.append(el("p", "pending", "Saved. Reload show applies it: the show restarts, a few seconds without output."), reload);
+      applies.append(row);
+    } else applies.append(el("p", "why", "An edit is saved at once and applies when the show reloads (a restart, a few seconds without output)."));
+    if (sceneError) {
+      const error = el("p", "warn", sceneError);
+      error.id = "scene-error";
+      error.setAttribute("role", "alert");
+      applies.append(error);
+    }
+    rebuild(card, [head, body, applies]);
   }
-  const source = el("select"), place = el("select"), add = el("button", "chip", "Add scene as source");
-  source.id = "scene-add-source";
-  source.setAttribute("aria-label", "Scene to add");
-  source.append(...others.map((other) => { const o = el("option", "", sceneLabel(other)); o.value = other; return o; }));
-  place.setAttribute("aria-label", "Where");
-  place.append(...NESTED_PLACES.map(([value, name]) => { const o = el("option", "", name); o.value = value; return o; }));
-  add.type = "button";
-  add.id = "scene-add";
-  source.disabled = place.disabled = add.disabled = locked || !others.length;
-  add.onclick = () => editScene({scene: id, add: {source: source.value, place: place.value}});
-  const addRow = el("div", "row");
-  addRow.append(source, place, add);
-  const parts = [el("p", "", `Scene id ${id}`), ...(info.description ? [el("p", "", info.description)] : []), flatLabel];
-  if (info.uses || edit.nested?.length) parts.push(el("p", "", "Scenes inside it:"), nested);
-  if (info.used_by) parts.push(el("p", "", `Used in: ${info.used_by.map(sceneLabel).join("; ")}`));
-  parts.push(addRow);
-  if (setupEdits === null) parts.push(el("p", "note", "Flatten and scenes inside scenes are edited through Setup: this show was not made by it."));
-  if (pendingEdit(id) || reloading) {
-    const row = el("div", "row"), reload = el("button", "chip", reloading ? "Reloading…" : "Reload show");
-    row.id = "scene-pending";
-    reload.type = "button";
-    reload.id = "scene-reload";
-    reload.disabled = reloading;
-    reload.onclick = reloadShow;
-    row.append(el("span", "", "Saved · applies when the show reloads (it restarts, a few seconds without output)"), reload);
-    parts.push(row);
-  }
-  if (sceneError) {
-    const error = el("p", "warn", sceneError);
-    error.id = "scene-error";
-    error.setAttribute("role", "alert");
-    parts.push(error);
-  }
-  rebuild($("scene-card-body"), parts);
+  placeSceneCard();
 }
 
 /* ---------- top strip ---------- */
@@ -3004,7 +3260,7 @@ function render() {
   applySettings(s);
   layoutWall();   // first: the slots widget and the page keys follow what the viewers show
   renderCounts(); renderMeters(); renderHost(); renderWipeCache(); renderBuses(); renderFtb(); renderKeys(); renderNext(); renderSlots(); renderSceneKeys(); renderChips(); renderScenes();
-  if (state.setup_revision !== editsRevision) loadSetupEdits(); else renderSceneCard();
+  if (state.setup_revision !== editsRevision) loadSetupEdits();
   observeCuts(); renderLatency(); renderHint();
 }
 // Every shortcut, in the strip's ⌨ tip; Shift and a digit only while there are slots to assign.
@@ -3016,6 +3272,7 @@ function renderHint() {
     ["F", "Select fade for Auto"], ["D", "Select dip for Auto"], ["W", "Select a wipe for Auto; again: the next wipe"],
     ["⇧D", "Direct cut: picks cut straight to Program"],
     ["[ ]", "Previous / next Multiviewer page or Thumbnails bank"], ["K", "All keys off if any are on; otherwise all on"],
+    ["I", "The selected scene's card: flatten, what uses it and what it contains, scenes as sources"],
     ...(slots ? [[`⇧1–${Math.min(slots, 9)}`, "Assign the selected scene to a slot"]] : []),
   ], (rows) => [tipTable(["", ""], rows.map(([key, what]) => [el("kbd", "", key), what]))], true);
 }
@@ -3173,6 +3430,7 @@ addEventListener("keydown", (e) => {
   else if (k === "f") selectFade();
   else if (k === "w") selectWipe();
   else if (k === "m") selectMove();
+  else if (k === "i") showSceneCard($("scene-card").hidden);
   else if (k === "d" && e.shiftKey) $("direct").click();   // Shift, not the letter's case: D with Caps Lock still dips
   else if (k === "d") selectDip();
   else if (flip) flipPage(flip);

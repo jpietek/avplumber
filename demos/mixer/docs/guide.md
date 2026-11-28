@@ -53,6 +53,11 @@ straight to Program; the arrow keys still browse Preview without taking it. Scen
 and page buttons let you browse the catalogue. After a completed background take, Preview
 becomes the scene that left Program.
 
+**Scene** above the tiles (or **I**) opens the selected scene's card at its tile: what the
+scene contains and what uses it, its flatten, and other scenes to add as its sources; picking
+another tile shows that scene, and Escape closes it. Flatten and scenes as sources are saved
+through Setup and apply when **Reload show** restarts the show.
+
 Choose **Fade / F**, **Dip / D**, or a media wipe (**W**, repeated to cycle the list), then
 press **Auto / Space** to run it. Selecting a transition prepares Auto; it does not take.
 Fade mixes the scenes. Dip goes through black, white or a chosen colour. The curve buttons
@@ -209,6 +214,7 @@ network statistics and the LAT cut measurement describe different parts of deliv
 | C / Space | Cut / Auto |
 | F / D / W | Select Fade / Dip / wipe; repeated W cycles wipes |
 | K | All keys off if any is on, otherwise all on |
+| I | Open or close the selected scene's card |
 | Shift+1–8 | Assign selected scene to a multiview slot |
 | [ / ] | Previous / next page of the viewer last used: source-multiview page or Thumbnails bank |
 | F2 on a rate tag | Edit that key's or ALL's transition rate |

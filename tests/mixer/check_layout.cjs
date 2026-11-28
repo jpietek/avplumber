@@ -5,7 +5,9 @@
 // slot, scene tile and the NEXT row stay inside their panel; the keys fill as many columns as fit, no card wide enough
 // for two, their names and sources whole; all 8 slots show; the Keys card pages what its room does not hold, a red
 // dot on the arrow towards a key on air; a hover shows a key's details and a combo's item toggles, which a slanted
-// pointer reaches; a slot assigned from the keyboard on another page comes into view.
+// pointer reaches; a slot assigned from the keyboard on another page comes into view. The Scene card, at the first and
+// the last tile of the page or at its button, stays inside the window at every size, with long labels and many items,
+// its body scrolling what does not fit and nothing in it wider than the card.
 const assert = require('node:assert/strict');
 const {launch, openPage, alphaDemoShow} = require('./page_fixture.cjs');
 
@@ -89,6 +91,53 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
       }
     }
 
+    // The Scene card in the window at every size and deck width, at the first and the last tile of the page and,
+    // with the selected scene on another page, at its button; long labels, descriptions and item lists.
+    for (const size of [...SIZES, STACKED]) for (const deck of DECKS) {
+      const show = alphaDemoShow({keys: 8, scenes: 256}), long = (id) => `${id} ${'very long scene label '.repeat(8)}`;
+      const ids = show.state.scenes;
+      show.state.settings.scene_info = Object.fromEntries(ids.map((id, i) => [id, {
+        label: long(id), description: `${'A description that goes on and on. '.repeat(12)}`,
+        items: Array.from({length: 24}, (_, n) => ({id: `item_${n}`, source: n % 3 ? `a_source_with_a_long_name_${n}` : ids[(i + 1) % ids.length]})),
+        ...(i % 2 ? {flatten: true, keyed_by: ['package'], used_by: ids.slice(0, 6)} : {uses: [{scene: ids[(i + 1) % ids.length], flattened: false}]}),
+      }]));
+      const {page, context, errors} = await openPage(browser, {...show, viewport: {width: size[0], height: size[1]},
+                                                            storage: {...show.storage, ...(deck && {deck})}});
+      await page.waitForFunction(() => state && $('scenes').children.length);
+      const at = `${size.join('x')} deck ${deck || 'default'}`;
+      const check = async (what) => {
+        await page.waitForFunction(() => !$('scene-card').hidden && $('scene-card').querySelector('.sc-body'));
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const m = await page.evaluate(() => {
+          const card = $('scene-card'), r = card.getBoundingClientRect(), body = card.querySelector('.sc-body');
+          const tile = document.querySelector('#scenes .tile.carded')?.getBoundingClientRect();
+          const wide = [...card.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > r.right + 0.5 && e.checkVisibility()).map((e) => e.className || e.tagName);
+          return {r: {x: r.x, y: r.y, right: r.right, bottom: r.bottom}, vw: document.documentElement.clientWidth, vh: document.documentElement.clientHeight,
+                  overflowX: body.scrollWidth - body.clientWidth, wide, room: body.clientHeight,
+                  side: card.classList.contains('up') ? 'up' : card.classList.contains('down') ? 'down' : '', tile: tile && {y: tile.y, bottom: tile.bottom}};
+        });
+        const where = `${at}, ${what}`;
+        assert(m.r.x >= 7.5 && m.r.y >= 7.5 && m.r.right <= m.vw - 7.5 && m.r.bottom <= m.vh - 7.5, `${where}: the card leaves the window: ${JSON.stringify(m)}`);
+        assert(m.overflowX <= 0 && !m.wide.length, `${where}: the card's content is wider than the card: ${m.wide.slice(0, 5)}`);
+        assert(m.room >= 120, `${where}: the card's body ${m.room} px high, too little to scroll through`);
+        if (m.side && m.tile) assert(m.side === 'up' ? m.r.bottom <= m.tile.y : m.r.y >= m.tile.bottom, `${where}: the card covers its tile`);
+      };
+      const tiles = page.locator('#scenes .tile');
+      for (const n of [0, await tiles.count() - 1]) {
+        // The card may cover the other tiles: closed, a tile is picked, and I opens it at that tile.
+        if (await page.locator('#scene-card').isVisible()) await page.keyboard.press('Escape');
+        await tiles.nth(n).click();
+        await page.keyboard.press('i');
+        await check(`tile ${n + 1}`);
+      }
+      // The selected scene on another page: the card at the Scene button.
+      await page.keyboard.press('.');   // the next page: the card may cover the pager
+      assert.equal(await page.locator('#scenes .tile.carded').count(), 0, `${at}: a tile of another page marked`);
+      await check('the Scene button');
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
     // The Alpha DSK demo in the operator's window: its 8 keys on one page, the scenes grid on screen.
     const show = alphaDemoShow({keys: 32});
     const {page, errors, commands} = await openPage(browser, {...show, viewport: {width: 1800, height: 1000}});
@@ -157,7 +206,7 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
       assert.deepEqual(errors, []);
       await page.context().close();
     }
-    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard');
+    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the Scene card inside the window at every size');
   } finally {
     await browser.close();
   }
