@@ -47,11 +47,18 @@ class Flattened:
     built: bool = True            # False: flattened by its setting, used by nothing, so not rendered
 
 
-def lead_ms(fps) -> float:
-    """How far ahead of its consumers a flattened scene draws a tick: a quarter of a frame,
-    between 4 and 10 ms. The frame for tick N is then in their queues before they draw tick N, so a
-    flattened scene adds no frame of latency; its members lose that much slack to arrive."""
-    return min(max(250.0 / float(fps), 4.0), 10.0)
+def lead_ms(fps, latency_ms=None) -> float:
+    """How far ahead of its consumers a flattened scene draws a tick: half a frame, between 4 and
+    20 ms. The frame for tick N is then in their queues before they draw tick N, so a flattened
+    scene adds no frame of latency; its members lose that much slack to arrive. The lead is what a
+    late wake-up of the node's thread may take before a key repeats a frame (the keyer never
+    waits), so it is as long as the members can spare: with half a frame they keep a frame or
+    more of the canvas's default buffer. A shorter *latency_ms* (canvas.latency_ms) shortens the
+    lead to what leaves the node one frame of buffer, down to a quarter of a frame (4 to 10 ms)."""
+    period = 1000.0 / float(fps)
+    latency = latency_ms if latency_ms is not None else config.default_latency_ms(fps)
+    least = min(max(period / 4, 4.0), 10.0)
+    return max(least, min(max(period / 2, 4.0), 20.0, latency - period))
 
 
 def check_nesting(uses: Dict[str, Sequence[str]], flattened: Iterable[str], max_depth: int = MAX_DEPTH) -> Dict[str, int]:
@@ -128,11 +135,12 @@ def derive(show, scene, *, size, canvas: Tuple[int, int], fps, latency_ms, level
     else:
         bounds = content_bounds(scene.items, *canvas)
     period = 1000.0 / float(fps)
-    budget = (latency_ms if latency_ms is not None else config.default_latency_ms(fps)) - level * lead_ms(fps)
+    lead = lead_ms(fps, latency_ms)
+    budget = (latency_ms if latency_ms is not None else config.default_latency_ms(fps)) - level * lead
     if budget < period - 1e-6:
         raise config.ConfigError(
             f"{where}: its playout buffer would be {budget:.1f} ms, below one frame ({period:.1f} ms): raise "
-            f"canvas.latency_ms (each nesting level takes {lead_ms(fps):.1f} ms of it at this canvas.fps)")
+            f"canvas.latency_ms (each nesting level takes {lead:.1f} ms of it at this canvas.fps)")
     return Flattened(scene.id, bounds.w, bounds.h, (bounds.x, bounds.y), tuple(dict.fromkeys(leaf.source for leaf in leaves)),
                      budget, level, scene.label, scene.pin, built)
 

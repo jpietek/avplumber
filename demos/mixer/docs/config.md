@@ -187,7 +187,7 @@ The child's canvas is its `size` at (0, 0), or the even rectangle of the program
 | drawn | its items, in every output that shows the scene using it | once per frame, then one layer per use |
 | the item's `opacity` or a fade of it | applies to each layer: where the child's layers overlap, the lower one shows through mid-fade | applies to the group, one graphic |
 | scaled by the item | each layer resampled once from its source | the picture resampled again |
-| latency | none | none; its members have a quarter frame less slack |
+| latency | none | none; its members have half a frame less slack |
 | in a move | its layers glide one by one | it glides as one layer |
 | a source in pickers and thumbnails | no | yes |
 

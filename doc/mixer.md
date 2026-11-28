@@ -935,11 +935,15 @@ repaint. A combo of stills therefore costs one draw and then only its key's blen
 keeps the occupancy it reduced from a picture for as long as that picture stays.
 
 **Timing.** Every compositor shares one tick grid. The flatten node draws tick N at
-`time(N) + latency - lead`, the slots at `time(N) + latency`; `lead` is a quarter of a frame,
-between 4 and 10 ms (`flatten.lead_ms`). Its frame, stamped tick N, is therefore in the
-consumers' queues before they draw tick N: a flattened scene adds no frame of latency. What it
-costs is slack: a member's frame has `lead` less time to arrive, and one that arrives in that
-window is repeated in the flattened scene where an inline layer would show it.
+`time(N) + latency - lead`, the slots at `time(N) + latency`; `lead` is half a frame,
+between 4 and 20 ms (`flatten.lead_ms`: 20 ms at 25 fps, 10 at 50, 8.3 at 60). Its frame, stamped
+tick N, is therefore in the consumers' queues before they draw tick N: a flattened scene adds no
+frame of latency. What it costs is slack: a member's frame has `lead` less time to arrive, and one
+that arrives in that window is repeated in the flattened scene where an inline layer would show
+it. With the default playout latency a member keeps a frame or more: a frame is stamped at most
+half a frame after its tick, and the node draws that tick a frame after that at 25 and 30 fps, two
+frames at 50 and 60. A shorter `canvas.latency_ms` shortens the lead to what leaves the node one
+frame of buffer, down to a quarter of a frame (4 to 10 ms).
 The lead is host time. The keyer never waits for a key, so when the host wakes the flatten node's
 thread later than the lead, that program frame is keyed with the flattened frame before: one
 repeated frame of the key, not a lasting delay. A loaded GPU does not do this: the flatten node
@@ -948,8 +952,10 @@ hands its frame on before the GPU has drawn it, and the consumer orders its draw
 and a slot drawing the same items picked, that the keyer keyed every program frame with the
 flattened frame of its own tick (`mixer_keyer`'s `sync_trace`, with `AVP_SYNC_TRACE=1`), and the
 same in the picture, with a clip whose frames carry their number. On an RTX 5080 host with 16
-CPUs: no older key frame idle or with the GPU loaded; with five busy processes per CPU, up to 7
-of about 380 program frames at 60 fps.
+CPUs: no older key frame idle or with the GPU loaded; with five busy processes per CPU, 1 of 315
+program frames at 50 fps and none of 379 at 60 (up to 7 of about 380 at 60 fps with a lead of a
+quarter frame), and at 25 fps none of 3115, where a quarter-frame lead gave 13 and 16 of about
+3100.
 
 **Kernel entries.** Only these entries draw an alpha layer, and the host sends a table there only
 when it holds one, so every other entry keeps its code and its registers:
