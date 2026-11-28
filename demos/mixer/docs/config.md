@@ -163,21 +163,42 @@ This is how several alpha inputs become one key, a combo: a lower third, a ticke
 
 ## dsk
 
-Up to four browser keys over the finished program. `feed: "clean"` omits them. Keys count as sources and stay subscribed while off. Change a key with `mixer.dsk {"key": "bug", "on": true}`. The first table describes the DSK block; the second describes each entry in `keys`.
+Downstream keys over the finished program. `feed: "clean"` omits them. A key is a layer of any source with alpha (a browser page, a source declared with `alpha`, an NDI source with alpha, a flattened scene: a combo), placed and transformed with every option a [scene item](#scenes) has. There is no fixed number of keys: the keyer composes only the rectangles its keys cover, and the show is checked against a cost budget instead (below). Change a key with `mixer.dsk {"key": "bug", "on": true}`. The first table describes the DSK block; the second describes each entry in `keys`.
 
 | field | default | meaning |
 | --- | --- | --- |
 | `fade_seconds` | `0.4` | initial shared ALL key rate, 0 to 10 seconds; `0` cuts. Keys start by following ALL |
 | `fade_curve` | `"linear"` | easing of a key fade, the same presets as `control.fade_curve` |
-
+| `sources` | every source with alpha | the keyer's pool: the sources a key may be switched to while the show runs (`mixer.dsk {"key", "source"}`). The keys' own sources join it. Naming a flattened scene here builds it, so a key can switch to it |
+| `max_keys` | `16`, or the number of keys | key slots the show may use, up to 254 |
+| `budget_ms` | a tenth of the frame period | what the keys, all on at once, may cost the GPU a frame |
+| `gpu_factor` | `3` | the show's GPU against the RTX 5080 the cost model was measured on (an L4: about 3) |
 
 | field | default | meaning |
 | --- | --- | --- |
 | `id` | — | unique key name, used by `mixer.dsk` and the control page |
-| `source` | — | a **browser** source id, a source declared with `alpha`, or a scene id: the scene is then [flattened](#flattened-scenes-combos) and keyed as one. Alpha is always kept. Scenes may use the same source |
-| `dst` | whole canvas; a flattened scene: where it was authored | `x`, `y`, `w`, `h` on the canvas; the source is scaled into it. A flattened scene keyed unscaled is moved to even coordinates |
+| `source` | — | a source with alpha (a browser page, a source declared with `alpha`), or a scene id: the scene is then [flattened](#flattened-scenes-combos) and keyed as one, a combo. Two keys may name the same source; it is rendered and subscribed once |
+| `dst` | whole canvas; a flattened scene: where it was authored | `x`, `y`, `w`, `h` on the canvas, or `position` with an optional `scale`. A flattened scene keyed unscaled is moved to even coordinates |
+| `fit`, `crop`, `pad`, `rotation`, `pivot`, `flip_h`, `flip_v`, `filter`, `opacity` | as a scene item's; `fit` `"stretch"` | the shared layer options. `opacity` multiplies the key's fade |
+| `label` | the id | the key's name on the control page |
 | `on` | `false` | on air at start |
-| `bounded` | `false`; a flattened scene: `true` | compose only this key's rectangle instead of the whole canvas, while every key on air is `bounded`; for a key that fills a known part of the picture, such as a lower third |
+| `bounded` | — | accepted and ignored: every key is composed within its rectangle while that is cheaper than the whole canvas (the same picture) |
+
+**Budget.** The show is refused when the keys, all on, are estimated above `budget_ms`, naming the estimate and the biggest keys; a show of four keys or fewer (valid before the budget) builds with a warning instead. The estimate is in megapixels, so a 4K canvas costs four times 1080p: per key its rectangle's area (a combo: the area its items cover) times a cost per megapixel by how the source is sampled, more when scaled or filtered, times `gpu_factor` (`pyplumber/mixer/key_budget.py`; numbers in [doc/mixer.md](../../../doc/mixer.md#downstream-keyer)). Twenty corner bugs fit where four full-frame pages may not. The control page's settings carry the estimate (`dsk_budget`).
+
+### Switching a key's source and placing it
+
+```text
+mixer.dsk {"key":"lower_third","source":"graphics"}
+mixer.dsk {"key":"lower_third","source":"clip_2","swap":"cut"}
+mixer.dsk {"key":"bug","dst":{"x":1700,"y":40,"w":160,"h":90},"fit":"contain"}
+mixer.dsk {"key":"bug","position":[1700,40],"scale":0.5,"crop":null}
+mixer.dsk {"key":"bug","label":"Sponsor"}
+```
+
+A key switched to another source on air keeps showing the old one until the new one has a frame for the program tick, at most `timeout_ms` (default 1000, at most 5000); then it switches anyway and its status shows `available: false`. `"swap":"cut"` switches on the next frame. A key that is off switches at once. A source must be in the keyer's pool; a scene that is not built as a key source is refused with that reason. Layer fields replace the key's own (`dst` replaces `position` and `scale`; `null` removes a `crop` or `pad`). These changes are not saved to the show: Setup is where keys are kept. A key whose source sends frames the canvas cannot draw shows its reason as `error` in `mixer.dsk_status`; the program goes on.
+
+A combo key lists its named items in `mixer.dsk_status` (`items`, with `on`); `mixer.item {"scene":"graphics","item":"bug_right","on":false}` takes one out of the combo without touching the key or the graph.
 
 ### Runtime key rates and takes
 

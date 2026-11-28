@@ -981,6 +981,84 @@ starts; `mixer.flatten` answers the setting and refuses a change. A raw `mixer.s
 redefines a flattened scene reaches the slots, not the flatten node
 (`MixerGraphBuilder.set_flattened_layers` is the path, members fixed at build).
 
+## Downstream keyer
+
+The keyer (`mixer_keyer`, `pyplumber/mixer/dsk.py`) is one compositor pass over the finished
+program, clocked by it: each program frame is drawn at once over every key's newest frame for its
+tick, so keys add no latency and never stall the program. With no key visible the frame passes
+through with no GPU work.
+
+**Key slots over a pool of sources.** The keyer subscribes once per source a key may draw (its
+pool, `dsk.sources`, by default every source with alpha), as an AUX bus subscribes once per
+source, and keeps subscribed exactly the sources some key names. A key is a layer (a slot) that
+names one pool input (`key_sources`), so two keys may share a source and a flattened scene used by
+several keys renders once. Inputs are 0 the program, 1..P the pool, P+1 the fade to black; layers
+and mask bits are 0 the program, 1..K the keys in show order, K+1 the fade to black, so every
+fade, take and Next Transition mask is per key whatever it draws. `mixer.dsk {"key", "source"}`
+switches a key's input (`key_slots.hpp`): on air, the old source stays until the new one has a
+frame for the tick, at most `timeout_ms`, so no output frame lacks the key. Each key's layer is the
+shared layer model's (`layer_model.py`), its opacity its envelope times the item's. A key frame the
+canvas cannot draw is dropped and reported on the key (`error`); only a bad program frame stops the
+keyer. A source's queue is 6 frames, 2 for a flattened scene, whose pool is small.
+
+**Cost follows what is visible.** Every key is composed within its rectangles over a copy of the
+program while they cover under 60 % of the canvas, in up to `min(16, K + 1)` launches whose tables
+hold only the layers that reach them. Within a launch, a tile of a blended layer whose source
+pixels are all transparent is skipped (alpha occupancy, `AvpRectLayer::occ`): the keyer reduces a
+source's alpha to one byte per 32x16 pixels when its frame changes and the key covers at least an
+eighth of the canvas (`alpha_occupancy`, about 0.008 ms per 1080p page), and the culling test grows
+each tile's source footprint by what the layer's filter reaches, so the output is the same byte for
+byte (`tests/cuda/test_rect_occupancy.cu`: 1:1, 2:1, 1:1.5 and 8:1 under bilinear, area, 8 samples
+and the cubic, packed and alpha layers, NV12 and P010, one launch and viewports). Only the entries
+that draw blended layers test it; the lean YUV entries are unchanged.
+
+**Budget instead of a number of keys** (`key_budget.py`, checked when a show is parsed and when
+Setup applies one). The estimate is in megapixels: per key, its rectangle's area (a combo: the
+share of it its items cover) times a cost by how the source is sampled, 1.5x when scaled, 2x under
+a filter other than bilinear, plus 0.004 ms a key and the program copy, all times `gpu_factor`
+(default 3, an L4-class GPU; to be replaced by measured L4 coefficients). It is checked with every
+key on against `dsk.budget_ms` (a tenth of the frame period): over it, a show of more than four keys
+is refused naming the estimate, one of four or fewer builds with a warning.
+
+| sampled as | ms per Mpx, RTX 5080, 1:1, drawn whole |
+| --- | --- |
+| a browser page (texture over its DMA-BUF) | 0.035 |
+| packed RGBA in device memory (NDI, an uploaded clip) | 0.027 |
+| an alpha layer (a flattened scene, a converted clip) | 0.030 |
+
+**Measured** (`tests/cuda/bench_keyer.cu`, 1080p, RTX 5080 shared with a running desktop mixer at
+13-18 % utilisation; medians of five paced runs of 200 frames):
+
+| row (median ms) | NV12 SDR | P010 PQ |
+| --- | --- | --- |
+| program only, a 1:1 YUV blit / the program copy | 0.019 / 0.011 | 0.019 / 0.011 |
+| 4 full-canvas, mostly transparent pages, one launch | 0.159 | 0.268 |
+| the same with occupancy | **0.078** | 0.190 |
+| occupancy reduction of one page | 0.008 | 0.008 |
+| reference A: ticker, lower third, 2 bugs as 4 separate keys (copy + 4 rectangles) | 0.047 | 0.096 |
+| reference B: the 4 as one combo, flatten per content rectangle (lean entry) | 0.035 | 0.082 |
+| reference B: flatten with the full flatten pair, before the lean entry | 0.057 | 0.129 |
+| reference B: key, copy + 4 content rectangles | **0.036** | **0.036** |
+| reference B: flatten + key | **0.056** | **0.106** |
+| C: 4 full-canvas alpha clips as 4 keys | 0.148 | 0.183 |
+| C: the same with occupancy | **0.053** | **0.086** |
+| C: with occupancy and the 4 reductions a playing clip needs | 0.075 | 0.109 |
+| C: as one combo, flatten + reduction + key | 0.092 | 0.128 |
+
+Milestone acceptance, all met on this run: 4 full-canvas pages with occupancy at most 0.12 ms
+(0.217 ms before the slots and the culling, design measurement); B's key pass at most A's; B's
+total at most A + 0.02 ms (0.056 against 0.067; P010 0.106 against 0.116); C with occupancy at
+most half of C without (0.053 against 0.148). The lean flatten entry
+(`composite_planes_flatten_lean`, both planes, no filters or transforms; the host picks it for an
+alpha canvas whose layers are bilinear and untransformed) is what brings B within A + 0.02 ms: with
+the full pair the flatten alone cost more than the four separate keys.
+
+A combo's key pass is cheaper than separate keys because its graphics were converted to the
+canvas format once, in the flatten pass; on P010 PQ that conversion is most of the flatten's cost.
+Full-canvas clips are cheapest kept as separate keys with occupancy (0.075 ms against 0.092 as a
+combo); a combo of them pays off when it is used more than once a tick (`bench_flatten.cu`: N uses,
+inline against flattened). L4 numbers are still to be measured; until then the budget assumes 3x.
+
 ## AUX bus follower
 
 Every AUX bus (`demos/mixer/docs/config.md`, `aux_buses`) has a

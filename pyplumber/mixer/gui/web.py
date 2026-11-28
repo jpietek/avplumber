@@ -33,6 +33,13 @@ mixer needs no HTTP server of its own and the pages need no build step:
                         {"command": "dsk", "keys": [...], "on": true|false | "toggle": true, ...}
                         {"command": "dsk", "keys": [...], "prepare": true}: the keys that switch with the
                         next background transitions (Next Transition), on the transition's own clock
+                        {"command": "dsk", "key": ..., "source": id, "swap"?: "ready"|"cut", "timeout_ms"?: n}
+                        switches a key to another of the keyer's sources (settings "dsk_sources"); an on-air
+                        key keeps the old one until the new one has a frame (its row's "pending_source")
+                        {"command": "dsk", "key": ..., "dst"|"position"|"scale"|"fit"|"crop"|"pad"|"rotation"|
+                        "pivot"|"flip_h"|"flip_v"|"filter"|"opacity": ..., "label"?: text} places or names a key
+                        {"command": "item", "scene": ..., "item": ..., "on"?: bool, "opacity"?: 0..1}: an item of
+                        a scene (a combo key's, listed in its row's "items") in or out, as mixer.item
                         {"command": "ftb", "on": true|false | "toggle": true, "fade_seconds"?: s, "curve"?: ...}
                         fades the keyed program (not the clean feed) to black and back
                         {"command": "lever", "position": 0..1, "duration_sec"?: s, "curve"?: ..., "color"?: ...,
