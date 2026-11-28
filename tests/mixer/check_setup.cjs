@@ -11,7 +11,8 @@ const { chromium } = require('playwright');
   try {
     const page = await browser.newPage();
     const errors = [], submissions = [];
-    let initialSettings = null, rejectApply = false, phase = 'idle';
+    // showCounts: the running show's counts (status.show_counts, setup_runtime.show_counts), when the backend has them.
+    let initialSettings = null, showCounts = undefined, rejectApply = false, phase = 'idle';
     // The live show's own aux buses (Program preview and Multiviewer) and a Janus API for extra ones.
     const ownAux = [{id: 'mv', label: 'Program preview', full_rate: false}, {id: 'mv2', label: 'Multiviewer', full_rate: false}];
     let auxStatus = {aux_buses: ownAux, janus_api: true};
@@ -38,13 +39,13 @@ const { chromium } = require('playwright');
           submissions.push(route.request().postDataJSON());
           if (rejectApply) return route.fulfill({status: 400, json: {error: 'Rejected by fixture'}});
         }
-        return route.fulfill({json: {phase, message: 'Ready', settings: initialSettings,
+        return route.fulfill({json: {phase, message: 'Ready', settings: initialSettings, show_counts: showCounts,
           instance_type: instanceType, profile: profiles[instanceType], ...auxStatus, ...demoStatus}});
       }
       return route.fulfill({contentType: 'text/html', body: html});
     });
-    const reset = async (settings = null) => {
-      initialSettings = settings;
+    const reset = async (settings = null, counts = undefined) => {
+      initialSettings = settings; showCounts = counts;
       await page.goto('http://mixer.test/setup/');
       await page.waitForFunction(() => !document.getElementById('apply').disabled);
     };
@@ -507,40 +508,82 @@ const { chromium } = require('playwright');
     assert.equal(keyed.weights.reduce((a,b)=>a+b,0),keyed.source_count);
     await reset({...low,weights:low.weights.slice(0,9)});
     assert.deepEqual((await apply()).weights,low.weights);
-    // A show set up with more sources than its 8-bit 4:2:2 canvas takes: recipe_for lowers source_count and
-    // keeps the weights, now proportions. The page loads the counts the planner made from them (two alpha
-    // clips keyed by two rows), not the Balanced mix, which has none: nothing to apply on load.
-    const scaled = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c', [
+    // Shows the planner built (recipe_for, as the backend serves them: saved settings and show_counts). The page
+    // loads each show's own counts, has nothing to apply on load and applies the same counts, whatever its own
+    // allocation of the saved weights (an exact .5 tie rounds apart: Python's sum is compensated) or budget order,
+    // and names what Apply removes from the running show by its real counts.
+    const shows = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c', [
       'import json',
       'from demos.mixer import gpu_spec, setup_runtime as sr',
-      'from demos.mixer.instance_profiles import geforce_profile',
-      'p = geforce_profile(gpu_spec.GpuSpec("GPU", "12.0", 16303, 11200, 2, 2, True))',
-      's = {**sr.desktop_preset(96, p), "fps": 25, "bit_depth": 8, "chroma": "422", "source_count": 92,',
-      '     "weights": [40, 0, 0, 20, 16, 8, 0, 0, 0, 8], "alpha_format": "prores4444",',
-      '     "dsk": ["lower_third", "ticker", "bug_left", "bug_right"], "clean_feed": True,',
-      '     "dsk_keys": [{"source": "alpha:0", "place": "lower_third", "on": False}, {"source": "alpha:1", "place": "bug_right", "on": False}]}',
-      'saved = sr.recipe_for(p, s)["setup"]',
-      'counts = sr.source_counts(sr.for_mode(p, 8, "422"), saved["source_count"], saved["weights"], 25, len(saved["dsk"]))',
-      'print(json.dumps({"profile": p, "saved": saved, "counts": counts}))'].join('\n')],
+      'from demos.mixer.instance_profiles import INSTANCE_PROFILES, InstanceType, geforce_profile',
+      'big = geforce_profile(gpu_spec.GpuSpec("GPU", "12.0", 16303, 11200, 2, 2, True))',
+      'small = geforce_profile(gpu_spec.GpuSpec("GPU", "12.0", 16303, 3000, 2, 2, True))',
+      'plain, t4 = INSTANCE_PROFILES[InstanceType.GEFORCE], INSTANCE_PROFILES[InstanceType.TESLA_T4]',
+      'keys = [{"source": "alpha:0", "place": "lower_third", "on": False}, {"source": "alpha:1", "place": "bug_right", "on": False}]',
+      'test = {"fps": 25, "bit_depth": 8, "chroma": "422", "source_count": 92, "weights": [40, 0, 0, 20, 16, 8, 0, 0, 0, 8],',
+      '        "dsk": ["lower_third", "ticker", "bug_left", "bug_right"], "clean_feed": True, "dsk_keys": keys}',
+      'def show(profile, **s):',
+      '    recipe = sr.recipe_for(profile, {**sr.desktop_preset(96, profile), "dsk": [], "clean_feed": False, **s})',
+      '    return {"profile": profile, "saved": recipe["setup"], "counts": sr.show_counts(recipe)}',
+      'user = [40, 0, 0, 0, 16, 8, 0, 0, 0, 8]',
+      'print(json.dumps({',
+      '  "scaled": show(big, **test),',   // the test show: capped total, weights saved as proportions
+      '  "exact": show(plain, **test),',  // weights that sum to source_count, alpha and v210 capped by the planner
+      '  "tie": show(plain, fps=25, bit_depth=10, chroma="420", source_count=12, weights=user, dsk_keys=[keys[1]]),',
+      '  "t4": show(t4, fps=25, bit_depth=8, chroma="420", source_count=30, weights=user),',
+      '  "shrunk": [show(big, fps=25, bit_depth=8, chroma="420", source_count=n, weights=[40, 0, 0, 0, 16, 8, 0, 0, 0, 8])',
+      '             for n in (12, 92)],',
+      '  "small": small}))'].join('\n')],
       {cwd: path.join(__dirname, '../..')}));
-    assert.notEqual(scaled.saved.weights.reduce((a,b)=>a+b,0),scaled.saved.source_count,'the fixture saves proportions');
-    assert.equal(scaled.counts[9],scaled.profile.alpha_clips[25],'the planner caps the alpha clips at the desktop CPUs');
-    profiles.geforce=scaled.profile;
-    await reset(scaled.saved);
-    await page.waitForFunction(()=>document.getElementById('change-heading').textContent==='Changes to apply');
-    assert.ok(await pending.isHidden(),`no change on load: ${await text('change-list')}`);
-    assert.deepEqual(await page.locator('#source-controls input[type=number]').evaluateAll(f=>f.map(i=>Number(i.value))),
-      [0,1,4,2,3,6,5,7,8,9].map(i=>scaled.counts[i]),'the form shows the planner’s counts');
-    assert.ok(await page.locator('#source-removal').isHidden());
+    // The form's counts by type index (the fields are in sourceGroups order).
+    const formCounts = () => page.evaluate(()=>types.map(t=>Number(document.getElementById(`count-${t.id}`).value)));
+    const names = await page.evaluate(()=>types.map(t=>t.name));
+    const loadShow = async ({profile, saved, counts}) => {
+      profiles.geforce = profile;
+      await reset(saved, counts);
+      await page.waitForFunction(()=>document.getElementById('change-heading').textContent==='Changes to apply');
+    };
+    assert.notEqual(shows.scaled.saved.weights.reduce((a,b)=>a+b,0),shows.scaled.saved.source_count,'the fixture saves proportions');
+    assert.equal(shows.scaled.counts[9],shows.scaled.profile.alpha_clips[25],'the planner caps the alpha clips at the desktop CPUs');
+    assert.deepEqual(shows.exact.counts,[60,0,0,4,24,0,0,0,0,4],'the planner caps v210 and alpha and moves the rest');
+    assert.deepEqual(shows.tie.counts,[7,0,0,0,3,0,0,0,0,2],'the planner breaks the .5 tie for the alpha clips');
+    assert.deepEqual([shows.t4.counts[0],shows.t4.counts[5]],[18,3]);
+    for (const [name, built] of Object.entries({scaled: shows.scaled, exact: shows.exact, tie: shows.tie, t4: shows.t4})) {
+      await loadShow(built);
+      assert.ok(await pending.isHidden(),`${name}: no change on load: ${await text('change-list')}`);
+      assert.deepEqual(await formCounts(),built.counts,`${name}: the form shows the show's counts`);
+      assert.ok(await page.locator('#source-removal').isHidden(),`${name}: ${await text('source-removal')}`);
+      assert.equal(await text('error'),'',`${name}: the show's key rows are within its counts`);
+      const applied = await apply();
+      assert.deepEqual([applied.weights,applied.source_count],[built.counts,built.counts.reduce((a,b)=>a+b,0)],
+        `${name}: Apply keeps the show's counts`);
+    }
     // Lowering the clips below a key's flags the row, says what Apply would remove, and blocks it.
+    await loadShow(shows.scaled);
     await count('alpha').fill('1');
-    assert.equal(await text('source-removal'),`Apply removes sources the running show has: Alpha clip ${scaled.counts[9]} → 1.`);
+    assert.equal(await text('source-removal'),`Apply removes sources the running show has: Alpha clip ${shows.scaled.counts[9]} → 1.`);
     assert.equal(await page.locator('#dsk-rows select[aria-invalid="true"]').count(),1);
     assert.equal(await text('error'),'A key uses Alpha clip 2, which this setup does not have: add the source or remove the key.');
     assert.equal(await page.locator('#apply').isDisabled(),true);
     await page.locator('#dsk-rows .dsk-row').nth(1).locator('button').click();
     assert.equal(await text('error'),'');
-    assert.deepEqual((await apply()).dsk_keys,[scaled.saved.dsk_keys[0]]);
+    assert.deepEqual((await apply()).dsk_keys,[shows.scaled.saved.dsk_keys[0]]);
+    // A profile with lower limits than the one that built the show (a backend restarted with less VRAM free):
+    // every type the form has fewer of is named with the show's real count, in the review and the removal note.
+    for (const built of shows.shrunk) {
+      await loadShow({...built, profile: shows.small});
+      const form = await formCounts(), lost = built.counts.map((n,i)=>n>form[i]?i:-1).filter(i=>i>=0);
+      // 12 sources fit the smaller profile as they are; 92 do not.
+      assert.equal(lost.length>0,built.saved.source_count>12,`${built.counts} → ${form}`);
+      assert.equal(await text('source-removal'),lost.length?
+        `Apply removes sources the running show has: ${lost.map(i=>`${names[i]} ${built.counts[i]} → ${form[i]}`).join(', ')}.`:'');
+      const review = await page.locator('#pending-changes li').allTextContents();
+      for (const i of lost) assert.ok(review.includes(`${names[i]}: ${built.counts[i]} → ${form[i]}`),`${names[i]} in ${review}`);
+    }
+    // A backend without show_counts (a show adopted without a recipe) loads the saved weights as the page allocates them.
+    await loadShow({...shows.scaled, counts: undefined});
+    assert.ok(await pending.isHidden(),`no change on load: ${await text('change-list')}`);
+    assert.ok(await page.locator('#source-removal').isHidden());
     // The alpha DSK demo: a button loads its preset, the fixed show's controls lock, the setting
     // round-trips, and Generic show returns to the counts on the page.
     const alphaPreset = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c',

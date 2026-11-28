@@ -216,6 +216,15 @@ def source_counts(profile, total, weights, fps=25, reserved_browsers=0):
 
 
 
+def show_counts(recipe):
+    """The sources of each type a show built by recipe_for has (its inputs' weights, by SOURCE_TYPES; a recipe
+    saved before a type has none of it). setup.html loads, reviews and compares with these, never with the
+    saved weights allocated again: those are proportions once recipe_for lowered source_count, and the
+    profile the page has may not be the one that built the show."""
+    weights = {source["id"]: source["weight"] for source in recipe["inputs"]}
+    return [weights.get(kind, 0) for kind in SOURCE_TYPES]
+
+
 def recipe_for(profile, settings):
     """Accept only the bounded generic setup controls, never paths or commands; *profile* is the
     instance's entry in INSTANCE_PROFILES."""
@@ -473,6 +482,12 @@ class SetupRuntime(BaseSetupRuntime):
             status["desktop"] = self.desktop
         # Fixed demo shows the page offers on every instance type, with the settings that load them.
         status["demos"] = {"alpha_dsk": {"label": "Alpha DSK demo", "settings": alpha_dsk_preset(self.profile)}}
+        # The running show's counts, from the recipe of the settings shown (an Apply writes it before it
+        # publishes them; a show adopted without a recipe has none).
+        with suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            recipe = json.loads(self.recipe_path.read_text())
+            if status["settings"] is not None and self.normalize_settings(recipe["setup"]) == status["settings"]:
+                status["show_counts"] = show_counts(recipe)
         return status
 
     def _start(self, config):
