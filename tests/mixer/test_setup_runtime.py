@@ -36,7 +36,7 @@ def test_generic_setups_expand(tmp_path, count, fps):
     assert show['canvas']['fps'] == fps
 
 
-@pytest.mark.parametrize('changes', [{'source_count': 0}, {'scene_count': 0}, {'scene_count': 193}, {'fps': 24},
+@pytest.mark.parametrize('changes', [{'source_count': 0}, {'scene_count': 0}, {'scene_count': 193.0}, {'fps': 24},
     {'weights': [0] * 5}, {'weights': [True] * 5}, {'resolution': '../../file'}, {'command': 'id'},
     {'fps': 25.0}, {'fps': 29.97}, {'fps': '29.97'}, {'fps': '30'}, {'fps': '30000/1000'},
     {'bit_depth': 10.0}, {'browser_motion': 'unknown'}])
@@ -359,8 +359,10 @@ def test_setup_limits_in_both_modes(bit_depth, fps, maximum):
     assert recipe_for(T4, {**settings, "source_count": feasible})["source_count"] == feasible
     if feasible == maximum:   # above the limit the show is scaled down to it, not refused
         assert recipe_for(T4, {**settings, "source_count": maximum + 1})["source_count"] == maximum
+    # Scenes likewise, as the Setup page lowers its field.
+    assert recipe_for(T4, {**settings, "scene_count": 257})["scene_count"] == T4.get("max_scenes", 192)
     with pytest.raises(ValueError, match="scene_count"):
-        recipe_for(T4, {**settings, "scene_count": 257})
+        recipe_for(T4, {**settings, "scene_count": 0})
 
 
 def test_hdr_420_canvas_and_assets(tmp_path):
@@ -789,8 +791,7 @@ def test_256_scenes_expand(tmp_path):
     recipe = recipe_for(profile, {**DEFAULT_SETTINGS, "scene_count": 256})
     show, _, _ = prepare_demo.plan(recipe, tmp_path)
     assert len(show["scenes"]) == 256
-    with pytest.raises(ValueError, match="scene_count must be an integer from 1 to 256"):
-        recipe_for(profile, {**DEFAULT_SETTINGS, "scene_count": 257})
+    assert recipe_for(profile, {**DEFAULT_SETTINGS, "scene_count": 257})["setup"]["scene_count"] == 256
 
 
 def test_shutdown_reaps_killed_child_before_recovery(tmp_path, monkeypatch):

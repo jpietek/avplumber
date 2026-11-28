@@ -290,15 +290,16 @@ def recipe_for(profile, settings):
     if not isinstance(settings["clean_feed"], bool):
         raise ValueError("clean_feed must be a boolean")
     validate_keyed(settings["keyed_scenes"])
-    # Key pages are sources too: they take their share of the same budget. A show above the
-    # limit of its rate and canvas is scaled down to it, not refused: switching 110 SDR inputs
-    # at 30 fps to a 10-bit canvas keeps the mix at the capacity of the new mode.
+    # Key pages are sources too: they take their share of the same budget, as the pack's scenes take
+    # theirs of the scenes. A show above the limit of its rate and canvas is scaled down to it, not
+    # refused, as the Setup page lowers its fields: switching 110 SDR inputs at 30 fps to a 10-bit
+    # canvas keeps the mix at the capacity of the new mode. The recipe's "setup" holds what was built.
     limit = source_limit(profile, settings["fps"], settings["bit_depth"], settings["chroma"]) - len(dsk) - cost.sources
-    if type(settings["source_count"]) is int and settings["source_count"] > limit >= 1:
-        settings = {**settings, "source_count": limit}
     for key, maximum in (("source_count", limit), ("scene_count", profile.get("max_scenes", 192) - cost.scenes)):
         value = settings[key]
-        if type(value) is not int or not 1 <= value <= maximum:
+        if type(value) is int and value > maximum >= 1:
+            settings = {**settings, key: maximum}
+        elif type(value) is not int or not 1 <= value <= maximum:
             raise ValueError(f"{key} must be an integer from 1 to {maximum}")
     # 30: parse_aux_buses's cap on all buses. The NVENC budget bounds it further once the show's own
     # buses are known (SetupRuntime.apply).
@@ -595,6 +596,9 @@ class SetupRuntime(BaseSetupRuntime):
 
     def make_recipe(self, settings):
         recipe = recipe_for(self.profile, settings)
+        for key in ("source_count", "scene_count"):
+            if isinstance(settings, dict) and type(settings.get(key)) is int and recipe["setup"][key] < settings[key]:
+                log.info("Setup: %s lowered from %d to %d, the most this setup has room for", key, settings[key], recipe["setup"][key])
         # The operator's scene edits (web UI) stay across an Apply; an edit of a scene the new show
         # does not have is dropped when it is planned (prepare_demo.apply_scene_edits).
         with suppress(OSError, ValueError):

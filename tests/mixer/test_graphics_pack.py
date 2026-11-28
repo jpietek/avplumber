@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -271,11 +272,10 @@ def test_the_guest_lower_third_keeps_its_timing_in_seconds_at_every_rate():
 # ---------- the show at every rate, in the Setup budgets ----------
 
 def generic_with_pack(profile, total, fps, pack="on", **changes):
-    """Setup's desktop preset of *total* inputs with the graphics pack at *fps*."""
-    # The page lowers the preset's scenes to the maximum the pack leaves, as it does its sources.
-    scenes = profile["max_scenes"] - graphics_pack.cost(fps, pack == "gallery").scenes
+    """Setup's desktop preset of *total* inputs with the graphics pack at *fps*: its scenes lowered to
+    the most the pack leaves, as its sources are."""
     return demo_setup.recipe_for(profile, {**demo_setup.desktop_preset(total, profile), "fps": fps, "graphics_pack": pack,
-                                           "scene_count": scenes, "source_thumbnails": True, **changes})
+                                           "source_thumbnails": True, **changes})
 
 
 @pytest.mark.parametrize("fps", CANVAS_RATES)
@@ -378,18 +378,23 @@ def test_the_pack_reserves_its_decodes_and_cpu_and_the_show_stays_within_every_l
 
 def test_a_key_row_on_an_alpha_clip_the_pack_takes_the_room_of_is_refused_by_the_planner():
     # Four alpha clips at 25 fps on the GeForce; the pack's CPU decoding leaves three.
-    settings = {**demo_setup.desktop_preset(96, GEFORCE), "fps": 25, "dsk": [], "clean_feed": False, "source_count": 50, "scene_count": 100,
+    settings = {**demo_setup.desktop_preset(96, GEFORCE), "fps": 25, "dsk": [], "clean_feed": False, "source_count": 50,
                 "weights": [10, 0, 0, 0, 0, 0, 0, 0, 0, 40], "dsk_keys": [{"source": "alpha:3", "place": "full", "on": True}]}
     assert demo_setup.show_counts(demo_setup.recipe_for(GEFORCE, {**settings, "graphics_pack": "off"}))[9] == 4
     with pytest.raises(ValueError, match="^A key uses Alpha clip 4, which this setup does not have: add the source or remove the key$"):
         demo_setup.recipe_for(GEFORCE, {**settings, "graphics_pack": "on"})
 
 
-def test_the_scene_count_leaves_room_for_the_pack_scenes():
+def test_the_scene_count_leaves_room_for_the_pack_scenes(tmp_path, caplog):
     maximum = GEFORCE["max_scenes"] - graphics_pack.cost(25, True).scenes
-    demo_setup.recipe_for(GEFORCE, {**demo_setup.alpha_dsk_preset(GEFORCE), "scene_count": maximum})
-    with pytest.raises(ValueError, match=f"scene_count must be an integer from 1 to {maximum}"):
-        demo_setup.recipe_for(GEFORCE, {**demo_setup.alpha_dsk_preset(GEFORCE), "scene_count": maximum + 1})
+    assert demo_setup.recipe_for(GEFORCE, {**demo_setup.alpha_dsk_preset(GEFORCE), "scene_count": maximum})["scene_count"] == maximum
+    # Above it the scenes are lowered to it, as the Setup page lowers its field, and the log says so.
+    runtime = demo_setup.SetupRuntime(tmp_path, tmp_path / "demo.json", SimpleNamespace(port=7777), InstanceType.TESLA_T4)
+    maximum = T4.get("max_scenes", 192) - graphics_pack.cost(25, True).scenes
+    with caplog.at_level("INFO", logger="setup"):
+        built = runtime.make_recipe({**demo_setup.alpha_dsk_preset(T4), "scene_count": maximum + 1})
+    assert built["scene_count"] == built["setup"]["scene_count"] == maximum
+    assert f"scene_count lowered from {maximum + 1} to {maximum}" in caplog.text
 
 
 def test_setup_offers_the_demo_preset_and_saved_demo_settings_load_as_it(tmp_path):
