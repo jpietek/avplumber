@@ -35,6 +35,11 @@ mixer needs no HTTP server of its own and the pages need no build step:
                         next background transitions (Next Transition), on the transition's own clock
                         {"command": "ftb", "on": true|false | "toggle": true, "fade_seconds"?: s, "curve"?: ...}
                         fades the keyed program (not the clean feed) to black and back
+                        {"command": "item", "scene": ... | "bus": "pgm"|"pvw", "item": ..., "on"?: bool,
+                        "opacity"?: 0..1, "fade_seconds"?: s, "curve"?: ...}
+                        an upstream key (a named scene item) on or off, faded, or its opacity: the state
+                        belongs to the scene, so it shows alike on Program, Preview and AUX cells; "bus"
+                        names the scene on that bus now; /api/state carries "scene_keys" (mixer.scene_keys_status)
                         {"command": "lever", "position": 0..1, "duration_sec"?: s, "curve"?: ..., "color"?: ...,
                         "wipe_file"?: path, "t_ms"?: ms, "seq"?: n, "client"?: id}
                         the lever arm (T-bar) for a panel, a MIDI fader or this page: from the end it rests

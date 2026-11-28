@@ -115,6 +115,10 @@ def parse_item(it: Any, where: str, sources: Dict[str, Any], *, canvas: Tuple[in
     blend = it.get("blend", blend_default(source))
     if not isinstance(blend, bool):
         raise C.ConfigError(f"{where}: blend must be a boolean")
+    if blend and not source.has_alpha:
+        # The compositor would draw it opaque anyway: said here, not left to look like a key.
+        raise C.ConfigError(f"{where}: blend needs a source with alpha, and '{source.id}' has none "
+                            "(declare \"alpha\" on it, or leave blend out)")
     rotation, pivot = C._rotation(it, where)
     debug = it.get("debug", False)
     if not isinstance(debug, bool):

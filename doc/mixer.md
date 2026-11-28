@@ -1077,6 +1077,49 @@ last timed change keyed by its node name, for a script polling the status
 alone (`tests/mixer/cut_spam.py` reports them per kind, `late` counting
 reachable misses only).
 
+## Upstream keys
+
+An upstream key is a scene item that blends a source with alpha (`blend`, on by default for a
+source declared with `alpha` and for a flattened scene; a browser page keys only when its item
+says so). It is a layer of its scene like any other, so whichever compositor draws the scene draws
+the key: both scene slots, AUX and multiview cells, thumbnail banks. It therefore cuts, fades,
+dips and wipes with its scene, and a move glides a key that both scenes have, paired by source
+like every layer (an item's `id` is control identity only: it is sent as `fade_key`, never as
+`move_id`, so naming a key does not turn a glide into a fade). A key in one scene only fades or
+cuts by `move_unmatched`. `blend` on a source without alpha is refused when the show is parsed:
+the compositor would draw it opaque.
+
+**State belongs to the scene.** A key's on/off, fade and opacity are kept under
+`<scene>/<item>` (`mixer.item`, "Flattened scenes" above, `src/mixer/primitives/layer_fades.hpp`)
+by every compositor, whether or not it draws the scene now. The two slots swap Program and
+Preview on every take; a state kept per slot or per bus would depend on where the scene lands. So
+a key switched on Program stays on when the scene goes to Preview and comes back in the other
+slot, and AUX cells showing the scene show it the same (a bus starts a fade at its next tick, so
+buses may differ by a frame at its start). `mixer.item {"bus": "pgm" | "pvw", "item"}` resolves
+the bus to the scene on it at that moment (the output selector's object `scenes`, the
+orchestrator's `pgm_scene` and `pvw_scene`, as `mixer.status` names them) and then acts on that
+scene's key. A key switched on Program mixes in its slot: no take, Preview stays as it is.
+
+`settings.scene_keys` lists every scene's keys; `mixer.scene_keys_status` (polled, not logged)
+adds `on`, `opacity` and `level` (the compositors' fade level) and a `revision` for the scene
+redefinitions to come. The web page's Scene keys card shows the keys of the Preview and Program
+scenes; a switch fades at the card's rate (Shift cuts) and names the scene, not the bus, so a take
+between the poll and the click cannot switch another scene's key of the same name. Keyed scenes
+are a filter group of their own ("Keyed"); their tiles and the AUX cells showing them carry the
+first key's badge and the number of keys.
+
+**Kinds.** Every alpha input arrives as one of the compositor's layer kinds: browser pages as
+premultiplied BGRA textures, NDI with alpha and the fallback chain as packed RGBA, alpha clips,
+stills, sequences and key and fill pairs as packed BGRA or, with `canvas.alpha_layer: "yuva"`, as
+the alpha layer, and flattened scenes as the alpha layer. The kernel blends each kind in the
+canvas's own code space (`tests/cuda/smoke_scene_keys.py` keys each at 1:1 and half size through
+cut, fade, wipe and move). Setup's "Keyed scenes" (Scene mix) builds keyed scenes over one video
+background from every source with alpha, the pages or the alpha clips, with one to three keys
+named `key1`.. placed over the whole canvas or in the top corners.
+
+Not yet: swapping a key's source or moving it while the show runs (a scene redefinition, refused
+on shows with AUX buses), and applying such an edit to Program.
+
 ## Zero-copy contract
 
 The generic demo's production video-frame path stays in CUDA memory from

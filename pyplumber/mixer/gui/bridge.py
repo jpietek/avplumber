@@ -318,6 +318,9 @@ class MixerBridge:
                                   if bus.get("id") in static["aux_layouts"] else bus for bus in buses]
         if state["settings"].get("dsk_keys"):
             state.update(self.keys(timeout))
+        if state["settings"].get("scene_keys"):
+            # Upstream keys' on, opacity and level per scene, which the same scene shows on every bus.
+            state["scene_keys"] = json.loads(self.command("mixer.scene_keys_status", timeout) or "{}")
         if state["settings"].get("audio_sources"):
             state["audio_gain"] = self.audio_gain(timeout)
         if state["settings"].get("audio_processors"):
@@ -325,12 +328,12 @@ class MixerBridge:
         return state
 
     def take(self, request: dict):
-        """Returns the mixer's answer to an aux, aux_layout, aux_page or dsk command; for a take, whether it was sent
+        """Returns the mixer's answer to an aux, aux_layout, aux_page, dsk or item command; for a take, whether it was sent
         (False when a newer program take superseded it unsent)."""
         command = request.get("command")
         if command == "lever":
             return self.lever(request)
-        if command in ("dsk", "ftb", "audio_gain", "audio_processor", *AUX_COMMANDS):
+        if command in ("dsk", "ftb", "item", "audio_gain", "audio_processor", *AUX_COMMANDS):
             payload = {k: v for k, v in request.items() if k != "command"}
             try:
                 result = json.loads(self.command(f"mixer.{command} " + json.dumps(payload)) or "{}")

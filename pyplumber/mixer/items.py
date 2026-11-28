@@ -6,6 +6,9 @@ multiviews and flattened scenes draw the same scenes. So this module is the one 
 the state and sends every compositor of the mixer the same command, and each keeps the whole map
 (``layer_fades``, src/mixer/primitives/layer_fades.hpp) whether or not it draws that scene now.
 The downstream keyer is not among them: a key's own on/off is the keyer's.
+
+A command may name the bus instead of the scene (``{"bus": "pgm"}``): it acts on the scene on that
+bus at that moment, so an upstream key switched on Program stays on with its scene after a take.
 """
 from __future__ import annotations
 
@@ -13,7 +16,11 @@ import json
 import threading
 from typing import Any, Dict, List
 
-from .config import ConfigError, fade_curve, key_fade_seconds
+from .config import ConfigError, fade_curve, key_fade_seconds, scene_keys
+
+# mixer.item {"bus"}: the bus, and the scene mixer.status names as on it. Preview is the scene the
+# operator sees there (after a take, the one that left Program), not only one loaded warm.
+BUSES = {"pgm": "pgm_scene", "pvw": "pvw_scene"}
 
 
 class ItemStates:
@@ -38,12 +45,33 @@ class ItemStates:
                 pass
         return took
 
+    def on_air(self) -> Dict[str, str]:
+        """The scenes on the buses now, {"pgm_scene", "pvw_scene", ...}, as the mixer's output
+        selector reads them from the orchestrator's state."""
+        return self.avp.node(self.mixer._n("out_sel")).getObject("scenes")
+
+    def _bus_scene(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """*request* with its ``bus`` resolved to the scene on that bus at this moment. The state
+        it then changes is that scene's, as with ``scene``: it stays with the scene through takes,
+        wherever the scene is drawn next, and does not move to the scene that comes to the bus."""
+        if "bus" not in request:
+            return request
+        if "scene" in request or request["bus"] not in BUSES:
+            raise ConfigError("mixer.item: bus is pgm or pvw, in place of scene")
+        scene = self.on_air().get(BUSES[request["bus"]], "")
+        if not scene:
+            raise ConfigError(f"mixer.item: no scene is on {request['bus'].upper()}")
+        return {**request, "scene": scene}
+
     def set(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """{"scene", "item", "on"?, "opacity"?, "fade_seconds"?, "curve"?} or {"scene", "item",
-        "reset": true}. `on` fades the item in or out over `fade_seconds` (the show's key fade
-        unless given; 0 cuts); `opacity` (0..1) applies at once, a slider sends steps; `reset`
-        returns the item to what the show describes. {"resync": true} sends every compositor the
-        whole state again, without fades, for one that started after a command."""
+        "reset": true}; {"bus": "pgm" | "pvw"} in place of `scene` names the scene on that bus.
+        `on` fades the item in or out over `fade_seconds` (the show's key fade unless given; 0
+        cuts); `opacity` (0..1) applies at once, a slider sends steps; `reset` returns the item to
+        what the show describes. {"resync": true} sends every compositor the whole state again,
+        without fades, for one that started after a command."""
+        bus = request.get("bus")
+        request = self._bus_scene(request)
         if request.get("resync"):
             with self.lock:
                 nodes: List[str] = []
@@ -57,7 +85,7 @@ class ItemStates:
             if request.get("reset"):
                 self.state.pop(key, None)
                 nodes = self._send({"key": key, "reset": True})
-                return self._row(key, nodes)
+                return {**self._row(key, nodes), **({"bus": bus} if bus else {})}
             command: Dict[str, Any] = {"key": key}
             if "on" in request:
                 if not isinstance(request["on"], bool):
@@ -77,7 +105,7 @@ class ItemStates:
                 raise ConfigError("mixer.item needs on, opacity or reset")
             nodes = self._send(command) if len(command) > 1 else list(self.mixer.compositors)
             self.state.setdefault(key, {}).update({k: command[k] for k in ("on", "opacity") if k in command})
-            return self._row(key, nodes)
+            return {**self._row(key, nodes), **({"bus": bus} if bus else {})}
 
     def _row(self, key: str, nodes: List[str]) -> Dict[str, Any]:
         scene, item = key.split("/", 1)
@@ -99,3 +127,33 @@ class ItemStates:
             return [{"id": key.split("/", 1)[1], "source": item.source, **{k: v for k, v in self._row(key, self.mixer.compositors[:1]).items()
                                                                           if k in ("on", "opacity", "level")}}
                     for key, item in self.described.items() if key.split("/", 1)[0] == scene_id]
+
+    def scene_keys_status(self) -> Dict[str, Any]:
+        """``mixer.scene_keys_status`` (polled): every scene's upstream keys (config.scene_keys)
+        with their state now: on, opacity and level, the same on every bus that draws the scene.
+        `revision` counts scene redefinitions, none in this version."""
+        try:   # one read of the map for every key: each compositor holds all of it
+            levels = {row["key"]: row.get("level") for node in self.mixer.compositors[:1]
+                      for row in self.avp.node(node).getObject("layer_fades")}
+        except Exception:   # not started yet: the description answers
+            levels = {}
+        scenes = {}
+        with self.lock:
+            for scene, rows in scene_keys(self.cfg).items():
+                scenes[scene] = []
+                for row in rows:
+                    key = f"{scene}/{row['id']}"
+                    if row["id"]:
+                        on = self._on(key)
+                        row = {**row, "on": on, "opacity": row["opacity"] * self.state.get(key, {}).get("opacity", 1.0),
+                               "level": levels.get(key) if levels.get(key) is not None else (1.0 if on else 0.0)}
+                    scenes[scene].append(row)
+        return {"revision": 0, "scenes": scenes}
+
+
+def register_item_commands(avp, mixer, cfg) -> ItemStates:
+    """``mixer.item`` and ``mixer.scene_keys_status`` (polled, not logged); returns their state."""
+    items = ItemStates(avp, mixer, cfg)
+    avp.registerControlCommand("mixer.item", lambda arg: json.dumps(items.set(json.loads(arg))) + "\n", True)
+    avp.registerControlCommand("mixer.scene_keys_status", lambda _arg: json.dumps(items.scene_keys_status()) + "\n", True, True)
+    return items
