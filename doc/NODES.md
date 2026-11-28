@@ -1576,16 +1576,13 @@ Parameters:
     `0` is that filter's default bicubic, which weighs only the two inner taps
     per axis (Hermite), `0.5` is Catmull-Rom. Packed RGB(A) sources (linear or
     DMA-BUF textures) are filtered before their conversion to YUV, on
-    alpha-premultiplied colour, so transparent edges do not darken. Without a
-    transform, under `area` a chroma sample of an opaque layer is one area
-    sample over its block's whole source area, which reads the same source
-    pixels as one sample per luma position. Under 8 samples it is likewise one
-    8-sample mean over the block's area: a quarter of the samples its four
-    luma positions take, and a quarter of the work (half of each on 4:2:2), so
-    fine colour detail aliases more in chroma than in luma. The other filters,
-    a layer that blends by its alpha (whose straight colour is converted
-    before it is weighted) and every filter on a transformed layer sample each
-    luma position of the block.
+    alpha-premultiplied colour, so transparent edges do not darken. A chroma
+    sample is the mean of its block's luma positions, each sampled with the
+    layer's filter like a luma sample, under every filter, so colour detail is
+    filtered as finely as luma. (An opaque layer under `area` on an SDR canvas,
+    without a transform, gets that mean from one area sample holding the taps
+    of all the block's positions, which saves the work around the taps and
+    differs only in float rounding.)
     The GPU's texture unit can blend the four texels of a `multisample` or
     `area` tap in one fetch: the taps of a 4-byte packed layer that is opaque,
     or blended with premultiplied alpha (a DMA-BUF texture through the texture
@@ -1601,9 +1598,13 @@ Parameters:
     HLG canvas nor a PQ or HLG YUV source) and for a layer that shrinks by 2:1
     or more on either axis (a transformed layer: by its footprint). Measured
     there by `tests/cuda/test_rect_filters.cu` on noise, thin strokes and
-    one-pixel checkers: one code at most from the exact taps, 0.27 on average
-    in the worst case (a one-pixel checker), and two codes on a one-pixel
-    checker rotated or cropped at sub-pixel positions. Below 2:1 a sample has
+    one-pixel checkers, at shrinks from 2:1 to 15:1: one code at most from the
+    exact taps, and two codes on a one-pixel checker rotated or cropped at
+    sub-pixel positions. How many samples land on the other code depends on
+    the picture: 0.3 to 1.5 % of a page of thin strokes, 1 to 3.5 % of packed
+    noise, 6 % of YUV noise under `area`, up to 23 % of a one-pixel checker
+    and 26 % of one rotated (0.26 codes on average, the worst case).
+    Below 2:1 a sample has
     few taps and their errors cancel less (two codes on an 8-bit canvas,
     thirteen under `linear_light`), and on a 10-bit canvas the same share of
     the range is four times the codes (six 10-bit codes measured), so 10-bit
@@ -1631,9 +1632,11 @@ Parameters:
     1920x1080 bank of 64 such pages under `area`: 0.84 ms either way on an
     RTX 5080; under `multisample` a quarter more), where the rule above lets
     the unit take the taps; the weights' rounding is then an error in linear
-    light, which sRGB enlarges near black: within the rule up to two 8-bit
-    codes (0.12 on average), outside it a dark sample next to a white texel
-    was 13 codes off. Layers with alpha and linear buffers (whose filtering
+    light, which sRGB enlarges near black: within the rule a dark stroke on a
+    white page was up to six 8-bit codes off at 2.5:1 under 4 samples and
+    three under `area` (two at shrinks such as 2, 3 or 8:1, whose taps fall on
+    fractions of a texel that 8 bits hold exactly; 0.12 codes on average at
+    most), outside it a dark sample next to a white texel was 13 codes off. Layers with alpha and linear buffers (whose filtering
     texture is not used under this setting) convert every texel in the kernel,
     which costs about three times the plain filter (the same bank of keys:
     11 ms instead of 3.3 ms). A frame with such a layer is drawn by an entry of
