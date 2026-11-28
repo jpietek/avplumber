@@ -286,11 +286,6 @@ protected:
         avp::timeline::Scope issue("issue");
         CUstream stream = draw_.stream();
 
-        av::VideoFrame outf = acquire_canvas_ ? acquire_canvas_()
-                                       : avp::mixer::canvasFrame(out_frames_ref_.get(), type_);
-        // isValid(), not isNull(): a default-constructed frame is allocated, only empty.
-        if (!outf.isValid()) throw avp::mixer::NoCanvasFrame("every frame of the node's own pool is in use");
-
         bool configured_changed = false;
         std::vector<LayerSpec> layers = mergeLayersForTick(metadata_src, configured_changed);
         adjustLayers(layers, pts, sources);
@@ -302,7 +297,8 @@ protected:
         const CudaRectDraw::Canvas &cv = draw_.canvas();
         std::vector<DrawOp> ops = avp::mixer::resolveDrawOps(sources, layers, cv.width, cv.height, cv.sw_fmt);
         if (av::VideoFrame same = unchangedOutput(ops); same.isValid()) {
-            // Nothing is queued: the canvas frame taken above goes back to its pool as it was.
+            // Nothing is queued and no canvas frame is taken: a node whose every pool frame is held
+            // downstream still repeats its unchanged picture.
             same.setPts(pts);
             issue_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - waited).count();
             gpu_wait_ns_ = hand_off_ ? std::chrono::duration_cast<std::chrono::nanoseconds>(waited - started).count() : 0;
@@ -322,6 +318,10 @@ protected:
                 logged_at_ = waited;
             }
         }
+        av::VideoFrame outf = acquire_canvas_ ? acquire_canvas_()
+                                       : avp::mixer::canvasFrame(out_frames_ref_.get(), type_);
+        // isValid(), not isNull(): a default-constructed frame is allocated, only empty.
+        if (!outf.isValid()) throw avp::mixer::NoCanvasFrame("every frame of the node's own pool is in use");
         setCanvasColor(outf.raw());
         // From the first launch on, a kernel may be reading the source frames. On an exception
         // the playout that owns them can go first, and a decoder reuses its surfaces at once.
