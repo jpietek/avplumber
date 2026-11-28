@@ -144,6 +144,8 @@ private:
     const int max_layers_;
     const size_t max_viewports_;
     AVCUDADeviceContext *cuda_dev_ = nullptr;
+    struct SharedModule;
+    std::shared_ptr<SharedModule> shared_module_;   // the kernels' module, one per CUDA context (ensureKernels)
     CUmodule module_ = nullptr;
     CUfunction composite_kernel_ = nullptr;       // full: YUV, promote and RGB(A) layers
     CUfunction composite_yuv_kernel_ = nullptr;   // lean: no packed-RGB layers in the table
