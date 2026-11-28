@@ -9,7 +9,8 @@
 // the last tile of the page or at its button, stays inside the window at every size, with long labels and many items,
 // its body scrolling what does not fit and nothing in it wider than the card. The 192-input show with the graphics pack
 // in the operator's window (1440x790 CSS px at 250 %): no page scroll, the Graphics filter among chips that fit their
-// row, the pack's upstream-keyed scenes under Graphics, its eleven keys within the Keys card's pages.
+// row, the pack's upstream-keyed scenes under Graphics, its eleven keys within the Keys card's pages, each scene's label
+// readable beside its badges and key marks.
 const assert = require('node:assert/strict');
 const {launch, openPage, alphaDemoShow, packShow} = require('./page_fixture.cjs');
 
@@ -235,6 +236,15 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
       const shown = () => page.evaluate(() => shownIds);
       assert.deepEqual([...await shown()].sort(), Object.keys(show.state.settings.scene_info).sort());
       assert((await shown()).includes('gfx_l3_upstream') && (await shown()).includes('gfx_l3_upstream_live'));
+      // Each label before its badges: at least LABEL_MIN px of it (or all of a shorter one), badges as icons or in the
+      // hover where there is no room, and nothing out of its tile.
+      const labels = await page.evaluate(() => [...$('scenes').children].filter((t) => t.querySelector('.scene-badge')).map((t) => {
+        const label = t.children[1], right = t.getBoundingClientRect().right;
+        return {id: t.dataset.scene, shown: label.clientWidth, whole: label.scrollWidth, least: LABEL_MIN, badges: t.className,
+                inside: [...t.children].every((c) => !c.checkVisibility() || c.getBoundingClientRect().right <= right + 0.5)};
+      }));
+      assert(labels.length === 5 && labels.some((l) => l.id === 'gfx_l3_upstream_live'), JSON.stringify(labels));
+      for (const l of labels) assert(l.shown >= Math.min(l.least, l.whole) && l.inside, `a cut scene label: ${JSON.stringify(l)}`);
       await page.locator('#chips button[data-focus="keyed"]').click();
       assert((await shown()).length === 32 && !(await shown()).some((id) => id.startsWith('gfx_')));
       m = await room();

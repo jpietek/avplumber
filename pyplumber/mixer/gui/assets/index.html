@@ -451,6 +451,14 @@
   .tile > .nm { font: 500 12.5px var(--mono); }
   .tile .lbl-name { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .scene-badge { font: 700 9px var(--mono); color: var(--faint); border: 1px solid var(--edge); border-radius: 4px; padding: 0 3px; flex: none; }
+  /* The label comes first (fitTileLabels): where it would show too little, the badges become their icons, then go;
+     the tile's hover still names them. */
+  .scene-badge .ic { display: none; width: 12px; height: 12px; }
+  .tile.compact { gap: 5px; }
+  .tile.compact .scene-badge { border: 0; padding: 0; }
+  .tile.compact .scene-badge > span { display: none; }
+  .tile.compact .scene-badge .ic { display: block; }
+  .tile.bare .scene-badge { display: none; }
   /* Small line icons (sceneIcon): drawn in the text's colour; a filled part is half as strong. */
   .ic { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   .ic .f { fill: currentColor; stroke: none; opacity: .45; }
@@ -2066,7 +2074,11 @@ function renderScenes() {
       tile.dataset.scene = id;
       const info = sceneInfo(id);
       tile.append(el("span", "n", i < 9 ? String(i + 1) : ""), info.label ? el("span", "lbl-name", info.label) : sceneName(id));
-      for (const badge of sceneBadges(info)) tile.append(el("span", "scene-badge", badge));
+      for (const badge of sceneBadges(info)) {
+        const mark = el("span", "scene-badge");
+        mark.append(el("span", "", badge), sceneIcon(BADGE_ICONS[badge]));
+        tile.append(mark);
+      }
       const keys = keyMark(id, "skeys");
       if (keys) tile.append(keys);
       if (Object.keys(info).length) sceneTip(tile, id);
@@ -2074,6 +2086,7 @@ function renderScenes() {
       tile.onclick = () => { pick(id); restFocus(); };
       return tile;
     }));
+    fitTileLabels();
   }
   const {pgm_scene: pgm, pvw_scene: pvw} = state?.status || {};
   for (const tile of $("scenes").children) {
@@ -2093,6 +2106,20 @@ const sceneBadges = (info) => [info.uses?.some((u) => !u.flattened) && "INLINE",
 const BADGES = {INLINE: "draws another scene inline: that scene's items are layers of this one",
                 FLAT: "flattened: rendered once per frame into one transparent picture",
                 KEY: "a key shows this scene, which keeps it flattened"};
+const BADGE_ICONS = {INLINE: "nested", FLAT: "flat", KEY: "key"};
+// The least a tile's label shows (CSS px) before its badges make room: about eight characters.
+const LABEL_MIN = 64;
+// Each tile's label before its badges: where the label is cut below LABEL_MIN, the badges become icons, and where it
+// still is, they go (the hover lists them, sceneTip). The scene-key mark stays: it tells the keys' state.
+function fitTileLabels() {
+  for (const tile of $("scenes").children) {
+    tile.classList.remove("compact", "bare");
+    if (!tile.querySelector(".scene-badge")) continue;
+    const label = tile.children[1], cramped = () => label.scrollWidth > label.clientWidth && label.clientWidth < LABEL_MIN;
+    if (cramped()) tile.classList.add("compact");
+    if (cramped()) tile.classList.add("bare");
+  }
+}
 const usesText = (info) => (info.uses || []).map((u) => `${sceneLabel(u.scene)} (${u.flattened ? "flattened" : "inline"})`).join("; ");
 function sceneTip(tile, id) {
   const info = sceneInfo(id);
@@ -3451,7 +3478,7 @@ addEventListener("keydown", (e) => {
 (validSaved ? savedViewers : ["program"]).forEach(addViewer);
 pageSize = measure();
 // On any resize: the page size, and whether the page buttons still fit beside the filters (renderScenes redraws only what changed).
-new ResizeObserver(() => { pageSize = measure(); renderScenes(); }).observe($("scenes"));
+new ResizeObserver(() => { pageSize = measure(); renderScenes(); fitTileLabels(); }).observe($("scenes"));
 restFocus();
 renderLatency(); renderHint();
 refresh();

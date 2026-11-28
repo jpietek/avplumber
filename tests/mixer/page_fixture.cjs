@@ -180,6 +180,15 @@ function alphaDemoShow({keys = 11, scenes = 12} = {}) {
   if (scenes === 12) {
     state.scenes = Object.keys(ALPHA_SCENES);
     state.settings.scene_info = Object.fromEntries(Object.entries(ALPHA_SCENES).map(([id, label]) => [id, {label, description: `Items of ${id}.`}]));
+  // What makes the tiles' INLINE, FLAT and KEY badges (config.scene_info), as the pack has them; its L3 + LIVE scene,
+  // with two upstream keys, carries all three too: the most a tile holds beside its label.
+  const inline = (scene) => ({scene, flattened: false}), flattened = (scene) => ({scene, flattened: true});
+  for (const [id, more] of Object.entries({
+    gfx_studio_wide_flat: {flatten: true}, gfx_pip_inline: {uses: [inline('gfx_studio_wide')]},
+    gfx_pip_flat: {uses: [flattened('gfx_studio_wide_flat')]}, gfx_two_box: {uses: [inline('gfx_studio_wide')]},
+    gfx_package: {flatten: true, keyed_by: ['gfx_package']}, gfx_cam_package: {uses: [flattened('gfx_package')]},
+    gfx_l3_upstream_live: {flatten: true, keyed_by: ['l3_live'], uses: [inline('gfx_cam_full')]}}))
+    Object.assign(state.settings.scene_info[id], more);
     Object.assign(state.status, {pgm_scene: 'gfx_cam_full', pvw_scene: 'gfx_cam_full'});
     state.aux_buses[0].scenes = state.aux_buses[0].scenes.map(() => null);
     state.aux_buses[0].pvw_scene = 'gfx_cam_full';
@@ -196,6 +205,15 @@ function packShow() {
   const grids = state.scenes.filter((id) => id.startsWith('grid_')).slice(-12);
   state.scenes = [...state.scenes.filter((id) => !grids.includes(id)), ...Object.keys(ALPHA_SCENES)];
   state.settings.scene_info = Object.fromEntries(Object.entries(ALPHA_SCENES).map(([id, label]) => [id, {label, description: `Items of ${id}.`}]));
+  // What makes the tiles' INLINE, FLAT and KEY badges (config.scene_info), as the pack has them; its L3 + LIVE scene,
+  // with two upstream keys, carries all three too: the most a tile holds beside its label.
+  const inline = (scene) => ({scene, flattened: false}), flattened = (scene) => ({scene, flattened: true});
+  for (const [id, more] of Object.entries({
+    gfx_studio_wide_flat: {flatten: true}, gfx_pip_inline: {uses: [inline('gfx_studio_wide')]},
+    gfx_pip_flat: {uses: [flattened('gfx_studio_wide_flat')]}, gfx_two_box: {uses: [inline('gfx_studio_wide')]},
+    gfx_package: {flatten: true, keyed_by: ['gfx_package']}, gfx_cam_package: {uses: [flattened('gfx_package')]},
+    gfx_l3_upstream_live: {flatten: true, keyed_by: ['l3_live'], uses: [inline('gfx_cam_full')]}}))
+    Object.assign(state.settings.scene_info[id], more);
   const overlay = [{id: 'lt', source: 'dsk_lower_third', alpha_label: 'web', on: true, opacity: 1, z: 1}];
   state.settings.scene_keys = {...Object.fromEntries(state.scenes.filter((id) => id.startsWith('alpha_overlay_')).map((id) => [id, overlay])),
                                ...PACK_SCENE_KEYS};
