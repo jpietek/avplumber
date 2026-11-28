@@ -12,7 +12,7 @@
 //   clips       (C) four full-canvas, mostly transparent alpha clips (one graphic each): as four
 //               keys without and with occupancy, with the reductions a playing clip needs every
 //               frame, and as one combo (flattened, then keyed with the occupancy of its alpha).
-// NV12 SDR and P010 PQ. Acceptance (milestone 1 of the DSK work; doc/mixer.md): 4 pages with
+// NV12 SDR, NV16 SDR (4:2:2: a third more samples per key area) and P010 PQ. Acceptance (milestone 1 of the DSK work; doc/mixer.md): 4 pages with
 // occupancy at most 0.12 ms on an RTX 5080 (NV12); B key <= A; B total <= A + 0.02 ms;
 // C with occupancy, counting the reductions a playing clip pays every frame, <= half of C without.
 // Printed, with the verdicts, at the end of each format.
@@ -156,8 +156,8 @@ int main() {
         check(cuDevicePrimaryCtxRetain(&context, 0), "retain primary context");
         check(cuCtxSetCurrent(context), "set context");
         std::mt19937 rng(20261128);
-        const bool sdr = bench(NV12, 2, rng), pq = bench(P010, 1, rng);
-        return sdr && pq ? 0 : 2;
+        const bool sdr = bench(NV12, 2, rng), nv16 = bench(NV16, 2, rng), pq = bench(P010, 1, rng);
+        return sdr && nv16 && pq ? 0 : 2;
     } catch (const std::exception &e) {
         std::cerr << "FAIL: " << e.what() << "\n";
         return 1;
