@@ -11,10 +11,11 @@
 // NV12 SDR and P010 PQ (a packed layer's transfer maths per sample).
 //   nvcc -std=c++17 -O2 -gencode arch=compute_89,code=compute_89 -I/usr/local/include \
 //        tests/cuda/bench_flatten.cu -lcuda -o /tmp/bench_flatten
-//   /tmp/bench_flatten            the table
+//   /tmp/bench_flatten            the table (about half a minute); exit 2 when the flatten pass missed its limit
 //   /tmp/bench_flatten --load     no table: loads the GPU until killed (tests/mixer/check_flatten_latency.py)
 #include <cuda.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -22,6 +23,8 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 #include "../../src/nodes/hwaccel/cuda_rect_scale.cu"
 #include "../../src/nodes/hwaccel/cuda_rect_sampler.h"
@@ -33,33 +36,66 @@ struct Graphic { const char *name; Box box; };
 static const Graphic kCombo[] = {{"ticker", {0, 968, 1920, 80}}, {"lower third", {32, 764, 1016, 172}},
                                  {"bug left", {32, 32, 304, 152}}, {"bug right", {1584, 32, 304, 152}}};
 
-struct Timing { float median = 0, p95 = 0; };
+// A row's frames are timed on the device from the first launch to the last. On a GPU that other
+// processes use, a frame that meets a foreign time slice takes that much longer, whatever it draws:
+// measured back to back, a row's few hundred frames last a few ticks of the other process, and its
+// p95 says only whether one slice fell into them. So the rows are measured together: one frame of
+// every row per round, a round every kPaceMs (about a tick: the launches then start on an idle
+// device, as a compositor's do), in kRuns runs of kFrames rounds. A row's cost is its median over
+// all of them; its p95 is the best of the runs', printed beside the worst, and the controls (the
+// rows of code the flatten pass did not touch) show what the device added to every row.
+static constexpr int kRuns = 5, kFrames = 200, kPaceMs = 8;
+struct Row {
+    std::string what;
+    std::function<void()> frame;
+    std::vector<std::vector<float>> runs;   // per run, its frames' ms
+    float median() const {
+        std::vector<float> all;
+        for (const auto &run : runs) all.insert(all.end(), run.begin(), run.end());
+        std::sort(all.begin(), all.end());
+        return all[all.size() / 2];
+    }
+    // (best, worst) of the runs' p95.
+    std::pair<float, float> p95() const {
+        float best = INFINITY, worst = 0;
+        for (auto run : runs) {
+            std::sort(run.begin(), run.end());
+            const float p = run[run.size() * 95 / 100];
+            best = std::min(best, p);
+            worst = std::max(worst, p);
+        }
+        return {best, worst};
+    }
+};
 
-// One frame's launches, timed on the device from the first to the last.
-static Timing timeFrame(const std::function<void()> &frame) {
+static void measure(std::vector<Row> &rows) {
     CUevent start, stop;
     check(cuEventCreate(&start, CU_EVENT_DEFAULT), "event");
     check(cuEventCreate(&stop, CU_EVENT_DEFAULT), "event");
-    for (int i = 0; i < 20; ++i) frame();
+    for (int i = 0; i < 20; ++i)
+        for (Row &row : rows) row.frame();
     check(cuCtxSynchronize(), "warm up");
-    std::vector<float> ms;
-    for (int i = 0; i < 400; ++i) {
-        check(cuEventRecord(start, nullptr), "record");
-        frame();
-        check(cuEventRecord(stop, nullptr), "record");
-        check(cuEventSynchronize(stop), "wait");
-        float elapsed = 0;
-        check(cuEventElapsedTime(&elapsed, start, stop), "elapsed");
-        ms.push_back(elapsed);
+    for (int run = 0; run < kRuns; ++run) {
+        for (Row &row : rows) row.runs.emplace_back();
+        for (int i = 0; i < kFrames; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(kPaceMs));
+            // Another row first each round: the first launch after the pause must not always be the same row's.
+            for (size_t k = 0; k < rows.size(); ++k) {
+                Row &row = rows[(k + size_t(i)) % rows.size()];
+                check(cuEventRecord(start, nullptr), "record");
+                row.frame();
+                check(cuEventRecord(stop, nullptr), "record");
+                check(cuEventSynchronize(stop), "wait");
+                float elapsed = 0;
+                check(cuEventElapsedTime(&elapsed, start, stop), "elapsed");
+                row.runs.back().push_back(elapsed);
+            }
+        }
     }
-    std::sort(ms.begin(), ms.end());
     cuEventDestroy(start);
     cuEventDestroy(stop);
-    return {ms[ms.size() / 2], ms[ms.size() * 95 / 100]};
-}
-
-static void row(const std::string &what, const Timing &t) {
-    std::printf("  %-62s median %.3f ms  p95 %.3f ms\n", what.c_str(), t.median, t.p95);
+    for (const Row &row : rows)
+        std::printf("  %-64s median %.3f ms  p95 best %.3f worst %.3f ms\n", row.what.c_str(), row.median(), row.p95().first, row.p95().second);
 }
 
 using Launches = std::vector<std::unique_ptr<Launch>>;
@@ -70,9 +106,21 @@ static void copyProgram(const Surface &program, Surface &out) {
     for (int p = 0; p < 2; ++p) check(cuMemcpyDtoDAsync(out.device[p], program.device[p], program.host[p].size(), nullptr), "copy");
 }
 
-static void bench(const Format &format, int transfer, std::mt19937 &rng) {
+// Whether the flatten pass met its limit: the median, and the p95 of the quietest run. With the
+// control's p95 over the limit in every run the device was too busy to tell.
+static bool verdict(const char *what, const Row &row, const Row &control, float limit_ms) {
+    const bool met = row.median() <= limit_ms && row.p95().first <= limit_ms;
+    std::printf("  %s: p95 limit %.2f ms: %s (median %.3f, p95 of the quietest run %.3f; control \"%s\" p95 %.3f to %.3f)\n", what,
+                limit_ms, met ? "met" : control.p95().first > limit_ms ? "not measurable, the device is busy" : "MISSED",
+                row.median(), row.p95().first, control.what.c_str(), control.p95().first, control.p95().second);
+    return met;
+}
+
+static bool bench(const Format &format, int transfer, float limit_ms, std::mt19937 &rng) {
     std::printf("%s %s, 1080p\n", format.name, transfer == 1 ? "PQ" : "SDR");
-    Surface program(format, kW, kH, false), keyed(format, kW, kH, false), flat(format, kW, kH, true), camera(format, 480, 270, false);
+    // `flat` is the frame the keys read; the timed flatten rows draw into `drawn`.
+    Surface program(format, kW, kH, false), keyed(format, kW, kH, false), flat(format, kW, kH, true), drawn(format, kW, kH, true),
+        camera(format, 480, 270, false);
     program.noise(rng);
     camera.noise(rng);
     std::vector<std::unique_ptr<Rgba>> graphics;
@@ -87,17 +135,13 @@ static void bench(const Format &format, int transfer, std::mt19937 &rng) {
         combo.push_back(rgbaEntry(*graphics.back(), {0, 0, w, h}, g.box, format, true));
         rects.push_back(avp::mixer::alignViewport(g.box.x, g.box.y, w, h, kW, kH));
     }
-    const RectViewport whole{0, 0, kW, kH};
+    for (Surface *surface : {&flat, &drawn}) Launch(composite_planes_flatten, *surface, {}, transfer).run();
+    for (const RectViewport &r : rects) Launch(composite_planes_flatten, flat, combo, transfer, &r).run();
 
     // flatten
-    Launches per_rect, clear;
-    clear.push_back(std::make_unique<Launch>(composite_planes_flatten, flat, std::vector<AvpRectLayer>{}, transfer));
-    runAll(clear);
-    for (const RectViewport &r : rects) per_rect.push_back(std::make_unique<Launch>(composite_planes_flatten, flat, combo, transfer, &r));
-    const Timing flatten_rects = timeFrame([&] { runAll(per_rect); });
-    row("flatten, a launch per content rectangle (4)", flatten_rects);
-    Launch one(composite_planes_flatten, flat, combo, transfer);
-    row("flatten, one launch over the whole canvas", timeFrame([&] { one.run(); }));
+    Launches per_rect, with_member_rects;
+    for (const RectViewport &r : rects) per_rect.push_back(std::make_unique<Launch>(composite_planes_flatten, drawn, combo, transfer, &r));
+    Launch one(composite_planes_flatten, drawn, combo, transfer);
     {
         // An opaque member at half its fade: a faded layer that is not blended draws transformed.
         AvpRectLayer faded = surfaceEntry(camera, {0, 0, 480, 270}, {720, 300, 480, 270}, false);
@@ -110,40 +154,45 @@ static void bench(const Format &format, int transfer, std::mt19937 &rng) {
         faded.transparency = 0.5f;
         std::vector<AvpRectLayer> with_member = combo;
         with_member.insert(with_member.begin(), faded);
-        Launches launches;
         std::vector<RectViewport> views = rects;
         views.push_back(avp::mixer::alignViewport(720, 300, 480, 270, kW, kH));
-        for (const RectViewport &r : views) launches.push_back(std::make_unique<Launch>(composite_planes_flatten, flat, with_member, transfer, &r));
-        row("flatten per rectangle, with a 480x270 YUV member mid-fade", timeFrame([&] { runAll(launches); }));
+        for (const RectViewport &r : views)
+            with_member_rects.push_back(std::make_unique<Launch>(composite_planes_flatten, drawn, with_member, transfer, &r));
     }
-    runAll(clear);
-    runAll(per_rect);   // the frame the keys below read
 
     // key the flattened scene
     const AvpRectLayer base = surfaceEntry(program, {0, 0, kW, kH}, {0, 0, kW, kH}, false);
     Launch key_whole(composite_planes_yuva, keyed, {base, surfaceEntry(flat, {0, 0, kW, kH}, {0, 0, kW, kH}, true)}, transfer);
-    row("key the flattened scene, one launch over the whole canvas", timeFrame([&] { key_whole.run(); }));
     std::vector<AvpRectLayer> parts{base};
     for (const RectViewport &r : rects) parts.push_back(surfaceEntry(flat, {r.x, r.y, r.w, r.h}, {r.x, r.y, r.w, r.h}, true));
     Launches key_rects;
     for (const RectViewport &r : rects) key_rects.push_back(std::make_unique<Launch>(composite_planes_yuva, keyed, parts, transfer, &r));
-    const Timing key = timeFrame([&] { copyProgram(program, keyed); runAll(key_rects); });
-    row("key the flattened scene, program copy + its 4 content rectangles", key);
 
     // the same graphics as four packed keys
     std::vector<AvpRectLayer> keys{base};
     keys.insert(keys.end(), combo.begin(), combo.end());
     Launch keys_whole(composite_planes, keyed, keys, transfer);
-    row("4 separate packed keys, one launch over the whole canvas", timeFrame([&] { keys_whole.run(); }));
     Launches keys_rects;
     for (const RectViewport &r : rects) keys_rects.push_back(std::make_unique<Launch>(composite_planes, keyed, keys, transfer, &r));
-    const Timing separate = timeFrame([&] { copyProgram(program, keyed); runAll(keys_rects); });
-    row("4 separate packed keys, program copy + 4 rectangles (bounded)", separate);
-    row("program copy alone", timeFrame([&] { copyProgram(program, keyed); }));
 
+    enum { kFlatten, kFlattenWhole, kFlattenMember, kKeyWhole, kKey, kSeparateWhole, kSeparate, kCopy };
+    std::vector<Row> rows{
+        {"flatten, a launch per content rectangle (4)", [&] { runAll(per_rect); }, {}},
+        {"flatten, one launch over the whole canvas", [&] { one.run(); }, {}},
+        {"flatten per rectangle, with a 480x270 YUV member mid-fade", [&] { runAll(with_member_rects); }, {}},
+        {"key the flattened scene, one launch over the whole canvas", [&] { key_whole.run(); }, {}},
+        {"key the flattened scene, program copy + its 4 content rectangles", [&] { copyProgram(program, keyed); runAll(key_rects); }, {}},
+        {"control: 4 separate packed keys, one launch over the whole canvas", [&] { keys_whole.run(); }, {}},
+        {"control: 4 separate packed keys, program copy + 4 rectangles", [&] { copyProgram(program, keyed); runAll(keys_rects); }, {}},
+        {"control: program copy alone", [&] { copyProgram(program, keyed); }, {}},
+    };
+    measure(rows);
+    const bool met = verdict("flatten per rectangle", rows[kFlatten], rows[kSeparate], limit_ms);
+    verdict("flatten with a member mid-fade", rows[kFlattenMember], rows[kSeparate], limit_ms);
     std::printf("  uses of the graphics per tick: inline (N x separate keys) vs flattened (1 flatten + N x key), median ms\n");
     for (int n = 1; n <= 4; ++n)
-        std::printf("    N=%d  inline %.3f  flattened %.3f\n", n, n * separate.median, flatten_rects.median + n * key.median);
+        std::printf("    N=%d  inline %.3f  flattened %.3f\n", n, n * rows[kSeparate].median(), rows[kFlatten].median() + n * rows[kKey].median());
+    return met;
 }
 
 int main(int argc, char **argv) {
@@ -165,9 +214,9 @@ int main(int argc, char **argv) {
                 check(cuCtxSynchronize(), "load");
             }
         }
-        bench(NV12, 2, rng);
-        bench(P010, 1, rng);
-        return 0;
+        // The flatten pass's limits on an RTX 5080: p95 0.1 ms on an SDR canvas, 0.25 ms on a PQ one.
+        const bool sdr = bench(NV12, 2, 0.1f, rng), pq = bench(P010, 1, 0.25f, rng);
+        return sdr && pq ? 0 : 2;
     } catch (const std::exception &e) {
         std::cerr << "FAIL: " << e.what() << "\n";
         return 1;

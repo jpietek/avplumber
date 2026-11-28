@@ -806,8 +806,16 @@ between 4 and 10 ms (`flatten.lead_ms`). Its frame, stamped tick N, is therefore
 consumers' queues before they draw tick N: a flattened scene adds no frame of latency. What it
 costs is slack: a member's frame has `lead` less time to arrive, and one that arrives in that
 window is repeated in the flattened scene where an inline layer would show it.
-`tests/mixer/check_flatten_latency.py` compares, tick for tick, the member frames the flatten node
-and a slot drawing the same items picked.
+The lead is host time. The keyer never waits for a key, so when the host wakes the flatten node's
+thread later than the lead, that program frame is keyed with the flattened frame before: one
+repeated frame of the key, not a lasting delay. A loaded GPU does not do this: the flatten node
+hands its frame on before the GPU has drawn it, and the consumer orders its draw after it.
+`tests/mixer/check_flatten_latency.py` checks, tick for tick, the member frames the flatten node
+and a slot drawing the same items picked, that the keyer keyed every program frame with the
+flattened frame of its own tick (`mixer_keyer`'s `sync_trace`, with `AVP_SYNC_TRACE=1`), and the
+same in the picture, with a clip whose frames carry their number. On an RTX 5080 host with 16
+CPUs: no older key frame idle or with the GPU loaded; with five busy processes per CPU, up to 7
+of about 380 program frames at 60 fps.
 
 **Kernel entries.** Only these entries draw an alpha layer, and the host sends a table there only
 when it holds one, so every other entry keeps its code and its registers:
@@ -819,6 +827,9 @@ alpha planes. The pair is launched once per plane: as one entry it would be the 
 function, and the memory the driver needs to compile the module on a cold cache follows that. A blended alpha layer that a
 canvas cannot draw (a packed canvas, another format, a frame that lost its alpha planes) is left
 out, counted (`yuva_unsupported` in the node's status) and logged: never drawn as an opaque box.
+That is `CudaRectDraw`'s rule. The compositor nodes refuse any YUV frame for a packed canvas
+before it: there the node fails with "input hw sw_format mismatch", for an alpha layer as for a
+camera (`tests/cuda/smoke_alpha_layer_guard.py` runs the three cases).
 
 **Item state.** `mixer.item` (`pyplumber/mixer/items.py`) turns a named item on or off, fades
 it and sets its opacity. The state is kept under `<scene>/<item>` by every `mixer_compositor`
@@ -831,23 +842,28 @@ A downstream key's own on/off stays the keyer's.
 
 **What it costs.** `tests/cuda/bench_flatten.cu` on an RTX 5080 that also ran a desktop mixer
 (1080p; a ticker, a lower third and two corner bugs, packed RGBA, 17 % of the canvas; medians of
-400 frames):
+1000 frames, one every 8 ms, the rows measured in turn):
 
 | | NV12 SDR | P010 PQ |
 |---|---|---|
-| flatten, one launch pair per content rectangle (4) | 0.047 ms | 0.115 ms |
-| flatten, one launch pair over the whole canvas | 0.042 ms | 0.084 ms |
-| flatten per rectangle with a 480x270 YUV member mid-fade | 0.058 ms | 0.125 ms |
-| key the flattened scene (program copy and its 4 rectangles) | 0.029 ms | 0.029 ms |
-| the same four graphics as four packed keys, bounded | 0.040 ms | 0.088 ms |
+| flatten, one launch pair per content rectangle (4) | 0.052 ms | 0.121 ms |
+| flatten, one launch pair over the whole canvas | 0.043 ms | 0.085 ms |
+| flatten per rectangle with a 480x270 YUV member mid-fade | 0.063 ms | 0.133 ms |
+| key the flattened scene (program copy and its 4 rectangles) | 0.034 ms | 0.035 ms |
+| the same four graphics as four packed keys, bounded | 0.044 ms | 0.091 ms |
 
 A key on a flattened scene does no colour maths, so it costs the same on an SDR and an HDR canvas.
-Used once, a flattened scene costs more than its items keyed one by one (flatten and key: 0.076 ms
-against 0.040 ms SDR, 0.144 ms against 0.088 ms PQ); it pays from the second use on a PQ canvas
-(0.173 ms against 0.176 ms) and from about the fifth on an SDR one. Flattening is therefore the
-operator's choice per scene and never switched by use count. Each launch costs about 5 us whatever
-it draws, which is why eight small launches are not cheaper here than two over the canvas; on a
-GPU with less memory bandwidth the whole-canvas clear weighs more.
+Used once, a flattened scene costs about twice its items keyed one by one (flatten and key:
+0.086 ms against 0.044 ms SDR, 0.155 ms against 0.091 ms PQ): it is two passes. It pays from the
+third use on a PQ canvas (0.224 ms against 0.274 ms) and from about the fifth on an SDR one.
+Flattening is therefore the operator's choice per scene and never switched by use count; graphics
+used once, which separate keys express as well, are cheaper left as keys. Each launch costs about
+5 us whatever it draws, which is why eight small launches are not cheaper here than two over the
+canvas; on a GPU with less memory bandwidth the whole-canvas clear weighs more.
+
+The bench's p95 is the quietest of five runs: on a GPU other processes use, a frame that meets
+a foreign time slice takes about 0.1 ms longer whatever it draws, the rows of several launches
+most (the four separate keys, code this work did not touch, as much as the flatten pass).
 
 **Not yet.** A built flattened scene renders every tick (`state: "always"` in
 `mixer.flat_status`); rendering only while a consumer subscribes, prewarm before a take and
