@@ -205,7 +205,9 @@ private:
 
     void waitForTable();
     void tableQueued(CUstream stream);
-    int fillTable(CUstream stream, const std::vector<DrawOp> &ops, const AVFrame *canvas, TableKinds &kinds);
+    // `drawn`, when given, receives the index in `ops` of each op the table holds, in table order.
+    int fillTable(CUstream stream, const std::vector<DrawOp> &ops, const AVFrame *canvas, TableKinds &kinds,
+                  std::vector<size_t> *drawn = nullptr);
     void launch(CUstream stream, const TableKinds &kinds, CUdeviceptr table, int n, AVFrame *canvas,
                 const AVFrame *color_src, const RectViewport &view);
     bool baseCoversCanvas(const DrawOp &op, const AVFrame *base) const;

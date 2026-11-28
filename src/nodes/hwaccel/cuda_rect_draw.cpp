@@ -644,7 +644,8 @@ void CudaRectDraw::synchronize(CUstream stream) {
     if (table_stream_ == stream) table_in_use_ = false;
 }
 
-int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, const AVFrame *canvas, TableKinds &kinds) {
+int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, const AVFrame *canvas, TableKinds &kinds,
+                            std::vector<size_t> *drawn) {
     waitForTable();
     waited_streams_.clear();
     if (array_textures_) array_textures_->begin();
@@ -708,6 +709,7 @@ int CudaRectDraw::fillTable(CUstream stream, const std::vector<DrawOp> &ops, con
         if ((asked == ScaleFilter::Bicubic || asked == ScaleFilter::Multisample || asked == ScaleFilter::Area) &&
             entry.filter == AVP_RECT_FILTER_BILINEAR && !std::exchange(filter_warned_, true))
             logstream << "cuda_rect_overlay: a layer's filter applies on YUV canvases only; drawing it bilinear";
+        if (drawn) drawn->push_back(size_t(&op - ops.data()));
         ++n;
     }
     if (array_textures_)
@@ -939,19 +941,22 @@ std::vector<RectViewport> CudaRectDraw::drawFlatten(CUstream stream, const std::
     std::vector<DrawOp> split;
     const std::vector<DrawOp> &ops = splitAlphaLayers(whole_ops, split) ? split : whole_ops;
     const RectViewport whole{0, 0, canvas_.width, canvas_.height};
-    // Where each layer may write: outside these the buffer is clear once this draw is done.
+    TableKinds kinds;
+    kinds.alpha_out = true;
+    std::vector<size_t> drawn;
+    const int n = fillTable(stream, ops, canvas, kinds, &drawn);
+    // Where each layer the table holds may write: outside these the buffer is clear once this draw
+    // is done. Only those: a layer fillTable left out (a frame it cannot draw) writes nothing, so its
+    // place must be cleared like any other this draw leaves, or the pool buffer's older picture
+    // would show there.
     std::vector<RectViewport> rects;
-    for (const DrawOp &op : ops) {
-        if (!op.src || !op.src->raw()) continue;
-        const LayerSpec &L = op.layer;   // a transformed layer's dst is its bounds (resolveDrawOps)
+    for (size_t index : drawn) {
+        const LayerSpec &L = ops[index].layer;   // a transformed layer's dst is its bounds (resolveDrawOps)
         const bool sized = L.dst_w > 0;
         const RectViewport view = alignViewport(L.dst_x, L.dst_y, sized ? L.dst_w : L.crop_w, sized ? L.dst_h : L.crop_h,
                                                 canvas_.width, canvas_.height);
         if (!view.empty()) rects.push_back(view);
     }
-    TableKinds kinds;
-    kinds.alpha_out = true;
-    const int n = fillTable(stream, ops, canvas, kinds);
     // No occupancy here: a tile it culled would keep what the buffer's last use left there, which
     // the clearing below takes for redrawn.
     for (int i = 0; i < n; ++i) table_host_[i].occ = 0;
