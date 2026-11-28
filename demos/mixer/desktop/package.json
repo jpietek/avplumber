@@ -1,6 +1,7 @@
 {
   "name": "avplumber-mixer-desktop",
   "productName": "AVPlumber Mixer",
+  "desktopName": "avplumber-mixer.desktop",
   "version": "0.1.0",
   "private": true,
   "main": "main.cjs",

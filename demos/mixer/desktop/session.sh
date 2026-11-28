@@ -48,4 +48,31 @@ configure_gui() {
     export MIXER_GUI_RENDER_GID=$(stat -c %g "$WLR_RENDER_DRM_DEVICE") MIXER_GUI_HOSTNAME=$(hostname)
     export MIXER_GUI_PROFILE="${XDG_STATE_HOME:-$HOME/.local/state}/avplumber/$COMPOSE_PROJECT_NAME"
     mkdir -p -m 700 "$MIXER_GUI_PROFILE"
+    install_desktop_entry
+}
+
+# A Wayland compositor shows the icon of the desktop entry named after the window's app_id.
+# package.json's desktopName sets that app_id: avplumber-mixer. The entry is hidden from menus:
+# it names the icon, and desktop.sh app stays the way to start the GUI.
+install_desktop_entry() {
+    local here data entry
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    data="${XDG_DATA_HOME:-$HOME/.local/share}"
+    entry="[Desktop Entry]
+Type=Application
+Name=AVPlumber Mixer
+Comment=Vision mixer for the avplumber demo show
+Exec=\"${here%/desktop}/desktop.sh\" app
+Icon=avplumber-mixer
+Terminal=false
+NoDisplay=true
+Categories=AudioVideo;Video;
+StartupWMClass=avplumber-mixer"
+    # Leave unchanged files alone: KDE rebuilds its application cache when the directory changes.
+    cmp -s - "$data/applications/avplumber-mixer.desktop" <<< "$entry" ||
+        install -D -m 0644 /dev/stdin "$data/applications/avplumber-mixer.desktop" <<< "$entry"
+    cmp -s "$here/icon.svg" "$data/icons/hicolor/scalable/apps/avplumber-mixer.svg" ||
+        install -D -m 0644 "$here/icon.svg" "$data/icons/hicolor/scalable/apps/avplumber-mixer.svg"
+    cmp -s "$here/icon-small.svg" "$data/icons/hicolor/16x16/apps/avplumber-mixer.svg" ||
+        install -D -m 0644 "$here/icon-small.svg" "$data/icons/hicolor/16x16/apps/avplumber-mixer.svg"
 }

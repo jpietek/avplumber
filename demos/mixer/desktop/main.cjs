@@ -43,7 +43,7 @@ function openView(key, address = origin + views[key].route) {
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
   const win = new BrowserWindow({
     title: view.title, width: Math.min(view.width, area.width), height: Math.min(view.height, area.height),
-    backgroundColor: '#15191c', show: false,
+    backgroundColor: '#15191c', show: false, icon: path.join(__dirname, 'icon.png'),
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false,
       preload: path.join(__dirname, 'preload.cjs') }
   });
