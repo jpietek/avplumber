@@ -1431,7 +1431,7 @@ def test_example_configuration_uses_placeholder_locations_and_valid_layers():
     for source in cfg.sources:
         if source.kind == "browser":
             assert source.location == f"https://<host>/{source.id}"
-        else:
+        elif source.kind != "scene":   # a flattened scene is rendered here: it names no place
             assert source.location.startswith("<path>/")
     assert all(w.path.startswith("<path>/") for w in cfg.wipes)
     cfg = mc.with_probed_sizes(cfg, probe=lambda _location: (1920, 1080))

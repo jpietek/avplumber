@@ -217,7 +217,7 @@ def test_a_layout_without_a_reader_keeps_the_fallback_chain(path, pix_fmt, mode,
         app, nodes = nodes_of(cfg, native_boundary, tmp_path, monkeypatch, probed={Path(path).name: pix_fmt})
     upstream = chain(nodes, nodes["mixer_otm_alpha0"])
     filters = [n for n in upstream if n["type"] == "filter_video"]
-    assert [n["graph"] for n in filters] == [application.ALPHA_UPLOAD] == ["format=rgba,hwupload_cuda"]
+    assert [n["graph"] for n in filters] == [application.ALPHA_UPLOAD] == ["format=rgba,hwupload_cuda=pinned=1"]
     assert "host_to_cuda" not in [n["type"] for n in upstream] and filters[0]["name"] == "alpha_upload_2"
     assert nodes["decode_2"]["hwaccel_only_for_codecs"] == []
     if cfg.source("alpha0").alpha_spec.still:
