@@ -191,6 +191,22 @@ def test_single_job_and_persist_only_after_ready(runtime, monkeypatch):
     assert json.loads(runtime.recipe_path.read_text())['setup'] == saved
 
 
+def test_status_publishes_the_running_shows_counts(runtime):
+    """setup.html loads and reviews the counts the planner made (the recipe's input weights), not the saved
+    weights, which recipe_for kept as proportions here: the 4:2:2 upload and the alpha clips are capped, and
+    the rest moves to the other types."""
+    settings = {**DEFAULT_SETTINGS, "fps": 25, "source_count": 40, "weights": [20, 0, 10, 0, 4, 0, 0, 0, 0, 6]}
+    runtime.apply(settings)
+    runtime.worker.join(3)
+    recipe = json.loads(runtime.recipe_path.read_text())
+    counts = [source["weight"] for source in recipe["inputs"]]
+    assert runtime.status()["show_counts"] == counts == source_counts(T4, 40, settings["weights"], 25)
+    assert counts[9] == T4["alpha_clips"][25] < 6 and counts[2] == T4["hlg_v210"] < 10 and sum(counts) == 40
+    # A recipe of other settings (written before an Apply publishes them) is not the show's.
+    runtime.recipe_path.write_text(json.dumps({**recipe, "setup": {**recipe["setup"], "source_count": 39}}))
+    assert "show_counts" not in runtime.status()
+
+
 def test_api_rejects_cross_origin_and_oversized_requests(runtime):
     server = serve(SimpleNamespace(), '127.0.0.1', 0, setup=runtime)  # pyright: ignore[reportArgumentType]  # no mixer calls
     threading.Thread(target=server.serve_forever, daemon=True).start()

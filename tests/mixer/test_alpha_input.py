@@ -443,6 +443,56 @@ def test_alpha_clips_are_bounded_by_what_the_hosts_cpus_decode():
         setup_runtime.source_counts({**profile, "alpha_clips": {}}, 2, [0] * 9 + [1], fps=25)
 
 
+def _desktop_gpus():
+    from demos.mixer.gpu_spec import GpuSpec
+    # An RTX 5080 with a show's worth of VRAM free, one with little, and a Turing card (T4 reference).
+    return [GpuSpec("RTX 5080", "12.0", 16303, 11200, 2, 2, True), GpuSpec("RTX 5080", "12.0", 16303, 3000, 2, 2, True),
+            GpuSpec("RTX 2060", "7.5", 6144, 5000, 1, 1, True)]
+
+
+def test_a_detected_desktop_gpu_keeps_the_desktops_alpha_clips():
+    """The scaled GeForce profile copies its GPU reference (an L4 or T4 instance), whose CPUs decode
+    half as many: the clips are the desktop's CPU figures whatever the GPU and its free memory."""
+    from demos.mixer.instance_profiles import INSTANCE_PROFILES, InstanceType, geforce_profile
+    for spec in _desktop_gpus():
+        assert geforce_profile(spec)["alpha_clips"] == INSTANCE_PROFILES[InstanceType.GEFORCE]["alpha_clips"]
+
+
+@pytest.mark.parametrize("mode", ["8:420", "8:422", "10:420", "10:422"])
+def test_every_canvas_offers_the_profiles_alpha_clips(mode):
+    """Alpha keys work on every canvas format: the limit is the CPU decode, the same on each canvas
+    (for_mode, as setup.html's limits() reads it), never 0, and the planner gives a show that many."""
+    from demos.mixer.instance_profiles import INSTANCE_PROFILES, geforce_profile
+    setup_runtime, _prepare, _profile = setup_modules()
+    bit_depth, chroma = int(mode[:-4]), mode[-3:]
+    for profile in [*INSTANCE_PROFILES.values(), *map(geforce_profile, _desktop_gpus())]:
+        limits = setup_runtime.for_mode(profile, bit_depth, chroma)
+        assert limits["alpha_clips"] == profile["alpha_clips"]
+        for fps in (25, 30, 50, 60):
+            limit = limits["alpha_clips"][fps]
+            assert limit > 0
+            assert setup_runtime.source_counts(limits, limit, [0] * 9 + [1], fps)[9] == limit
+            with pytest.raises(ValueError, match=f"Alpha clips is limited to {limit}"):
+                setup_runtime.source_counts(limits, limit + 1, [0] * 9 + [1], fps)
+
+
+def test_a_show_above_its_canvas_keeps_its_alpha_clips_and_their_keys():
+    """The test show: 92 sources asked on the desktop's 8-bit 4:2:2 canvas, eight of them alpha clips
+    keyed by two rows. recipe_for lowers source_count to the canvas's limit and saves the weights as
+    proportions; the clips are the desktop's limit, which the rows' sources are within."""
+    from demos.mixer.instance_profiles import geforce_profile
+    setup_runtime, _prepare, _profile = setup_modules()
+    profile = geforce_profile(_desktop_gpus()[0])
+    keys = [{"source": "alpha:0", "place": "lower_third", "on": False}, {"source": "alpha:1", "place": "bug_right", "on": False}]
+    settings = {**setup_runtime.desktop_preset(96, profile), "fps": 25, "bit_depth": 8, "chroma": "422", "source_count": 92,
+                "weights": [40, 0, 0, 20, 16, 8, 0, 0, 0, 8], "dsk_keys": keys}
+    recipe = setup_runtime.recipe_for(profile, settings)
+    saved = recipe["setup"]
+    assert saved["source_count"] == setup_runtime.source_limit(profile, 25, 8, "422") - len(saved["dsk"]) < 92
+    assert saved["weights"] == settings["weights"] and recipe["dsk_keys"] == keys
+    assert recipe["inputs"][9]["weight"] == profile["alpha_clips"][25] == 4
+
+
 @pytest.mark.parametrize("fmt, suffix", [("prores4444", ".mov"), ("qtrle", ".mov"), ("png_still", ".png"),
                                          # A sequence is a directory, named with its pictures' pattern.
                                          ("png_seq", "/%04d.png"), ("tga_seq", "/%04d.tga")])

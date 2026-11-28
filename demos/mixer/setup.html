@@ -71,6 +71,7 @@ label.toggle input { display: inline-block; width: auto; margin: 0; }
 #pending-changes details { margin-top: 4px; }
 .error { color: var(--error); }
 .error:empty { display: none; }
+#dsk-rows select[aria-invalid="true"] { outline: 2px solid var(--error); }
 details { margin-top: 14px; font-size: 13px; }
 summary { cursor: pointer; }
 @media (max-width: 880px) { .workspace { grid-template-columns: 1fr; } .right { position: static; } }
@@ -108,6 +109,7 @@ summary { cursor: pointer; }
 <p class="hint">Set each source count within its budget; zero disables that type. Editing Unique sources restores the default balanced proportions.</p>
 <div id="source-controls"></div><div class="allocation" id="allocation" aria-hidden="true"></div>
 <p class="hint" id="allocation-note"></p>
+<p class="notice" id="source-removal" role="status" hidden></p>
 <div id="browser-overlay-controls">
 <div class="fields"><label>Browser overlay<select id="browser-motion"><option value="static">Centered · static</option><option value="dynamic">Moving · dynamic</option><option value="half">Half dynamic · 6 s moving / 6 s still</option></select></label></div>
 <p class="hint">All presets keep the transparent background. Static holds the centered card; dynamic moves continuously; half dynamic alternates six seconds moving and six seconds still.</p>
@@ -356,8 +358,13 @@ function fitManualCounts(values){
 const FIELD_NAMES={sources:'Unique sources',scenes:'Scenes','extra-aux':'Extra aux outputs'};
 function integer(id,min,max){const v=Number($(id).value);if(!Number.isInteger(v)||v<min||v>max)throw Error(`${FIELD_NAMES[id]??id} must be a whole number from ${min} to ${max}.`);return v;}
 // Compare the same values the operator can apply, including capacity-driven changes.
-let baseline=null, savedSignature, changes=[], fromDefaults=true, decodeMix='profile';
-function mixCounts(s){
+// showCounts: the running show's sources of each type (setup_runtime.show_counts), which the form loads and the
+// review and removal note compare with; null for a show without them (adopted, or set up by an older backend).
+// showSettings: the running show's settings (status.settings), whose graphics pack the removal note compares with.
+let baseline=null, savedSignature, changes=[], fromDefaults=true, decodeMix='profile', showCounts=null, showSettings=null;
+const validCounts=c=>Array.isArray(c)&&c.length===types.length&&c.every(n=>Number.isInteger(n)&&n>=0)?c:null;
+function mixCounts(s,counts=null){
+ if(counts)return counts;
  const weights=types.map((_,i)=>s.weights?.[i]??0);
  if(weights.reduce((a,b)=>a+b,0)===s.source_count)return weights;
  // Older recipes saved proportions. A profile with different source limits may no longer fit them.
@@ -366,7 +373,7 @@ function mixCounts(s){
   return sourceCounts(s.source_count,weights,budgets);
  }catch{return [];}
 }
-function reviewFields(s){
+function reviewFields(s,counts=null){
  const option=(id,v)=>[...$(id).options].find(o=>o.value===String(v))?.text??String(v);
  const toggle=v=>v?'On':'Off';
  const fields={
@@ -378,7 +385,7 @@ function reviewFields(s){
   'Graphics pack':PACK_NAMES[s.graphics_pack??'off'],'Clean feed':toggle(s.clean_feed),'Source thumbnails':toggle(s.source_thumbnails),
   'Browser overlay':option('browser-motion',s.browser_motion??'static').split(' · ')[0]
  };
- for(const [i,count] of mixCounts(s).entries())fields[types[i].name]=count;
+ for(const [i,count] of mixCounts(s,counts).entries())fields[types[i].name]=count;
  const outputs=encodeOutputs(s.fps,true);
  for(const {id,name} of outputs){
   const e={...defaultEncode(id),...s.encodes?.[id]};
@@ -439,6 +446,21 @@ function update(){
   groups[k].hidden=indices.every(i=>!sourceAvailable(i));
  });
  $('source-total').textContent=counts.reduce((a,b)=>a+b,0)+dskPages().length+graphics.sources;
+ // Never silently: every source type the running show has more of than these counts (its limit here is lower, or
+ // the operator lowered it), the graphics pack's graphics, keys and scenes it loses (off, or without its gallery),
+ // and every key row on a browser source or alpha clip the counts no longer have.
+ const removed=fromDefaults||!showCounts?[]:types.map((t,i)=>showCounts[i]>counts[i]?`${t.name} ${showCounts[i]} → ${counts[i]}`:'').filter(Boolean);
+ const packBefore=fromDefaults||!showSettings?NO_PACK:packCost(showSettings.fps,showSettings.graphics_pack??'off');
+ const packLost=[['graphics','sources'],['keys','keys'],['scenes','scenes']].filter(([,k])=>packBefore[k]>graphics[k]).map(([what,k])=>`${packBefore[k]} → ${graphics[k]} ${what}`);
+ if(packLost.length)removed.push(`Graphics pack (${packLost.join(', ')})`);
+ $('source-removal').hidden=!removed.length;
+ $('source-removal').textContent=removed.length?`Apply removes sources the running show has: ${removed.join(', ')}.`:'';
+ const keyed={browser:[counts[4],'Browser'],alpha:[counts[9],'Alpha clip']},missingKeys=[];
+ document.querySelectorAll('#dsk-rows .dsk-row select[aria-label="Key source"]').forEach(select=>{
+  const [kind,n]=select.value.split(':'),[have,name]=keyed[kind]??[Infinity];
+  const missing=Number(n)>=have;select.setAttribute('aria-invalid',String(missing));
+  if(missing)missingKeys.push(`${name} ${Number(n)+1}`);
+ });
  const basis=profile.reference_profile?`Reference limits from ${profile.reference_profile}. Desktop capacity is unmeasured.`:`Limits measured on ${instanceType}.`;
  $('source-limit').textContent=`Maximum ${limit} unique sources${graphics.sources?` beside the graphics pack's ${graphics.sources}`:''} at ${label} fps${tenBit||chroma==='422'?` on a ${bit_depth}-bit ${chroma==='422'?'4:2:2':'4:2:0'} canvas (estimated)`:''}. ${basis}`;
  $('browser-max').textContent=` · maximum ${browserLimit()}`;$('mxl-max').textContent=` · maximum ${mxlLimit()}`;
@@ -490,6 +512,7 @@ function update(){
  if(Number($('scenes').value)>maxScenes)$('scenes').value=maxScenes;
  const sourceCount=integer('sources',1,limit),sceneCount=integer('scenes',1,maxScenes);
  const [sourceWidth,sourceHeight]=[1920,1080];
+ if(missingKeys.length)throw Error(`A key uses ${missingKeys.join(', ')}, which this setup does not have: add the source or remove the key.`);
  if(counts[1]>(limits().nvdec_hdr_decodes?.[fps]??Infinity))throw Error(`HDR NVDEC inputs are limited to ${limits().nvdec_hdr_decodes[fps]} at ${label} fps to reserve VRAM.`);
  const portrait=$('orientation').value==='portrait',width=portrait?sourceHeight:sourceWidth,height=portrait?sourceWidth:sourceHeight;
  currentSettings={orientation:$('orientation').value,fps:rateSetting(rate()),source_count:sourceCount,scene_count:sceneCount,layout:$('layout').value,
@@ -549,7 +572,8 @@ function showDemos(){
   const button=document.createElement('button');button.type='button';button.dataset.demo=id;
   button.textContent=demo.label;button.onclick=()=>{loadSettings(demo.settings);update();};return button;}));
 }
-function loadSettings(s){
+// counts: the show's own (showCounts) when s are the running show's settings.
+function loadSettings(s,counts=null){
  loadKeyed(s.keyed_scenes);
  const depth=s.bit_depth??10;
  // Saved as the former fixed Alpha DSK demo show: the pack with its gallery (setup_runtime.current_settings).
@@ -562,12 +586,20 @@ function loadSettings(s){
  // The pages and the combo before the key rows: a row may key the combo again (dskRefs).
  document.querySelectorAll('#dsk-pages input').forEach(i=>{i.checked=(s.dsk||[]).includes(i.value);});
  $('dsk-combo').checked=(s.dsk_keys||[]).some(r=>r.source==='combo:pages');$('dsk-rows').replaceChildren();(s.dsk_keys||[]).filter(r=>r.source!=='combo:pages').forEach(addDskRow);$('clean-feed').checked=!!s.clean_feed;$('source-thumbnails').checked=!!s.source_thumbnails;
- typedSources=s.source_count<sourceLimit()?s.source_count:null;
+ const total=counts?counts.reduce((a,b)=>a+b,0):s.source_count;
+ typedSources=total<sourceLimit()?total:null;
  const saved=Array.isArray(s.weights)&&[7,8,9].includes(s.weights.length)?[...s.weights,...Array(types.length-s.weights.length).fill(0)]:s.weights;   // saved before MXL, NDI or alpha clips
- if(Array.isArray(saved)&&saved.length===types.length&&saved.every(n=>Number.isInteger(n)&&n>=0)&&
-    saved.reduce((a,b)=>a+b,0)===s.source_count){
-  const balanced=sourceCounts(Math.min(s.source_count,sourceLimit()),foldForMode([...BALANCED]));
-  if(saved.some((n,i)=>n!==balanced[i]))manualCounts=[...saved];
+ // The running show's counts as they are. Without them (a preset, an adopted show), weights that are not
+ // counts are proportions (recipe_for lowered source_count to the canvas's limit): the form starts from
+ // this page's allocation of them, never from the Balanced mix, which has no alpha, MXL or NDI sources.
+ // Folding is a no-op on the weights recipe_for accepts for the canvas.
+ if(!counts&&validCounts(saved)){
+  try{counts=saved.reduce((a,b)=>a+b,0)===s.source_count?saved:sourceCounts(Math.min(s.source_count,sourceLimit()),foldForMode([...saved]));}
+  catch{}
+ }
+ if(counts){
+  const balanced=sourceCounts(Math.min(total,sourceLimit()),foldForMode([...BALANCED]));
+  if(counts.some((n,i)=>n!==balanced[i]))manualCounts=[...counts];
  }
 }
 async function refresh(){
@@ -595,18 +627,20 @@ async function refresh(){
     $('preset-memory').textContent=presetMemory;
    }
    const settings=status.settings??desktop?.presets[desktop.suggested];
-   if(settings)loadSettings(settings);
+   if(settings)loadSettings(settings,status.settings&&validCounts(status.show_counts));
    loaded=true;update();
    if(!status.settings&&currentSettings)baseline=reviewFields(currentSettings);
   }
-  const signature=JSON.stringify(status.settings);
+  const signature=JSON.stringify([status.settings,status.show_counts]);
   if(settled&&status.settings&&signature!==savedSignature){
+   showCounts=validCounts(status.show_counts);showSettings=status.settings;
    // A successful apply publishes settings after the restart. Keep local edits across polls and failed applies.
-   if(baseline&&!changes.length&&currentSettings){loadSettings(status.settings);update();}
-   baseline=reviewFields(status.settings);
+   if(baseline&&!changes.length&&currentSettings){loadSettings(status.settings,showCounts);update();}
+   baseline=reviewFields(status.settings,showCounts);
    decodeMix=status.settings.decode_mix??'profile';
    if(currentSettings)currentSettings.decode_mix=decodeMix;
    fromDefaults=false;savedSignature=signature;
+   update();   // the notes that compare with the running show (source-removal)
   }
   reviewChanges();
   showStatus(status);
