@@ -1031,7 +1031,7 @@ is refused naming the estimate, one of four or fewer builds with a warning.
 | an alpha layer (a flattened scene, a converted clip) | 0.030 |
 
 **Measured** (`tests/cuda/bench_keyer.cu`, 1080p, RTX 5080 shared with a running desktop mixer at
-13-18 % utilisation; medians of five paced runs of 200 frames):
+14-34 % utilisation; medians of five paced runs of 200 frames):
 
 | row (median ms) | NV12 SDR | P010 PQ |
 | --- | --- | --- |
@@ -1045,14 +1045,21 @@ is refused naming the estimate, one of four or fewer builds with a warning.
 | reference B: key, copy + 4 content rectangles | **0.036** | **0.036** |
 | reference B: flatten + key | **0.056** | **0.106** |
 | C: 4 full-canvas alpha clips as 4 keys | 0.148 | 0.183 |
-| C: the same with occupancy | **0.053** | **0.086** |
-| C: with occupancy and the 4 reductions a playing clip needs | 0.075 | 0.109 |
+| C: the same with occupancy, the frames already reduced (a still) | 0.053 | 0.086 |
+| C: with occupancy and the 4 reductions a playing clip needs | **0.075** | **0.109** |
 | C: as one combo, flatten + reduction + key | 0.092 | 0.128 |
 
-Milestone acceptance, all met on this run: 4 full-canvas pages with occupancy at most 0.12 ms
-(0.217 ms before the slots and the culling, design measurement); B's key pass at most A's; B's
-total at most A + 0.02 ms (0.056 against 0.067; P010 0.106 against 0.116); C with occupancy at
-most half of C without (0.053 against 0.148). The lean flatten entry
+Milestone acceptance: met are 4 full-canvas pages with occupancy at most 0.12 ms (0.217 ms before
+the slots and the culling, design measurement), B's key pass at most A's, and B's total at most
+A + 0.02 ms (0.056 against 0.067; P010 0.106 against 0.116). **Not met** is C, full-canvas clips with
+occupancy at most half of C without, counted with the reductions a playing clip pays every frame
+(the keyer reduces each new frame of a large key): NV12 0.075 against 0.074, at the limit and within
+this run's noise; P010 0.109 against 0.092. Culling still saves 49 % on NV12 (0.148 to 0.075) and 40 % on
+P010 (0.183 to 0.109). The four reductions add 0.022 ms as four launches, two bare launches' worth (the program
+copy is 0.011 ms), so one launch over every large input might bring NV12 under the limit (not
+measured). P010 would have 0.005 ms left with the reductions free (0.086 against 0.092), less than a
+launch: its occupancy would have to come with the frame, from the producer that writes its alpha
+(the alpha clip's conversion, the flatten pass). The lean flatten entry
 (`composite_planes_flatten_lean`, both planes, no filters or transforms; the host picks it for an
 alpha canvas whose layers are bilinear and untransformed) is what brings B within A + 0.02 ms: with
 the full pair the flatten alone cost more than the four separate keys.

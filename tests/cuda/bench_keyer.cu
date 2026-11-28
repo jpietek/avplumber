@@ -13,7 +13,8 @@
 //               frame, and as one combo (flattened, then keyed with the occupancy of its alpha).
 // NV12 SDR and P010 PQ. Acceptance (milestone 1 of the DSK work; doc/mixer.md): 4 pages with
 // occupancy at most 0.12 ms on an RTX 5080 (NV12); B key <= A; B total <= A + 0.02 ms;
-// C with occupancy <= half of C without. Printed, with the verdicts, at the end of each format.
+// C with occupancy, counting the reductions a playing clip pays every frame, <= half of C without.
+// Printed, with the verdicts, at the end of each format.
 //   nvcc -std=c++17 -O2 -gencode arch=compute_89,code=compute_89 -I/usr/local/include \
 //        tests/cuda/bench_keyer.cu -lcuda -o /tmp/bench_keyer
 //   /tmp/bench_keyer          the table (under a minute); exit 2 when an acceptance was missed
@@ -169,7 +170,9 @@ static bool bench(const Format &format, int transfer, std::mt19937 &rng) {
     if (&format == &NV12) ok = accept("4 full-canvas pages with occupancy (5080 target)", rows[kPagesOcc].median(), 0.12f) && ok;
     ok = accept("reference B key <= A", rows[kBKey].median(), rows[kA].median()) && ok;
     ok = accept("reference B flatten + key <= A + 0.02", rows[kBTotal].median(), rows[kA].median() + 0.02f) && ok;
-    ok = accept("clips C with occupancy <= half of C without", rows[kCOcc].median(), 0.5f * rows[kC].median()) && ok;
+    // A playing clip's frame changes every tick, so the keyer reduces its occupancy every tick: the
+    // row without the reductions is what a still costs, not a clip.
+    ok = accept("clips C, occupancy + reductions <= half of C", rows[kCOccReduce].median(), 0.5f * rows[kC].median()) && ok;
     std::printf("  clips C as a combo: %.3f ms against %.3f separate with reductions\n", rows[kCombo].median(),
                 rows[kCOccReduce].median());
     return ok;
