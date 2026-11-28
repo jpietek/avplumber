@@ -49,6 +49,21 @@ def render_alpha(path, fmt, pattern, seconds, ffmpeg):
     from demos.mixer import alpha_test_media
     alpha_test_media.render_one(ffmpeg, path, fmt, pattern, seconds)
 
+def alpha_source(stem: Path, fmt: str, suffix: str, runtime_path, render):
+    """The path fields and the jobs of one clip with alpha: (source fields, {asset: writer}).
+    *suffix* is the file's (".mov"), a sequence's ("/%04d.png": *stem* is its directory, which the
+    source names with the pictures' pattern), or each file's of a key and fill pair (*fmt*
+    "key_fill"). *render(out, name)* writes format *name* (alpha_test_media.encode's names) to *out*.
+    The mixer decodes a clip on the CPU and keeps its alpha (pyplumber/mixer/alpha.py); a pair is
+    two files the GPU decodes, whose frames the mixer joins."""
+    if fmt == "key_fill":
+        parts = {part: stem.with_name(f"{stem.name}_{part}{suffix}") for part in ("fill", "key")}
+        return ({"path": runtime_path(parts["fill"]), "alpha": {"layout": "key_fill", "key": runtime_path(parts["key"])}},
+                {path: (lambda out, part=part: render(out, f"key_fill:{part}")) for part, path in parts.items()})
+    sequence = suffix.startswith("/")
+    path = stem if sequence else stem.with_name(stem.name + suffix)
+    return {"path": runtime_path(path) + (suffix if sequence else "")}, {path: lambda out: render(out, fmt)}
+
 # Janus RTP port of the clean SDR program; 5004/5006 carry the keyed program and
 # 5008 the multiview. The clean feed is SDR, with an independent codec.
 CLEAN_PORT = 5010
@@ -277,20 +292,12 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
                 fmt, pattern = spec["alpha"], ALPHA_PATTERNS[index % len(ALPHA_PATTERNS)]
                 if fmt not in ALPHA_FORMATS:
                     raise ValueError(f"{name}: alpha must be one of {', '.join(ALPHA_FORMATS)}")
-                stem, suffix = media_dir / "assets" / f"alpha_v1_{seconds}s" / f"{source['id']}_{pattern}_{fmt}", ALPHA_FORMATS[fmt]
+                stem = media_dir / "assets" / f"alpha_v1_{seconds}s" / f"{source['id']}_{pattern}_{fmt}"
                 source.update(kind="video", width=1920, height=1080, alpha=True)
-                if fmt == "key_fill":
-                    # Two files, a job each; the GPU decodes both and the mixer pairs their frames.
-                    parts = {part: stem.with_name(f"{stem.name}_{part}{suffix}") for part in ("fill", "key")}
-                    for part, path in parts.items():
-                        jobs[path] = lambda out, part=part, pattern=pattern: render_alpha(out, f"key_fill:{part}", pattern, seconds, ffmpeg)
-                    source.update(path=runtime_path(parts["fill"]), alpha={"layout": "key_fill", "key": runtime_path(parts["key"])})
-                else:
-                    # The mixer decodes it on the CPU and keeps its alpha (pyplumber/mixer/alpha.py). A
-                    # sequence's asset is its directory, which the source names with the pictures' pattern.
-                    path = stem if suffix.startswith("/") else stem.with_name(stem.name + suffix)
-                    jobs[path] = lambda out, fmt=fmt, pattern=pattern: render_alpha(out, fmt, pattern, seconds, ffmpeg)
-                    source.update(path=runtime_path(path) + (suffix if suffix.startswith("/") else ""))
+                fields, clip_jobs = alpha_source(stem, fmt, ALPHA_FORMATS[fmt], runtime_path,
+                                                 lambda out, name, pattern=pattern: render_alpha(out, name, pattern, seconds, ffmpeg))
+                source.update(fields)
+                jobs.update(clip_jobs)
             elif kind == "generated":
                 chroma = spec.get("chroma")
                 if color not in ("sdr", "hlg") or chroma not in ("420", "422"):
@@ -457,15 +464,7 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
         keys.append({"id": f"key_{i + 1}", "source": dsk_ref_source(row["source"], declared, flattened),
                      "dst": {"x": x, "y": y, "w": w, "h": h},
                      "fit": "contain", "on": row.get("on", False)})
-    renditions = recipe["renditions"]
-    if recipe.get("clean_feed"):
-        sdr = next((r for r in renditions if r.get("color") == "sdr" or r.get("id") == "sdr"), renditions[0])
-        # clean_rendition: the fields in which the clean copy differs, such as its preset and bitrate.
-        clean = {**sdr, "id": f"{sdr['id']}_clean", "feed": "clean", "port": CLEAN_PORT,
-                 **recipe.get("clean_rendition", {}), "color": "sdr"}
-        if clean.get("codec") != sdr.get("codec") and "profile" not in recipe.get("clean_rendition", {}):
-            clean["profile"] = "main" if clean.get("codec") == "hevc_nvenc" else "baseline"
-        renditions = [*renditions, clean]
+    renditions = with_clean_feed(recipe)
     doc = {"canvas": canvas, "sources": sources, "scenes": scene_list,
            "browser_frame_queue": recipe.get("browser_frame_queue", earlier_browser_ring_size(recipe.get("browser_ring_size", default_browser_frame_queue(fps)))),
            "initial_scene": scene_list[0]["id"], "renditions": renditions,
@@ -477,14 +476,64 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
         doc["dsk"] = {"keys": keys}
     if "max_compositor_layers" in recipe:
         doc["max_compositor_layers"] = recipe["max_compositor_layers"]
+    apply_scene_edits(doc, recipe.get("scene_edits", {}))
     parse(doc)   # the whole show, distinct Janus RTP/RTCP port pairs included
     return doc, jobs, allocation
 
 
-def prepare(recipe, media_dir: Path, *, runtime_media_dir=None, ffmpeg="ffmpeg", progress=None) -> Path:
-    """Prepare cached assets; optional progress(completed, total) counts ready files."""
+def with_clean_feed(recipe):
+    """The recipe's renditions, and the clean SDR copy when it asks for a clean feed."""
+    renditions = recipe["renditions"]
+    if recipe.get("clean_feed"):
+        sdr = next((r for r in renditions if r.get("color") == "sdr" or r.get("id") == "sdr"), renditions[0])
+        # clean_rendition: the fields in which the clean copy differs, such as its preset and bitrate.
+        clean = {**sdr, "id": f"{sdr['id']}_clean", "feed": "clean", "port": CLEAN_PORT,
+                 **recipe.get("clean_rendition", {}), "color": "sdr"}
+        if clean.get("codec") != sdr.get("codec") and "profile" not in recipe.get("clean_rendition", {}):
+            clean["profile"] = "main" if clean.get("codec") == "hevc_nvenc" else "baseline"
+        renditions = [*renditions, clean]
+    return renditions
+
+
+# Where the web UI's "add scene as source" puts a scene inside another, as fractions of the canvas.
+NESTED_PLACES = {"full": (0, 0, 1, 1), "pip_top_right": (0.64, 0.05, 0.32, 0.32), "pip_bottom_left": (0.04, 0.6, 0.32, 0.32)}
+
+
+def apply_scene_edits(doc, edits):
+    """The operator's scene edits (web UI, SetupRuntime.edit_scene) on the planned show *doc*, before
+    it is parsed: per scene id, `flatten` (a boolean), `nested` (scenes added as items:
+    {"id", "source", "place": NESTED_PLACES}) and `removed` (item ids). An edit of a scene the show no
+    longer has is dropped; a cycle or a nesting the mixer refuses is parse()'s error, naming the path."""
+    if not isinstance(edits, dict):
+        raise ValueError("scene_edits must map scene ids to edits")
+    scenes = {sc["id"]: sc for sc in doc["scenes"]}
+    width, height = doc["canvas"]["width"], doc["canvas"]["height"]
+    even = lambda v: max(2, round(v / 2) * 2)
+    for scene_id, edit in edits.items():
+        scene = scenes.get(scene_id)
+        if scene is None:
+            continue
+        if not isinstance(edit, dict) or set(edit) - {"flatten", "nested", "removed"}:
+            raise ValueError(f"scene_edits.{scene_id}: only flatten, nested and removed")
+        if "flatten" in edit:
+            if not isinstance(edit["flatten"], bool):
+                raise ValueError(f"scene_edits.{scene_id}.flatten must be true or false")
+            scene["flatten"] = edit["flatten"]
+        removed = set(edit.get("removed", []))
+        scene["items"] = [item for item in scene["items"] if item.get("id") not in removed]
+        for nested in edit.get("nested", []):
+            if not isinstance(nested, dict) or nested.get("place") not in NESTED_PLACES or nested.get("source") not in scenes:
+                raise ValueError(f"scene_edits.{scene_id}.nested: a scene of this show and a place of {', '.join(NESTED_PLACES)}")
+            x, y, w, h = NESTED_PLACES[nested["place"]]
+            scene["items"].append({"id": nested["id"], "source": nested["source"],
+                                   "dst": {"x": even(x * width), "y": even(y * height), "w": even(w * width), "h": even(h * height)}})
+
+
+def prepare(recipe, media_dir: Path, *, runtime_media_dir=None, ffmpeg="ffmpeg", progress=None, planner=None) -> Path:
+    """Prepare cached assets; optional progress(completed, total) counts ready files. *planner*
+    replaces plan() (same arguments and result), for a show built on this one's sources."""
     media_dir = media_dir.resolve()
-    doc, jobs, allocation = plan(recipe, media_dir, runtime_media_dir, ffmpeg)
+    doc, jobs, allocation = (planner or plan)(recipe, media_dir, runtime_media_dir, ffmpeg)
     if not shutil.which(ffmpeg):
         raise ValueError(f"FFmpeg not found: {ffmpeg}")
     print("Independent sources: " + ", ".join(f"{name}={n}" for name, n in allocation.items()), flush=True)
@@ -503,8 +552,8 @@ def prepare(recipe, media_dir: Path, *, runtime_media_dir=None, ffmpeg="ffmpeg",
     return config_path
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv=None, planner=None, description=__doc__):
+    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("recipe", type=Path)
     parser.add_argument("--media-dir", type=Path, default=Path("media"))
     parser.add_argument("--runtime-media-dir", type=Path, help="media mount path seen by the mixer, if different")
@@ -512,7 +561,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         recipe = json.loads(args.recipe.read_text(encoding="utf-8"))
-        prepare(recipe, args.media_dir, runtime_media_dir=args.runtime_media_dir, ffmpeg=args.ffmpeg)
+        prepare(recipe, args.media_dir, runtime_media_dir=args.runtime_media_dir, ffmpeg=args.ffmpeg, planner=planner)
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Demo preparation failed: {error}\n")
 
