@@ -7,7 +7,9 @@ const { ipcMain, sharedTexture } = require('electron');
 function registerMonitors(directory, allowed) {
   const windows = new Map(), feeds = new Map();
   const native = process.platform === 'linux' ? require('./receiver.node') : null;
-  let timer;
+  // At most one pending wake: a timer while no feed is connected, else a native wait that ends
+  // when a frame arrives. A new feed or a reconnect is picked up at the wait's timeout.
+  let timer, waiting = false;
   function status(feed, message) {
     for (const [win, names] of windows) if (names.has(feed.id)) win.send('monitor-status', feed.id, message);
   }
@@ -24,7 +26,7 @@ function registerMonitors(directory, allowed) {
       feeds.delete(id);
     }
     for (const id of active) if (!feeds.has(id)) feeds.set(id, { id, socket: null, retry: 0, epoch: 0 });
-    if (feeds.size && !timer) timer = setTimeout(tick, 0);
+    if (feeds.size && !timer && !waiting) timer = setTimeout(tick, 0);
     if (!feeds.size) { clearTimeout(timer); timer = undefined; }
   }
   ipcMain.on('monitor-feeds', (event, names) => {
@@ -105,7 +107,11 @@ function registerMonitors(directory, allowed) {
         fs.closeSync(fd); // Electron duplicates the native-pixmap plane on import.
       }
     }
-    if (feeds.size) timer = setTimeout(tick, [...feeds.values()].some(f => f.socket !== null) ? 4 : 250);
+    if (!feeds.size) return;
+    const sockets = [...feeds.values()].flatMap(feed => feed.socket === null ? [] : [feed.socket]);
+    if (!sockets.length) { timer = setTimeout(tick, 250); return; }
+    waiting = true;
+    native.wait(sockets, 100).then(() => { waiting = false; tick(); });
   }
 }
 module.exports = { registerMonitors };

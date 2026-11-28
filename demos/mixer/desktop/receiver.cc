@@ -2,7 +2,9 @@
 // part here and use the same descriptor validation as the AVP input node.
 #include <node_api.h>
 #include <cerrno>
+#include <poll.h>
 #include <sys/un.h>
+#include <vector>
 #include "../../../src/nodes/hwaccel/TexInfoMessage.hpp"
 
 namespace {
@@ -47,13 +49,63 @@ napi_value receive(napi_env env, napi_callback_info call) {
     std::memcpy(header, &message.info, size);
     return number(env, message.plane_fd);
 }
+
+// Resolves once any socket is readable or closed, or after the timeout. The poll runs on a libuv
+// pool thread, so the main process sees a frame as soon as it is sent instead of at its next timer.
+struct Wait {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::vector<pollfd> fds;
+    int timeout = 0;
+};
+
+napi_value wait(napi_env env, napi_callback_info call) {
+    napi_value args[2], promise;
+    size_t count = 2;
+    uint32_t length = 0;
+    auto *job = new Wait;
+    napi_get_cb_info(env, call, &count, args, nullptr, nullptr);
+    bool valid = count == 2 && napi_get_array_length(env, args[0], &length) == napi_ok &&
+                 napi_get_value_int32(env, args[1], &job->timeout) == napi_ok;
+    for (uint32_t i = 0; valid && i < length; ++i) {
+        napi_value item;
+        int32_t fd;
+        valid = napi_get_element(env, args[0], i, &item) == napi_ok &&
+                napi_get_value_int32(env, item, &fd) == napi_ok && fd >= 0;
+        if (valid) job->fds.push_back({fd, POLLIN, 0});
+    }
+    if (!valid) {
+        delete job;
+        napi_throw_type_error(env, nullptr, "wait(fds, timeoutMs)");
+        return nullptr;
+    }
+    napi_value name;
+    napi_create_string_utf8(env, "monitorWait", NAPI_AUTO_LENGTH, &name);
+    napi_create_promise(env, &job->deferred, &promise);
+    napi_create_async_work(env, nullptr, name,
+        [](napi_env, void *data) {
+            auto *job = static_cast<Wait*>(data);
+            poll(job->fds.data(), job->fds.size(), job->timeout);
+        },
+        [](napi_env env, napi_status, void *data) {
+            auto *job = static_cast<Wait*>(data);
+            napi_value undefined;
+            napi_get_undefined(env, &undefined);
+            napi_resolve_deferred(env, job->deferred, undefined);
+            napi_delete_async_work(env, job->work);
+            delete job;
+        }, job, &job->work);
+    napi_queue_async_work(env, job->work);
+    return promise;
+}
 }
 
 NAPI_MODULE_INIT() {
     napi_property_descriptor props[] = {
         {"connectFeed", nullptr, connectFeed, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"receive", nullptr, receive, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"wait", nullptr, wait, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
-    napi_define_properties(env, exports, 2, props);
+    napi_define_properties(env, exports, 3, props);
     return exports;
 }
