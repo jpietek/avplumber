@@ -140,6 +140,53 @@ def test_a_scene_and_its_aux_cells_reserve_the_expanded_layers():
     assert [c["z"] for c in cells] == list(range(10, 15)) and all(c["tile"] == cell for c in cells)
 
 
+
+UNSIZED = {"id": "cam", "kind": "video", "path": "/media/unsized.mp4"}   # its size known once probed
+MONITOR = [{"id": "monitor", "target": "janus", "port": 15000}]
+
+
+def _aux_show(*scenes, assigned):
+    return {**doc(*scenes), "sources": [UNSIZED],
+            "aux_buses": [{"id": "mv", "scenes": list(assigned), "renditions": MONITOR}]}
+
+
+def _probed(cfg):
+    return mixer_config.with_probed_sizes(cfg, probe=lambda location: (1920, 1080))
+
+
+def test_an_aux_scene_whose_inline_child_needs_source_sizes_parses_before_probing():
+    # The PiP's 500x300 box rounds to an uneven scale, so its contain layer is resolved from the
+    # probed size; the AUX budget is checked inside parse, before probing, from counts alone.
+    child = {"id": "c", "items": [{"source": "cam", "dst": box(0, 0, 1920, 1080)}]}
+    parent = {"id": "p", "items": [{"source": "cam", "dst": box(0, 0, 1920, 1080)},
+                                   {"source": "c", "dst": box(100, 100, 500, 300)}]}
+    cfg = mixer_config.parse(_aux_show(parent, child, assigned=["p"]))
+    pip = mixer_config.scene_layers(_probed(cfg), next(s for s in cfg.scenes if s.id == "p"))["cam#2"]
+    assert ((pip["dst_x"], pip["dst_y"], pip["dst_w"], pip["dst_h"], pip["fit"]) == (100, 110, 500, 280, "stretch"))
+
+
+def test_an_aux_scene_with_a_cover_item_of_an_unsized_video_parses():
+    cover = {"id": "c", "items": [{"source": "cam", "dst": box(0, 0, 960, 1080), "fit": "cover"}]}
+    assert mixer_config.parse(_aux_show(cover, assigned=["c"])).aux_buses[0].scenes[0] == "c"
+
+
+@pytest.mark.parametrize("assigned", [["studio", "pack", None, "two"], ["studio"] * 8, []])
+def test_aux_layer_count_equals_the_built_layers(assigned):
+    """layer_count counts from the unsized expansion; on a probed show it must match what
+    base_composition builds, so the two cannot drift apart."""
+    cfg = _probed(mixer_config.parse({**doc(STUDIO, PACK, TWO), "aux_buses": [{"id": "mv", "renditions": MONITOR}]}))
+    cells = aux_layout.grid_cells(cfg)
+    scenes = assigned + [None] * (8 - len(assigned))
+    built = len(aux_layout.base_composition(cfg, cells, scenes)["layers"])
+    assert aux_layout.layer_count(cfg, cells, scenes) == aux_layout._reserved(cfg) * aux_layout.count(cells, "pvw") + built
+
+
+def test_pvw_layouts_reserve_the_largest_expanded_scene_per_cell():
+    cfg = mixer_config.parse(doc(STUDIO, PACK, TWO))
+    cells = [{"role": "pvw", **box(0, 0, 960, 540)}, {"role": "pvw", **box(960, 0, 960, 540)}]
+    layers = aux_layout.pvw_layouts(cfg, cells)["two"]["layers"]
+    assert [l["z"] for l in layers] == [0, 1, 5, 6]
+
 def test_a_scene_item_is_a_mixer_item_target():
     cfg = mixer_config.parse(doc(STUDIO, PACK, TWO))
     sent = []

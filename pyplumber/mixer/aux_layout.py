@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from .config import ConfigError, layer_filter, scene_layers
 from .control import source_mask_param
-from . import thumbnail
+from . import scene_refs, thumbnail
 
 PRESETS = ("pgm_pvw_grid", "source_pages")
 ROLES = {"pvw": (), "pgm": (), "slot": ("slot",), "source": ("source",)}   # role: its keys besides the rect
@@ -187,20 +187,27 @@ def _cell_layers(cfg, scene, cell, first_z):
             for z, (name, layer) in enumerate(scene_layers(cfg, scene).items())]
 
 
-def _reserved(cfg):
-    """z values each pvw cell reserves: the largest scene's layer count, the scenes drawn inside
-    it included."""
-    from . import scene_refs
-    show = scene_refs.of(cfg)
-    return max(len(scene_refs.leaf_sources(show, s)) for s in cfg.scenes)
+def _scene_layer_count(show, scene):
+    """Layers *scene* draws, the scenes drawn inside it included, from the unsized expansion: no
+    source size needed, so it holds before config.with_probed_sizes."""
+    return len(scene_refs.leaf_sources(show, scene))
+
+
+def _reserved(cfg, show=None):
+    """z values each pvw cell reserves: the largest scene's layer count. *show* is
+    scene_refs.of(cfg) when the caller has built it already."""
+    show = show or scene_refs.of(cfg)
+    return max(_scene_layer_count(show, s) for s in cfg.scenes)
 
 
 def pvw_layouts(cfg, cells):
     """Every scene's layers in each pvw cell, keyed by scene id: what the follower draws for that
     preview, below base_composition(). Empty layouts when no cell draws the preview."""
     pvw = [c for c in cells if c["role"] == "pvw"]
+    # Once per call: it expands every scene, so per scene and cell it made this quadratic.
+    reserved = _reserved(cfg)
     return {scene.id: _layout([layer for k, cell in enumerate(pvw)
-                               for layer in _cell_layers(cfg, scene, cell, k * _reserved(cfg))])
+                               for layer in _cell_layers(cfg, scene, cell, k * reserved)])
             for scene in cfg.scenes}
 
 
@@ -220,8 +227,18 @@ def base_composition(cfg, cells, scenes):
 
 
 def layer_count(cfg, cells, scenes):
-    """Layers of the largest composition the follower sets: the largest scene in every pvw cell, then the base."""
-    return _reserved(cfg) * count(cells, "pvw") + len(base_composition(cfg, cells, scenes)["layers"])
+    """Layers of the largest composition the follower sets: the largest scene in every pvw cell,
+    then the base (one per source and pgm cell, an assigned slot's scene in its own).
+
+    Counted, not built: check_assignments runs inside config.parse, before the videos are probed,
+    and building the layers (base_composition) refuses what needs their sizes (a cover item, a
+    contain layer in a box an inline scene scales unevenly). The count may exceed the built
+    layers by one a contain fit rounds to nothing, never fall short; _reserved relies on the same
+    bound, so do not switch it to base_composition."""
+    show = scene_refs.of(cfg)
+    base = sum(1 if c["role"] != "slot" else _scene_layer_count(show, show.scenes[scenes[c["slot"]]])
+               for c in cells if c["role"] in ("source", "pgm") or (c["role"] == "slot" and scenes[c["slot"]]))
+    return _reserved(cfg, show) * count(cells, "pvw") + base
 
 
 def check_assignments(cfg, cells, scenes, max_layers):
