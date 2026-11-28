@@ -140,6 +140,23 @@ def test_adding_a_key_redefines_the_scene_and_recomposes_it_on_program(live):
     assert settings["scene_keys"]["wide"][0]["id"] == "key_lt" and settings["live_scenes"]["revision"] == 1
 
 
+def test_a_browser_page_added_is_a_blended_scene_key_even_when_added_off(live, monkeypatch):
+    from pyplumber.mixer import application
+    monkeypatch.setattr(application, "open_windows", lambda url, windows: None)
+    monkeypatch.setattr(application, "wait_for_sockets", lambda paths, timeout: None)
+    page = {"id": "page", "kind": "browser", "color": "sdr", "url": "https://example.org/lt", "width": 1920, "height": 1080}
+    avp = live(doc={**show(), "sources": [*SOURCES, page]})
+    status, events = edit(avp, scene="wide", add={"source": "page", "place": "lower_third", "on": False})
+    assert status["last"]["state"] == "applied"
+    # Drawn for its alpha (a browser page is opaque by default: black where it is transparent).
+    layer = scene_command(events, "wide")["sources"]["page"]
+    assert layer["blend"] is True and layer["fade_key"] == "wide/key_page" and layer["off"] is True
+    # A key of the scene: the Scene keys controls list it, so it can be switched on.
+    keys = avp.call("mixer.scene_keys_status", {})["scenes"]["wide"]
+    assert [(k["id"], k["source"], k["on"]) for k in keys] == [("key_page", "page", False)]
+    assert avp.call("mixer.item", {"scene": "wide", "item": "key_page", "on": True})["on"] is True
+
+
 def test_removing_the_key_resets_its_state_everywhere(live):
     avp = live()
     edit(avp, scene="wide", add={"source": "lt", "place": "full"})

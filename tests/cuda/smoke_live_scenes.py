@@ -1,5 +1,6 @@
 """NVIDIA host smoke: scene edits applied live on a running show (mixer.scene_edit,
-pyplumber/mixer/live_scenes.py), with alpha clips only (QuickTime Animation, no browser page).
+pyplumber/mixer/live_scenes.py), with alpha clips only (QuickTime Animation, no browser page:
+tests/mixer/test_live_scenes.py checks that an added browser page blends and is a scene key).
 
 Scenes: `pgm` (a camera, on Program), `pkg` (a graphics package: ticker, lower third, bug; drawn
 inline), `direct_pkg` and `direct_lt` (the camera under the same items authored directly: the
@@ -54,7 +55,7 @@ def show(sources) -> dict:
             "scenes": [{"id": "pgm", "items": [CAMERA]},
                        {"id": "pkg", "items": PACKAGE},
                        {"id": "direct_pkg", "items": [CAMERA, *PACKAGE]},
-                       {"id": "direct_lt", "items": [CAMERA, {"id": "key_lt", "source": "lt", "dst": LT_BOX}]},
+                       {"id": "direct_lt", "items": [CAMERA, {"id": "key_lt", "source": "lt", "dst": LT_BOX, "blend": True}]},
                        {"id": "gfx", "flatten": True, "size": [W, H], "items": [PACKAGE[0], PACKAGE[1]]},
                        {"id": "spare", "items": [CAMERA]}],
             "dsk": {"fade_seconds": 0, "keys": [{"id": "GFX", "source": "gfx"}]},

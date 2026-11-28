@@ -7,7 +7,7 @@ Per scene id an edit holds:
 * ``flatten``: true or false, the scene's own setting (flatten.py);
 * ``added``: items added to it, each ``{"id", "source", "place", "box"?, "on"?}``: another scene
   (drawn inline or flattened, as its own ``flatten`` says) or a source with alpha of the show (an
-  upstream key); ``place`` is one of PLACES, or ``custom`` with ``box`` ({x, y, w, h} in canvas
+  upstream key, blended even when its source is a browser page); ``place`` is one of PLACES, or ``custom`` with ``box`` ({x, y, w, h} in canvas
   pixels, even). ``full`` puts a scene where it was authored, 1:1, and a source over the whole
   canvas. ``on`` is the item's state when the show starts (mixer.item switches it live).
 * ``removed``: ids of items the show's document gives the scene.
@@ -89,8 +89,10 @@ def normalized(edit: Any, where: str) -> Dict[str, Any]:
 
 def added_item(entry: Dict[str, Any], width: int, height: int, scene: bool = False) -> Dict[str, Any]:
     """The show document's item for an ``added`` entry; *scene*: it names a scene, which ``full``
-    leaves where it was authored (an item of a scene without a box)."""
-    item = {"id": entry["id"], "source": entry["source"]}
+    leaves where it was authored (an item of a scene without a box). It always blends: it is an
+    upstream key or a scene, never an opaque layer, whatever blend_default() gives its source (a
+    browser page is opaque by default), and only a blended item is a scene key (config.scene_keys)."""
+    item = {"id": entry["id"], "source": entry["source"], "blend": True}
     if not (scene and entry.get("place") == "full"):
         item["dst"] = place_box(entry.get("place", ""), width, height, entry.get("box"))
     if entry.get("on", True) is False:

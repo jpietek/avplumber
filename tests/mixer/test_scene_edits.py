@@ -39,7 +39,7 @@ def test_apply_op_adds_with_a_unique_id_and_apply_draws_it():
     edits = scene_edits.apply_op({}, "wide", {"add": {"source": "page", "place": "ticker", "on": False}}, doc)
     assert edits == {"wide": {"added": [{"id": "key_page", "source": "page", "place": "ticker", "on": False}]}}
     applied = scene_edits.apply(copy.deepcopy(doc), edits)
-    assert applied["scenes"][0]["items"][-1] == {"id": "key_page", "source": "page", "on": False,
+    assert applied["scenes"][0]["items"][-1] == {"id": "key_page", "source": "page", "blend": True, "on": False,
                                                  "dst": {"x": 0, "y": 972, "w": 1920, "h": 108}}
     # A second add of the same source gets another id; a scene's id is scene_<id>.
     edits = scene_edits.apply_op(edits, "wide", {"add": {"source": "page", "place": "top_left"}}, applied)
@@ -47,7 +47,7 @@ def test_apply_op_adds_with_a_unique_id_and_apply_draws_it():
     edits = scene_edits.apply_op(edits, "wide", {"add": {"source": "gfx", "place": "full"}}, applied)
     assert edits["wide"]["added"][-1]["id"] == "scene_gfx"
     # A scene "full" sits where it was authored, 1:1: an item without a box.
-    assert scene_edits.apply(copy.deepcopy(doc), edits)["scenes"][0]["items"][-1] == {"id": "scene_gfx", "source": "gfx"}
+    assert scene_edits.apply(copy.deepcopy(doc), edits)["scenes"][0]["items"][-1] == {"id": "scene_gfx", "source": "gfx", "blend": True}
 
 
 def test_an_id_must_be_free_and_one_word():
