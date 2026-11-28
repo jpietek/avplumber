@@ -47,6 +47,14 @@ struct LayerSpec {
     // scene with named items moves and reuses its tables exactly as the same scene without names.
     bool off = false;
     std::string fade_key;
+    // A layer of a scene drawn inside another answers to the items of both (`fade_keys`, outermost
+    // first, instead of `fade_key` and `off`), each with its own described state: its level is the
+    // product of theirs. Control identity too, so operator== leaves it out.
+    struct FadeKeyRef {
+        std::string key;
+        bool off = false;
+    };
+    std::vector<FadeKeyRef> fade_keys;
     // How the layer is resampled (`filter`, `bicubic_param`, `samples`, `bicubic_above`,
     // `multisample_above`). Bilinear unless the layer or its node's default says otherwise.
     FilterSpec filter;
@@ -244,7 +252,7 @@ inline void parseLayerFromJson(const Parameters &obj, LayerSpec &out) {
     parseFilterFromJson(obj, out.filter);
 }
 
-/// What only a layer's description sets (LayerSpec::opacity, off, fade_key).
+/// What only a layer's description sets (LayerSpec::opacity, off, fade_key, fade_keys).
 inline void parseLayerControl(const Parameters &obj, LayerSpec &out) {
     if (obj.contains("opacity")) {
         if (!obj.at("opacity").is_number()) throw Error("cuda_rect_overlay: opacity must be a number");
@@ -257,6 +265,18 @@ inline void parseLayerControl(const Parameters &obj, LayerSpec &out) {
     if (obj.contains("fade_key") && !obj.at("fade_key").is_string())
         throw Error("cuda_rect_overlay: fade_key must be a string");
     out.fade_key = obj.value("fade_key", std::string());
+    out.fade_keys.clear();
+    if (obj.contains("fade_keys")) {
+        const auto &keys = obj.at("fade_keys");
+        if (!keys.is_array() || obj.contains("fade_key") || obj.contains("off"))
+            throw Error("cuda_rect_overlay: fade_keys must be an array, and replaces fade_key and off");
+        for (const auto &ref : keys) {
+            if (!ref.is_object() || !ref.contains("key") || !ref.at("key").is_string() ||
+                ref.at("key").get<std::string>().empty() || (ref.contains("off") && !ref.at("off").is_boolean()))
+                throw Error("cuda_rect_overlay: a fade_keys entry is {\"key\": name, \"off\"?: bool}");
+            out.fade_keys.push_back({ref.at("key").get<std::string>(), ref.value("off", false)});
+        }
+    }
 }
 
 /// `default_filter` is the filter of a layer that names none.
