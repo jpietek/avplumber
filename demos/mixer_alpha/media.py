@@ -48,7 +48,7 @@ SHOW_FORMATS = {
 WIPE_FORMATS = {"stinger": ("prores4444",)}
 # A graphic drawn differently gets a new file name: prepare keeps any file it finds
 # (prepare_demo.ensure_asset), so a media dir prepared before writes the new drawing.
-REVISIONS = {"stinger": 2}
+REVISIONS = {"stinger": 2, "ticker": 2, "l3_guest": 2, "card": 2}
 # The gallery: one format card per variant, in this order.
 GALLERY = ("prores4444", "prores4444xq", "prores4444_12", "prores4444xq_12", "qtrle", "png_mov", "vp9_alpha",
            "vp8_alpha", "png_seq", "tga_seq", "png_still", "tiff_still", "key_fill", "cineform", "utvideo", "ffv1")
@@ -95,7 +95,7 @@ def plan(media_dir: Path, runtime_path, *, short: bool, ffmpeg: str, vpx_ffmpeg:
 
     def add(source_id: str, graphic_name: str, graphic: graphics.Graphic, fmt: str, *, wipe: bool = False):
         label = FORMAT_LABELS[fmt]
-        frames = graphic.frames(0.25 if short else 1.0)
+        frames = graphic.frames(graphics.SHORT if short else 1.0)
         encoder = ffmpeg if fmt in main else vpx_ffmpeg
         revision = f"_r{REVISIONS[graphic_name]}" if graphic_name in REVISIONS else ""
         fields, more = alpha_source(root / f"{graphic_name}{revision}_{fmt}", fmt, suffix(fmt), runtime_path,

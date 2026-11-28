@@ -10,13 +10,17 @@ whole frame, so the wipe is clear where it starts and ends.
 
 Static parts (plates, shadows, text) are built once per graphic; a frame only places, fades,
 wipes or turns them, so a few hundred small frames take seconds.
+
+Motion is drawn for the frame rate: what scrolls at a steady speed (the ticker) moves a whole
+number of pixels every frame, and what eases (a lower third's slide) is placed between pixels,
+so neither steps unevenly (`ticker_step`, `put`).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
 import math
-from typing import Callable
+from typing import Callable, Optional
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -24,6 +28,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from demos.mixer.alpha_test_media import _font
 
 FPS = 25
+SHORT = 0.25             # the demo's short mode: every loop a quarter as long
 CAPTION_PX = 16          # caption text height: readable on a 1080p program at 1:1
 CAPTION_H = 26           # its pill, kept clear of the animation at the bottom of each canvas
 NAVY, INK, WHITE, GREY = (12, 24, 54), (8, 12, 24), (255, 255, 255), (206, 214, 228)
@@ -34,16 +39,21 @@ ACCENT = {"news": (255, 166, 0), "guest": (0, 196, 180), "breaking": (226, 28, 4
 class Graphic:
     """One graphic: its canvas size (even), loop length in seconds (0: a still), the role words
     its caption ends with, and draw(t) -> RGBA image of the canvas at loop phase t in [0, 1).
-    *caption_on_cover*: the caption goes only on frames opaque everywhere (a transition's)."""
+    *caption_on_cover*: the caption goes only on frames opaque everywhere (a transition's).
+    *loop_frames*: the frames of one loop where the motion decides them and not *seconds* (the
+    ticker: its text's length over its step), which then only says about how long that is."""
     size: tuple[int, int]
     seconds: float
     role: str
     draw: Callable[[float], Image.Image]
     caption_on_cover: bool = False
+    loop_frames: Optional[Callable[[], int]] = None
 
     def frames(self, scale: float = 1.0) -> int:
         """Frames in one loop at FPS, its length times *scale* (the demo's short mode); 1 for a still."""
-        return 1 if not self.seconds else max(2, round(self.seconds * scale * FPS))
+        if not self.seconds:
+            return 1
+        return max(2, round((self.loop_frames() if self.loop_frames else self.seconds * FPS) * scale))
 
     def render(self, n: int, frames: int, caption: str) -> np.ndarray:
         """Frame *n* of *frames* with *caption* burnt in, as an HxWx4 uint8 straight-RGBA array."""
@@ -102,9 +112,22 @@ def wiped(img: Image.Image, progress: float, feather: int = 60) -> Image.Image:
     return out
 
 
+SNAP = 1e-3   # a place this close to a whole pixel is that pixel (rounding of n / frames * distance)
+
+
 def put(canvas: Image.Image, img: Image.Image, x: float, y: float) -> None:
-    """alpha_composite at (x, y), which may lie partly off the canvas (Pillow refuses negative offsets)."""
-    x, y = round(x), round(y)
+    """alpha_composite at (x, y), which may lie partly off the canvas (Pillow refuses negative
+    offsets) and between pixels. A whole-pixel place copies the pixels as they are. A fraction
+    is resampled (premultiplied, so soft edges keep their colour): an eased slide then settles
+    smoothly, where places rounded to pixels would crawl its last frames a pixel at a time."""
+    left, top = math.floor(x + SNAP), math.floor(y + SNAP)
+    if x - left > SNAP or y - top > SNAP:
+        # A clear pixel all around, so the picture's own edge pixels are resampled against it.
+        padded = Image.new("RGBa", (img.width + 2, img.height + 2))
+        padded.paste(img.convert("RGBa"), (1, 1))
+        img = padded.transform(padded.size, Image.AFFINE, (1, 0, left - x, 0, 1, top - y), Image.BILINEAR).convert("RGBA")
+        left, top = left - 1, top - 1
+    x, y = left, top
     left, top = max(0, -x), max(0, -y)
     if left >= img.width or top >= img.height or x >= canvas.width or y >= canvas.height:
         return
@@ -345,20 +368,37 @@ TICKER_TEXT = ("MARKETS  FTSE 100 +0.8%   ·   DAX -0.2%   ·   WEATHER  Storm w
                "SPORT  Home 2 - 1 Away (63')   ·   TRAVEL  Delays on the A1 northbound   ·   ")
 
 
+def ticker_step() -> int:
+    """Pixels the ticker's text moves each frame: a whole number, so every frame moves alike (a
+    fraction rounds to steps of n and n + 1 pixels, a stutter), and small, so the crawl holds
+    together between frames: about 100 px/s at 25 fps and 120 px/s at 60, the HTML ticker's rule
+    (demos/mixer/dsk/ticker.html)."""
+    return 4 if FPS <= 30 else 2
+
+
 @lru_cache(maxsize=None)
 def ticker_parts():
     base = blank(TICKER_SIZE)
     base.alpha_composite(Image.new("RGBA", (TICKER_SIZE[0], 50), (*INK, 200)), (0, 14))
     label = plate((180, 50), (*ACCENT["breaking"], 255), 0)
     ImageDraw.Draw(label).text((90, 25), "NEWS", font=_font(28), fill=(*WHITE, 255), anchor="mm")
-    w = text_size(TICKER_TEXT, 28)[0] + 4
+    # One copy of the text, padded so that it is a whole number of steps long in the short mode
+    # too (which scrolls 1 / SHORT steps a frame): the loop's last frame then meets its first.
+    unit = round(ticker_step() / SHORT)
+    w = -(-(text_size(TICKER_TEXT, 28)[0] + 4) // unit) * unit
     strip = blank((w, 50))
     ImageDraw.Draw(strip).text((0, 25), TICKER_TEXT, font=_font(28), fill=(*WHITE, 255), anchor="lm")
     return shadowed(base, blur=5, offset=(0, 3)), label, strip
 
 
+def ticker_frames() -> int:
+    """Frames of the ticker's loop: one copy of its text at ticker_step() pixels a frame."""
+    return ticker_parts()[2].width // ticker_step()
+
+
 def ticker(t: float) -> Image.Image:
-    """The text scrolls exactly one copy of itself per loop, so the loop is seamless."""
+    """The text scrolls exactly one copy of itself per loop, so the loop is seamless, and the
+    same whole number of pixels every frame (ticker_frames)."""
     base, label, strip = ticker_parts()
     img = base.copy()
     x = 190 - t * strip.width
@@ -451,7 +491,7 @@ GRAPHICS = {
     "bug_live": Graphic(LIVE_SIZE, 2, "LIVE bug", bug_live),
     "bug_score": Graphic(SCORE_SIZE, 4, "score bug", bug_score),
     "bug_weather": Graphic(WEATHER_SIZE, 4, "weather bug", bug_weather),
-    "ticker": Graphic(TICKER_SIZE, 6, "ticker", ticker),
+    "ticker": Graphic(TICKER_SIZE, 23, "ticker", ticker, loop_frames=ticker_frames),
     "stinger": Graphic(STINGER_SIZE, 2, "stinger", stinger, caption_on_cover=True),
     "sponsor": Graphic((384, 128), 0, "sponsor tag", sponsor),
     "station": Graphic((256, 96), 0, "station ID", station),

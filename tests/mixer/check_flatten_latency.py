@@ -1,6 +1,6 @@
 """NVIDIA host check: a flattened scene adds no frame of latency.
 
-A flatten node draws tick N a lead (a quarter frame, 4 to 10 ms) before the slots draw tick N, so
+A flatten node draws tick N a lead (half a frame, 4 to 20 ms) before the slots draw tick N, so
 its frame is in their queues in time; what it gives up is that much slack for its members' frames
 to arrive. The show keys a flattened scene over a program scene that draws the same items inline.
 Three things are checked on every output tick, at 50 and 60 fps, idle and with every CPU busy:

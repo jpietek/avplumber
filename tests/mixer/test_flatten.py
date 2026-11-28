@@ -138,9 +138,14 @@ def test_check_nesting_levels_and_depth():
 
 
 def test_the_flattened_scene_draws_a_lead_ahead_and_the_buffer_must_hold_a_frame():
-    assert [round(flatten.lead_ms(fps), 2) for fps in (25, 30, 50, 60)] == [10.0, 8.33, 5.0, 4.17]
+    # Half a frame, which leaves the members a frame or more of the default buffer.
+    assert [round(flatten.lead_ms(fps), 2) for fps in (25, 30, 50, 60)] == [20.0, 16.67, 10.0, 8.33]
+    # A shorter canvas.latency_ms gives what leaves one frame of buffer, down to a quarter frame.
+    assert [flatten.lead_ms(25, latency) for latency in (80, 55, 50, 45)] == [20.0, 15.0, 10.0, 10.0]
     cfg = mixer_config.parse(doc(GRAPHICS, dsk={"keys": [{"id": "GFX", "source": "graphics"}]}))
-    assert cfg.flattened[0].latency_ms == pytest.approx(mixer_config.default_latency_ms(50) - 5.0)
+    assert cfg.flattened[0].latency_ms == pytest.approx(mixer_config.default_latency_ms(50) - 10.0)
+    short = mixer_config.parse({**doc(GRAPHICS), "canvas": {**CANVAS, "latency_ms": 25}})
+    assert short.flattened[0].latency_ms == pytest.approx(20.0)   # as with the quarter-frame lead
     with pytest.raises(mixer_config.ConfigError, match="raise\\s+canvas.latency_ms"):
         mixer_config.parse({**doc(GRAPHICS), "canvas": {**CANVAS, "latency_ms": 22}})
 
