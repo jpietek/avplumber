@@ -324,7 +324,7 @@
     #deck.upright > * { grid-column: 1 / -1; }
     #deck.upright > #scenes-card { grid-column: 1; grid-row: -2; }
     #deck.upright > #tp { grid-column: 2; grid-row: -2; }
-    .upright .tp { width: 360px; box-sizing: border-box; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, auto) 1fr;
+    .upright .tp { width: 360px; box-sizing: border-box; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto 1fr;
                    grid-template-areas: "side tbar" "ctrl tbar" "take tbar"; }
     .upright .side { flex-direction: column; align-items: stretch; align-self: start; gap: 8px; }
     .upright .side > *, .upright .side .seg button { flex: 1; }
@@ -332,7 +332,7 @@
     .upright .ctrl { flex-direction: column; align-items: stretch; flex-wrap: nowrap; }
     /* Fade and Dip side by side, each key letter at its button's right edge so F and D line up; Dip's colours on their own
        row under them, three small swatches; the wipes two to a row under a label set in the divider. */
-    .upright .types { flex: 0 1 auto; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; align-items: center; }
+    .upright .types { flex: none; display: grid; grid-template-columns: 1fr 1fr; align-items: center; }
     .upright .types > button { justify-content: flex-start; }
     .upright #fade kbd.k, .upright #dip kbd.k { margin-left: auto; }
     .upright .dips { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 3px 8px 5px; }
@@ -341,15 +341,25 @@
     .upright .wipes .grp { position: absolute; top: -8px; left: 8px; padding: 0 6px; background: var(--well); font: 600 9.5px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
     .upright .wipes .grp kbd.k { margin-left: 5px; }
     /* The wipes in equal cells, two to a row: as many rows as the panel has room for once Cut and Auto have their least
-       height (a row at least, three and a peek of the fourth at most), the rest scrolled to inside. */
-    .upright .wipes { --wipe-h: 26px; align-self: stretch; min-height: calc(var(--wipe-h) + 3px); }
+       height (budgetWipes; none where there is no room for one, three and a peek of the fourth at most), the rest
+       scrolled to inside. */
+    .upright .wipes { --wipe-h: 26px; align-self: stretch; }
     .upright .wipes .list { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: var(--wipe-h); gap: 4px; padding-bottom: 3px;
-                            max-height: calc(3.4 * var(--wipe-h) + 3 * 4px); overflow: hidden auto; }
+                            max-height: min(var(--room, 100vh), calc(3.4 * var(--wipe-h) + 3 * 4px)); overflow: hidden auto; }
     .upright .wipes .list.more { mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
     /* How many wipes are out of view, at the divider's right end: a group that ends on a row's edge shows no peek. */
     .upright .wipes .outside { position: absolute; top: -8px; right: 8px; padding: 0 6px; background: var(--well); cursor: pointer;
                                font: 600 9.5px/16px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
     .upright .wipes .outside:hover { color: var(--text); }
+    /* No room for a row (a short window with an error line): the group folds to its divider, the count names the wipe
+       chosen ("▾ Stinger", lit) or how many there are ("▾ 14 wipes"), and a click opens them over the panel, above or
+       below the divider, whichever has the room; a wipe picked, Escape or a click elsewhere folds it again. */
+    .upright .wipes.folded .list { display: none; }
+    .upright .wipes.folded .outside { max-width: calc(100% - 92px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .upright .wipes.folded .outside.on { color: var(--wipe); }
+    .upright .wipes.folded.open .list { display: grid; position: absolute; z-index: 30; left: -4px; right: -4px; top: 10px; max-height: var(--pop-room, 200px);
+                                        padding: 6px; border-radius: 9px; background: var(--well); box-shadow: inset 0 0 0 1px var(--edge), 0 8px 24px rgb(0 0 0 / .55); }
+    .upright .wipes.folded.open.up .list { top: auto; bottom: calc(100% + 10px); }
     .upright .types button { padding-block: 5px; }
     .upright .wipes .list button { min-width: 0; height: var(--wipe-h); padding: 0 6px; }
     .upright .again { flex: none; margin: 0; }
@@ -381,7 +391,7 @@
   /* A short window (under 860 px): the upright panel tightens before the page scrolls. */
   @media (width > 1150px) and (660px <= height < 860px) {
     .upright .tp { row-gap: 6px; } .upright .side { gap: 5px; } .upright .types button { padding-block: 3px; } .upright .wipes { --wipe-h: 23px; }
-    .upright .takes { grid-template-columns: 1fr 1fr; grid-template-rows: auto; }
+    .upright .takes { grid-template-columns: 1fr 1fr; grid-template-rows: auto; } .upright .key-big { min-height: 40px; }
   }
   /* The upright panel as tall as the scenes beside it, however many wipes: they scroll inside. A window too short even
      for a row of them lets the panel grow and the page scroll, as before. */
@@ -1016,6 +1026,7 @@ function renderTransition() {
   for (const button of $("move-unmatched").children) button.setAttribute("aria-pressed", String(button.dataset.unmatched === moveUnmatched));
   for (const button of $("wipes").children)
     button.setAttribute("aria-pressed", String(currentTransition === "wipe" && button.dataset.clip === (currentWipe?.id ?? "")));
+  if (wipesFolded()) fadeWipes();   // the folded group's count names the wipe chosen
   // As wide as its rate, as the panel's readout: "10:00" needs a fifth character.
   $("fade-s").style.width = `${Math.max(4.4, $("fade-s").value.length)}ch`;
   const rate = parseRate($("fade-s").value);
@@ -1037,8 +1048,23 @@ function setDirect(on) {
   renderBuses();
 }
 // One button per clip: during a live show a wipe must be one click away. More than fit scroll sideways (upright: down).
+const wipesFolded = () => $("wipes").parentElement.classList.contains("folded");
+const wipeListOpen = () => $("wipes").parentElement.classList.contains("open");
 const fadeWipes = () => {
-  const list = $("wipes"), l = list.getBoundingClientRect(), more = $("wipes-more");
+  const list = $("wipes"), more = $("wipes-more");
+  const open = wipeListOpen(), chosen = list.querySelector('[aria-pressed="true"]');
+  more.classList.toggle("on", wipesFolded() && !!chosen);
+  if (wipesFolded()) {
+    const n = list.children.length, all = `${n} ${n > 1 ? "wipes" : "wipe"}`;
+    list.classList.remove("more");
+    more.hidden = false;
+    more.textContent = `${open ? "▴" : "▾"} ${chosen ? chosen.textContent : all}`;
+    more.title = `${chosen ? `${chosen.title.split("\n")[0] || chosen.textContent}, one of ${all}` : all}: no room for them here, click to choose one or press W`;
+    more.setAttribute("aria-expanded", String(open));
+    return;
+  }
+  more.removeAttribute("aria-expanded");
+  const l = list.getBoundingClientRect();
   // Upright, the wipes out of view counted in the divider ("▾ 3 more"): the fade alone says nothing when the group
   // ends on a row's edge. Flat, the list holds about one button, the fade over its end says enough.
   let below = 0, above = 0;
@@ -1053,8 +1079,51 @@ const fadeWipes = () => {
   more.title = `${n} more ${n > 1 ? "wipes" : "wipe"}: click, scroll the group or press W`;
   more.dataset.dir = below ? 1 : -1;
 };
-// A click on the count scrolls the group a view's height towards the wipes it counts.
-$("wipes-more").onclick = (e) => { const list = $("wipes"); list.scrollBy({top: e.currentTarget.dataset.dir * Math.max(list.clientHeight - 8, 20), behavior: "smooth"}); };
+// Upright, the wipe group holds what the panel has room for once everything else has its own and Cut and Auto their
+// least height: measured with the group empty, so a panel above (keys, slots, an error line) that leaves the panel
+// shorter takes rows from the group, never pushes it into Auto again or Cut and Auto. Less room than a row: the group
+// folds, its count opens the wipes over the panel. The stylesheet's cap (three rows and a peek) still holds.
+function budgetWipes() {
+  const list = $("wipes"), group = list.parentElement;
+  let fold = false;
+  group.classList.remove("folded");
+  list.style.setProperty("--room", "0px");
+  if (upright()) {
+    const tp = $("tp"), takes = tp.querySelector(".takes"), css = getComputedStyle(takes);
+    const rows = css.gridTemplateRows.split(" ").length, least = parseFloat(getComputedStyle(takes.firstElementChild).minHeight) || 0;
+    const bottom = tp.getBoundingClientRect().bottom - parseFloat(getComputedStyle(tp).paddingBottom) - tp.clientTop;
+    const room = Math.floor(bottom - takes.getBoundingClientRect().top - rows * least - (rows - 1) * (parseFloat(css.rowGap) || 0));
+    const row = parseFloat(getComputedStyle(list).gridAutoRows) || 0;
+    if (room >= row) list.style.setProperty("--room", `${room}px`);
+    else fold = true;
+  }
+  group.classList.toggle("folded", fold);
+  showWipeList(fold && wipeListOpen());
+}
+// The folded group's wipes over the panel, on the side of the divider with more of the window: as many rows as fit,
+// the rest scrolled to.
+function showWipeList(open) {
+  const group = $("wipes").parentElement, margin = 8, gap = 10;
+  group.classList.toggle("open", open);
+  if (open) {
+    const r = group.getBoundingClientRect(), below = innerHeight - r.top - gap - margin, above = r.top - gap - margin;
+    group.classList.toggle("up", above > below);
+    group.style.setProperty("--pop-room", `${Math.floor(Math.max(above, below))}px`);
+  }
+  fadeWipes();
+}
+// Again when the panel or any other of the deck changes size: in a window too short for the column the panel is as tall
+// as its content and only moves down when a panel above it grows (an error line).
+const wipeBudget = new ResizeObserver(budgetWipes);
+for (const panel of $("deck").children) wipeBudget.observe(panel);
+// A click on the count scrolls the group a view's height towards the wipes it counts; folded, it opens them.
+$("wipes-more").onclick = (e) => {
+  const list = $("wipes");
+  if (wipesFolded()) return showWipeList(!wipeListOpen());
+  list.scrollBy({top: e.currentTarget.dataset.dir * Math.max(list.clientHeight - 8, 20), behavior: "smooth"});
+};
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && wipeListOpen()) showWipeList(false); });
+document.addEventListener("pointerdown", (e) => { if (wipeListOpen() && !e.target.closest?.(".wipes")) showWipeList(false); });
 function renderWipes(library) {
   if (JSON.stringify(library) === JSON.stringify(wipes)) return;
   wipes = library;
@@ -1067,10 +1136,10 @@ function renderWipes(library) {
     if (clip) button.title = `${clip.name || clip.id}\nSelect for Auto: ${clip.path}${clip.duration_seconds ? ` · ${clip.duration_seconds} s` : ""}`;
     button.dataset.clip = clip ? clip.id : "";
     button.setAttribute("aria-pressed", "false");
-    button.onclick = () => selectTransition("wipe", clip);
+    button.onclick = () => { selectTransition("wipe", clip); if (wipesFolded()) showWipeList(false); };
     return button;
   }));
-  fadeWipes();
+  budgetWipes();
 }
 $("wipes").addEventListener("scroll", fadeWipes);
 new ResizeObserver(fadeWipes).observe($("wipes"));
