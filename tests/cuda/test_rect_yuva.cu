@@ -10,7 +10,7 @@
 //     launch over the whole canvas, transformed layers included;
 //   - a key cut into its content rectangles (avp.alpha.rects) equals the key drawn whole.
 // The host's guard for alpha layers a canvas cannot draw (CudaRectDraw::alphaLayerProblem) needs
-// frames, not tables, and a canvas of another format than the mixer's: no test here reaches it.
+// frames, not tables, and a canvas of another format than the mixer's: smoke_alpha_layer_guard.py.
 // Formats NV12, NV16, P010, P210.
 //   nvcc -std=c++17 -O2 -gencode arch=compute_89,code=compute_89 -I/usr/local/include \
 //        tests/cuda/test_rect_yuva.cu -lcuda -o /tmp/test_rect_yuva

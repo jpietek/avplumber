@@ -84,55 +84,78 @@ def control(command: str):
     return asyncio.run(read())
 
 
-def build(document: dict, root: Path, *, tap: str = "program_dirty"):
-    """The show's application, not started; the program on edge *tap* (the keyed program; a show
-    without keys has `mixer_final_out`) is also downloaded to the edge `probe_cpu`, which never
-    holds the program back. An empty *tap* adds nothing."""
+def build(document: dict, root: Path, *, taps: dict = None, api=None):
+    """The show's application, not started. *taps* maps an edge to the name of a probe: the frames
+    on that edge (the keyed program by default; a show without keys has `mixer_final_out`, an AUX
+    bus `aux_<id>_out`) are also downloaded to the edge `<name>_cpu`, which never holds the edge's
+    reader back. An empty *taps* adds nothing. *api*: the node classes, for a caller that changes
+    what some node is made with."""
     from pyplumber.mixer import application
     from pyplumber.mixer.cli import GraphOptions, build_application, load_avp_api
+    taps = {"program_dirty": "probe"} if taps is None else taps
     path = root / "show.json"
     path.write_text(json.dumps(document))
-    api = load_avp_api()
+    api = api or load_avp_api()
     force_fps = api.ForceFPS
-    if tap:
-        api.ForceFPS = lambda params: force_fps({**params, "src": "probe_pass"} if params["name"] == "program_fps" else params)
+    groups = {}
+
+    def tapped(params):
+        """Every tapped edge is read by a rate normalizer: it reads the probe's pass-through instead."""
+        probe = taps.get(params["src"])
+        if probe is None:
+            return force_fps(params)
+        groups[probe] = params["group"]
+        return force_fps({**params, "src": f"{probe}_pass"})
+
+    api.ForceFPS = tapped
     with patch("pyplumber.mixer.cli.load_avp_api", return_value=api):
         app = build_application(GraphOptions(config=str(path), janus_output=True, remote_control_port=CONTROL_PORT))
-    if tap:
-        app.avp.edges.planCapacity("probe_tap", 1)
-        app.avp.edges.planCapacity("probe_cpu", 2)
-        app.avp.addNode(api.Split({"name": "probe_split", "src": tap, "dst": ["probe_pass", "probe_tap"],
-                                   "drop": ["probe_tap"], "group": application.OUTPUT_GROUP}))
-        app.avp.addNode(api.FilterVideo({"name": "probe_download", "src": "probe_tap", "dst": "probe_cpu", "threads": 1,
+    assert set(groups) == set(taps.values()), f"edges not found to tap: {set(taps.values()) - set(groups)}"
+    for edge, probe in taps.items():
+        app.avp.edges.planCapacity(f"{probe}_tap", 1)
+        app.avp.edges.planCapacity(f"{probe}_cpu", 2)
+        app.avp.addNode(api.Split({"name": f"{probe}_split", "src": edge, "dst": [f"{probe}_pass", f"{probe}_tap"],
+                                   "drop": [f"{probe}_tap"], "group": groups[probe]}))
+        app.avp.addNode(api.FilterVideo({"name": f"{probe}_download", "src": f"{probe}_tap", "dst": f"{probe}_cpu", "threads": 1,
                                          "hwaccel": application.HWACCEL, "graph": "hwdownload,format=nv12",
                                          # With no key on the keyer hands the program's own frames on, with one
                                          # its canvas's: frames of another pool, which hwdownload refuses until
                                          # its graph is made again.
-                                         "auto_restart": "on", "group": application.OUTPUT_GROUP}))
+                                         "auto_restart": "on", "group": groups[probe]}))
+    app.probe_downloads = {f"{probe}_download" for probe in taps.values()}
     return app
 
 
 def node_errors(app) -> list:
-    """The list the show's node errors are collected in from now on; the probe's download fails
+    """The list the show's node errors are collected in from now on; a probe's download fails
     once per change of pool and starts again (build()), which is not the show's."""
     errors = []
-    app.avp.on_exception = lambda *e: e[0] == "probe_download" or errors.append(e)
+    app.avp.on_exception = lambda *e: e[0] in app.probe_downloads or errors.append(e)
     return errors
 
 
 class Probe:
-    """The keyed program as arrays: the frame that is on air once things have settled."""
-    def __init__(self, app):
-        self.edge = app.avp.getEdge("probe_cpu", "VideoFrame")
+    """A tapped edge (build()) as arrays; by default the keyed program."""
+    def __init__(self, app, name: str = "probe", planes=nv12_planes):
+        self.edge, self.planes = app.avp.getEdge(f"{name}_cpu", "VideoFrame"), planes
+
+    def frames(self, seconds: float):
+        """Every frame downloaded within *seconds* (the tap drops what the download has no room for)."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            frame = self.edge.tryGet(100)
+            if frame is not None:
+                yield tuple(plane.astype(int) for plane in self.planes(frame))
 
     def frame(self, settle: float = 0.5):
+        """The frame that is on the edge once things have settled."""
         deadline, last = time.monotonic() + settle, None
         while time.monotonic() < deadline or last is None:
             frame = self.edge.tryGet(100)
             if frame is not None:
                 last = frame
-            assert time.monotonic() < deadline + 5, "no program frames"
-        return tuple(plane.astype(int) for plane in nv12_planes(last))
+            assert time.monotonic() < deadline + 5, "no frames on the probed edge"
+        return tuple(plane.astype(int) for plane in self.planes(last))
 
 
 def idle():

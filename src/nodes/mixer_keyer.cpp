@@ -1,6 +1,7 @@
 #include "hwaccel/cuda_rect_compositor.hpp"
 #include "../mixer/primitives/key_fade.hpp"
 #include "../mixer/primitives/MixerState.hpp"
+#include "../ClockOrigin.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -55,6 +56,7 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
     // Fade to black (`ftb_input`): an input nothing feeds, holding one opaque black frame that
     // its layer stretches over the canvas on top of everything; its key fade is the fade.
     std::optional<size_t> ftb_input_;
+    avp::SyncTrace sync_trace_;   // per program frame: which frame of each key it drew, when AVP_SYNC_TRACE=1
 
     // One envelope step per key for the program frame at `pts`, under masks_mutex_. A key whose
     // fade target differs from active_inputs_ starts the change its latest command asked for;
@@ -234,6 +236,20 @@ public:
             keyed = true;
             bounded = bounded && bounded_input_[i];
         }
+        if (avp::SyncTrace::enabled()) {
+            // As mixer_compositor's trace: a key that is drawn gives its frame's timestamp, one held
+            // but not drawn -2 - timestamp, one without a frame -1. A key frame made for this
+            // program frame carries its timestamp: one that came too late shows as an older one.
+            std::vector<int64_t> shown;
+            shown.reserve(sources.size());
+            for (size_t i = 0; i < sources.size(); ++i) {
+                if (i == clock) { shown.push_back(frame.pts().timestamp({1, 1000000000})); continue; }
+                if (!held_valid_[i] || !held_[i].pts().isValid()) { shown.push_back(-1); continue; }
+                const int64_t ns = held_[i].pts().timestamp({1, 1000000000});
+                shown.push_back(sources[i] ? ns : -2 - ns);
+            }
+            sync_trace_.add(frame.pts().timestamp({1, 1000000000}), avp::monotonicNowNs(), std::move(shown));
+        }
         if (keyed) {
             this->sink_->put(compose(frame.pts(), sources, &frame, &key_opacity_, bounded ? &frame : nullptr));
         } else {
@@ -252,6 +268,15 @@ public:
     }
 
     Parameters getObject(const std::string key) override {
+        if (key == "sync_trace") {
+            // [program timestamp in ns, composed at (monotonic ns), [per input: the timestamp in ns
+            // of the frame drawn, -2 - timestamp for a key held but not drawn, -1 for none]],
+            // oldest first. Empty unless AVP_SYNC_TRACE=1.
+            Parameters rows = Parameters::array();
+            for (const auto &entry : sync_trace_.snapshot())
+                rows.push_back({entry.key, entry.at_ns, entry.detail});
+            return {{"frames", rows}};
+        }
         if (key != "keys") throw Error("mixer_keyer: unknown object: " + key);
         std::lock_guard<std::mutex> lock(masks_mutex_);
         Parameters rows = Parameters::array();
