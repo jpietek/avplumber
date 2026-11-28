@@ -9,7 +9,7 @@ namespace avp::mixer {
 
 enum class CompositeEntry {
     Packed4, Yuv, YuvArray, Full, Array, Opacity, OpacityArray, YuvFilter, YuvArrayFilter, YuvWideFilter, YuvUnitFilter,
-    Filter, RgbFilter, LinearLight, YuvAffine, Affine
+    Filter, RgbFilter, LinearLight, YuvAffine, Affine, Yuva, YuvaRgb, Flatten, FlattenLean
 };
 
 /// What a table holds: packed RGB(A) layers, faded keys, CUarray sources, filtered or demoted
@@ -17,16 +17,27 @@ enum class CompositeEntry {
 /// layers under a filter other than bilinear (a table with one has `rgb` and `filter` set too),
 /// packed layers averaged in linear light (always filtered ones: `rgb_filter` is set with it),
 /// CUarray YUV planes with texture-unit taps (`yuv_filtered`: only under 8 samples or area, so
-/// `array`, `filter` and `wide` are set with it).
+/// `array`, `filter` and `wide` are set with it). `yuva`: an alpha layer (AVP_RECT_KIND_YUVA),
+/// which only the entries made for such tables draw. `alpha_out`: the canvas is itself an alpha
+/// layer (a flattened scene).
 struct TableKinds {
     bool rgb = false, fade = false, array = false, filter = false, wide = false, affine = false, rgb_filter = false,
-         linear_light = false, unit_taps = false;
+         linear_light = false, unit_taps = false, yuva = false, alpha_out = false;
 };
 
 /// The entry for a table on a canvas of `planes` planes. A table without a transformed layer takes
 /// the entry it always took; the affine entries draw every kind, the lean one YUV from linear buffers.
 inline CompositeEntry compositeEntry(const TableKinds &k, int planes) {
     if (planes == 1) return CompositeEntry::Packed4;
+    // An alpha canvas, or an alpha layer under a filter or transformed: the one entry that does
+    // everything (every filter, packed layers included, and transformed layers; it draws
+    // linear_light layers on their codes and CUarray planes with exact taps, as the affine entries
+    // do); an alpha canvas of bilinear, untransformed layers, its lean twin. Alpha layers drawn
+    // bilinear have their own two, lean and beside packed layers. A table without an alpha layer
+    // takes the entry below it always took.
+    if (k.alpha_out) return k.affine || k.filter ? CompositeEntry::Flatten : CompositeEntry::FlattenLean;
+    if (k.yuva && (k.affine || k.filter)) return CompositeEntry::Flatten;
+    if (k.yuva) return k.rgb || k.fade ? CompositeEntry::YuvaRgb : CompositeEntry::Yuva;
     if (k.affine) return !k.rgb && !k.array && !k.fade ? CompositeEntry::YuvAffine : CompositeEntry::Affine;
     // RgbFilter and LinearLight are the only entries here that draw packed layers under a filter.
     // They run two blocks per SM where the others run three, so a table whose packed layers are all
@@ -74,6 +85,12 @@ inline bool axisAligned(const float m[6]) {
 /// them in gridDim.z.
 inline bool interleavedGrid(CompositeEntry entry) {
     return entry == CompositeEntry::Filter || entry == CompositeEntry::RgbFilter || entry == CompositeEntry::LinearLight;
+}
+
+/// Whether the entry is two kernels, one per plane, each launched with gridDim.z = 1: the flatten
+/// entry (composite_planes_flatten for luma, composite_planes_flatten_chroma for chroma).
+inline bool perPlaneGrid(CompositeEntry entry) {
+    return entry == CompositeEntry::Flatten;
 }
 
 }

@@ -168,18 +168,28 @@
   .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 10px; }
   #row2.single { grid-template-columns: minmax(0, 1fr); }
   .keys, .slots { display: grid; gap: 6px; padding: 10px 12px 12px; }
-  .keys { grid-template-columns: 1fr 1fr; }
-  #row2.single .keys { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+  /* As many keys as fit a row, wrapping: a show may have 16 or more. */
+  .keys { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .slots { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   #slot-note.warn { color: var(--accent); }
   /* A key: its take button and its rate tag in one box. A long name ends in an ellipsis, so the card keeps its height. */
-  .key { display: flex; align-items: center; min-width: 0; border-radius: 8px; background: var(--cap); }
+  .key { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; border-radius: 8px; background: var(--cap); }
   .key .take { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: none; cursor: pointer; padding: 7px 4px 7px 9px; text-align: left; font-size: 13px; }
   .key .take span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The key's number: red while on air, amber while armed for the next transition. */
   .kn { display: inline-grid; place-items: center; min-width: 16px; height: 16px; border-radius: 4px; background: var(--well); font: 700 10px var(--mono); color: var(--muted); flex: none; }
-  .key.on { background: linear-gradient(90deg, rgb(229 72 77 / .28), rgb(229 72 77 / .1)); box-shadow: inset 2px 0 0 var(--pgm); }
+  /* The tally is what the last program frame showed (on_air); the number follows the key's target at once. */
+  .key.air { background: linear-gradient(90deg, rgb(229 72 77 / .28), rgb(229 72 77 / .1)); box-shadow: inset 2px 0 0 var(--pgm); }
+  .key.fading { animation: key-fade 1s ease-in-out infinite alternate; }
+  @keyframes key-fade { to { box-shadow: inset 2px 0 0 rgb(229 72 77 / .3); } }
   .key.on .kn { background: var(--pgm); color: #fff; }
+  /* The key's source: a picker of the keyer's sources, its state badges, and a combo's items to take in and out. */
+  .ksrc { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; min-width: 0; padding: 0 6px 6px 9px; }
+  .ksrc > :first-child { min-width: 0; max-width: 100%; }
+  .kb { font: 700 9px var(--mono); font-style: normal; padding: 1px 4px; border-radius: 3px; background: var(--accent); color: #1c1305; }
+  .kb.swap { background: var(--well); color: var(--text); }
+  .kit { border: 0; border-radius: 4px; background: var(--well); color: var(--faint); cursor: pointer; font: 600 10px var(--mono); padding: 2px 5px; }
+  .kit[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--pgm); }
   .key.armed .kn { background: var(--accent); color: #1c1305; }
   /* A rate tag: a click steps its presets, the wheel a frame, F2 types it in place. */
   .rt { flex: none; margin-right: 6px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; font: 600 10px var(--mono); padding: 2px 5px; }
@@ -441,6 +451,10 @@
   /* A cell's label at its bottom left corner; a name longer than the cell wraps, a word longer than the cell is cut at its edge. */
   .ovl .tag { position: absolute; box-sizing: border-box; overflow: hidden; font: 600 clamp(6px, .7vw, 9.5px) var(--mono); background: rgb(0 0 0 / .65); color: #fff; padding: 1px 4px; border-radius: 2px; }
   .ovl .tag i { font-style: normal; color: var(--muted); margin-left: 5px; }
+  /* A source with alpha: what kind of alpha input it is, and the α that says a key or a layer can take it. */
+  .alpha-badge { font: 600 .85em var(--mono); font-style: normal; letter-spacing: .03em; white-space: nowrap; padding: 0 3px; border-radius: 2px;
+                 color: #fff; background: repeating-conic-gradient(rgb(255 255 255 / .22) 0 25%, rgb(255 255 255 / .08) 0 50%) 0 0 / 6px 6px; }
+  .ovl .tag i.alpha-badge { color: #fff; }
   .ovl p { position: absolute; inset: 45% 10px auto; margin: 0; text-align: center; color: var(--muted); font-size: 12.5px; }
 
   /* A narrower window: the meters tighten before anything leaves the strip. */
@@ -1474,7 +1488,9 @@ function renderKeys() {
   $("keys-card").hidden = !keys.length;
   allTag.textContent = keyRateText(all);
   // A rate being typed keeps its field: the poll rebuilds the keys only after it.
-  if (editingRate || !changed($("keys"), [keys.map((key) => [key.id, key.on, ownRate(key)]), all, fps()])) {
+  const shown = (key) => [key.id, key.on, ownRate(key), key.source, key.label, key.on_air, key.phase, key.available,
+                          key.pending_source, key.error, key.items];
+  if (editingRate || !changed($("keys"), [keys.map(shown), all, fps()])) {
     // Undo a state shown at a click that the mixer did not take.
     keys.forEach((key, i) => showKeyOn(i, key.on));
     return;
@@ -1483,7 +1499,10 @@ function renderKeys() {
     const label = keyLabel(key), own = ownRate(key), rate = keyRateText(keyRate(key, keys));
     const box = el("div", key.next_take ? "key armed" : "key"), take = el("button", "take"), tag = el("button", own === null ? "rt" : "rt own", rate);
     take.type = tag.type = "button";
-    box.append(take, tag);
+    box.append(take, tag, keySource(key));
+    // The tally from the rendered frame: red while on air, pulsing while it fades.
+    box.classList.toggle("air", Boolean(key.on_air));
+    box.classList.toggle("fading", String(key.phase || "").startsWith("fading"));
     take.append(el("span", "kn", String(i + 1)), el("span", "", label));
     take.dataset.focus = key.id;
     take.title = `${label} · ${key.on ? "take off" : "put on"} air at ${rate} · Shift: cut · dirty feeds only`;
@@ -1510,6 +1529,28 @@ function renderKeys() {
     showKeyOn(i, key.on, box);
     return box;
   }));
+}
+// A key's source line: the picker of the keyer's sources (an on-air key switches when the new one has a frame),
+// NO SRC while it is on with nothing to draw, SWAP while a switch waits, and a combo's items as toggles.
+function keySource(key) {
+  const line = el("div", "ksrc"), pool = new Set((settings().dsk_sources || []).map((source) => source.id));
+  const anchor = el("span");
+  line.append(anchor);
+  pickAlphaSource(anchor, {current: key.source, filter: (source) => !pool.size || pool.has(source.id),
+                           onPick: (id) => { if (id !== key.source) command({command: "dsk", key: key.id, source: id}); }});
+  const badge = (text, kind, title) => { const b = el("i", kind ? `kb ${kind}` : "kb", text); b.title = title; line.append(b); };
+  if (key.on && key.available === false) badge("NO SRC", "", `${keyLabel(key)} is on, but ${key.source} has no frame to draw`);
+  if (key.pending_source) badge("SWAP", "swap", `Switching to ${key.pending_source} when it has a frame`);
+  if (key.error) badge("ERR", "", key.error);
+  for (const item of key.items || []) {
+    const b = el("button", "kit", item.id);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(item.on));
+    b.title = `${item.id} (${item.source}) in ${key.source}: ${item.on ? "take out" : "put in"}; the combo stays on air`;
+    b.onclick = () => command({command: "item", scene: key.source, item: item.id, on: !item.on});
+    line.append(b);
+  }
+  return line;
 }
 function showKeyOn(i, on, box = $("keys").children[i]) {
   box?.classList.toggle("on", on);
@@ -1698,10 +1739,17 @@ const longFormat = (c) => `${c.width}×${c.height} · ${c.fps}p · ${formatName(
 const MXL_ABOUT = "MXL: uncompressed 10-bit 4:2:2 video from another process on this machine, through shared memory.";
 function renderCounts() {
   const s = settings(), c = s.source_counts || {};
-  // DSK keys are browser sources; the strip lists them apart from the browser sources in scenes.
-  const keys = new Set((s.dsk_keys || []).map((k) => k.source)).size, hdr = s.hdr_video || 0;
-  const kinds = [[c.video - hdr, hdr ? "NVDEC SDR" : "NVDEC"], [hdr, "NVDEC HDR"], [c.browser - keys, "browser"], [c.nv12, "raw 4:2:0"], [c.p010, "raw 10-bit 4:2:0"],
-                 [c.v210, "raw 4:2:2"], [c.mxl, "MXL"], [c.ndi, "NDI"], [keys, "keys"]].filter(([n]) => n > 0);
+  // The sources only keys draw, by kind: listed once, as key sources, not again under their kind. A mixer that
+  // does not say counts every key source as a browser page, as all keys once were.
+  const only = s.dsk_only_sources || (s.dsk_keys ? {browser: new Set(s.dsk_keys.map((k) => k.source)).size} : {});
+  const keys = Object.values(only).reduce((a, n) => a + n, 0), hdr = s.hdr_video || 0;
+  // Files with alpha are decoded on the CPUs (NVDEC keeps no alpha): not among the NVDEC sources.
+  const cpu = alphaSources().filter((a) => a.kind === "video").length;
+  const kinds = [[c.video - hdr - cpu, hdr ? "NVDEC SDR" : "NVDEC"], [hdr, "NVDEC HDR"], [cpu - (only.video || 0), "CPU decode"],
+                 [c.browser - (only.browser || 0), "browser"], [c.nv12, "raw 4:2:0"], [c.p010, "raw 10-bit 4:2:0"],
+                 [c.v210, "raw 4:2:2"], [c.mxl, "MXL"], [c.ndi - (only.ndi || 0), "NDI"], [keys, "key sources"],
+                 // Across the kinds: every source a key or a blended layer can take.
+                 [c.alpha, "with alpha α"]].filter(([n]) => n > 0);
   const text = [`${s.source_count ?? "—"} sources`, `${scenes.length} scenes`, ...kinds.map(([n, what]) => `${n} ${what}`),
                 ...(s.canvas ? [shortFormat(s.canvas)] : [])].join(" · ");
   const line = $("counts").querySelector(".txt");
@@ -1986,6 +2034,38 @@ function dropdown(name, onChange) {
 }
 document.addEventListener("pointerdown", (e) => closeMenus(e.target.closest?.(".pick")?.querySelector(".menu")));
 
+/* ---------- alpha sources ---------- */
+// settings.alpha_sources: every source a key or a blended layer can take, in the show's order. The one list of
+// them on this page: nothing here infers alpha from a source's kind.
+const alphaSources = () => settings().alpha_sources || [];
+const alphaSource = (id) => alphaSources().find((s) => s.id === id) || null;
+// By alpha_label: the badge, and the heading the source is listed under in a picker.
+const ALPHA_LABELS = {web: ["WEB", "Browser pages"], ndi: ["NDI", "NDI"], clip: ["CLIP", "Clips"], seq: ["SEQ", "Image sequences"],
+                      still: ["STILL", "Stills"], "k+f": ["K+F", "Key + fill"], scene: ["SCN", "Scenes"]};
+const alphaLabel = (entry) => ALPHA_LABELS[entry.alpha_label] || [String(entry.alpha_label || entry.kind).toUpperCase(), "Other"];
+// The badge of an entry of settings.alpha_sources: "CLIP α", "WEB α", "SCN α"...
+function alphaBadge(entry) {
+  const [short, group] = alphaLabel(entry), badge = el("i", "alpha-badge", `${short} α`);
+  badge.dataset.alpha = entry.alpha_label;
+  badge.title = `${entry.label || entry.id}: ${group.toLowerCase()} with alpha`;
+  return badge;
+}
+// A picker of alpha sources in `anchor`, a dropdown() like the others: `current` is the id it shows, `filter`
+// (of an entry) narrows the list, and `onPick` gets the id picked. Returns the dropdown, whose set() follows the show.
+function pickAlphaSource(anchor, {current = null, filter = () => true, onPick}) {
+  const pick = dropdown("alpha sources", onPick), order = Object.values(ALPHA_LABELS).map(([, group]) => group);
+  // Under one heading per kind: a show's pages, clips and scenes are listed apart, each in the show's order.
+  const options = alphaSources().filter(filter).map((s) => {
+    const [short, group] = alphaLabel(s);
+    return {value: s.id, label: s.label || s.id, group, meta: [`${short} α`, ...(s.width && s.height ? [`${s.width}×${s.height}`] : [])].join(" · ")};
+  }).sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
+  pick.setOptions(options);
+  pick.setLabel("Alpha source");
+  pick.set(current);
+  anchor.replaceChildren(pick.root);
+  return pick;
+}
+
 /* ---------- fade curves ---------- */
 // The presets of src/mixer/primitives/fade_curve.hpp; linear is the default everywhere. Each button sketches its
 // curve, level against time.
@@ -2261,13 +2341,14 @@ const KIND_TAGS = {video: "dec", browser: "web", nv12: "raw", p010: "raw", v210:
 function renderOverlay(v, aux, [cw, ch], note) {
   const items = [], status = state?.status || {};
   for (const cell of aux?.cells || []) {
-    if (cell.role === "source") items.push({r: cell, text: cell.id, kind: cell.id.startsWith("dsk_") ? "key" : KIND_TAGS[cell.kind] || cell.kind});
+    if (cell.role === "source") items.push({r: cell, text: cell.id, kind: cell.id.startsWith("dsk_") ? "key" : KIND_TAGS[cell.kind] || cell.kind,
+                                            alpha: alphaSource(cell.id)});
     else if (cell.role === "slot") items.push({r: cell, text: `M${cell.slot + 1} · ${aux.scenes[cell.slot] || "—"}`});
     else items.push({r: cell, box: cell.role, text: `${cell.role.toUpperCase()} · ${(cell.role === "pgm" ? status.pgm_scene : aux.pvw_scene) || "—"}`});
   }
   if (!changed(v.ovl, [items, cw, ch, note])) return;
   const pct = (n, of) => `${n / of * 100}%`;
-  v.ovl.replaceChildren(...items.flatMap(({r, box, text, kind}) => {
+  v.ovl.replaceChildren(...items.flatMap(({r, box, text, kind, alpha}) => {
     const nodes = [];
     if (box) {
       const b = el("div", `box ${box}`);
@@ -2278,6 +2359,7 @@ function renderOverlay(v, aux, [cw, ch], note) {
     Object.assign(tag.style, {left: `calc(${pct(r.x, cw)} + 3px)`, bottom: `calc(${pct(ch - r.y - r.h, ch)} + 3px)`,
                               maxWidth: `calc(${pct(r.w, cw)} - 3px)`});
     if (kind) tag.append(el("i", "", kind));
+    if (alpha) tag.append(alphaBadge(alpha));
     nodes.push(tag);
     return nodes;
   }), ...(note ? [el("p", "", note)] : []));

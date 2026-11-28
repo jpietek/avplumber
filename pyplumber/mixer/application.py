@@ -20,13 +20,14 @@ from typing import TYPE_CHECKING, Any, Callable
 from . import clipcache
 from . import config as mixer_config
 from .backend import mixer_backend
+from .backends.cuda import RGBA_UPLOAD
 from .color import Color, TEN_BIT_FORMATS, default_codec, hdr_metadata, rendition_color, rendition_format
 from .config import FEEDS
 from .audio_gain import AudioGainController, register_audio_gain_commands
 from .dmabuf_inputs import (BrowserStartupUnsettled, dmabuf_cuda_input_nodes, open_windows, paint_windows,
                             refresh_windows, rest_request, wait_for_sockets)
 from .dsk import DownstreamKeyer, register_dsk_commands
-from .inputs import ALPHA_CODEC_MAP, build_input, build_v210_input, build_raw420_input
+from .inputs import build_input, build_v210_input, build_raw420_input
 from .janus import (DEFAULT_KEYFRAME_MIN_INTERVAL_MS, JANUS_KEYFRAME_NODE, JanusVideoConfig,
                     RtcpFeedbackGroup, add_nodes, build_janus_output, dpb_options, release_commands)
 from ..transform import transform_output, transform_params
@@ -39,9 +40,12 @@ log = logging.getLogger("mixer")
 DEFAULT_FPS = 30
 # Instance-owned: a global (@) device survives shutdown until CUDA static teardown.
 HWACCEL = "mixer_gpu"
-# An alpha source's frames to the GPU as RGBA. Not pinned: pinned staging needs
-# nv-codec-headers >= 13.1, which the FFmpeg 9 build (n13.0) does not have.
-ALPHA_UPLOAD = "format=rgba,hwupload_cuda"
+# The fallback chain of a CPU-decoded alpha source (alpha.fallback_layout): a layout the GPU
+# conversion has no reader for goes through swscale to RGBA and FFmpeg's upload. hwupload is
+# allowed here, and only here: the owner's rule for CPU-decoded alpha sources overrides AGENTS.md's
+# "no hwupload" for them, so that nothing that played before the native path stops playing. Pinned,
+# so the upload runs on the mixer's own device (see RGBA_UPLOAD).
+ALPHA_UPLOAD = RGBA_UPLOAD
 # NDI (FFmpeg's libndi_newtek, ENABLE_NDI=1 images): source discovery waits this long when opening.
 NDI_INPUT_OPTIONS = {"wait_sources": "5"}
 # Seconds an NDI read may bring nothing before its input fails and the source's group restarts with a
@@ -500,7 +504,9 @@ class MixerApplication:
         viewers get and what the counters say both begin with the stable show, and nothing on air
         is ever reset away. What the start counted is kept in `startup` (`mixer.startup`)."""
         program = [f"{MIXER_NAME}_comp_a", f"{MIXER_NAME}_comp_b"]
-        buses = [f"{bus.prefix}_comp" for bus in self.aux_buses or ()]
+        # A flattened scene's node is a bus of its own here: it has to draw and to settle before
+        # the outputs are released, and counts its deadlines from zero with the others.
+        buses = [*(f"{bus.prefix}_comp" for bus in self.aux_buses or ()), *_flatten_nodes(self.mixer)]
         compositors = [*program, *buses]
         # A release stalls draws, and buffers still go out of use while the last buses come up:
         # release, let the show settle, and look again until a pass finds nothing left.
@@ -586,7 +592,14 @@ class MixerApplication:
         counters = {}
         for node in compositors:
             compositor = self.avp.node(node)
-            status = (compositor.getObject("status") if compositor is not None else None) or {}
+            try:
+                status = (compositor.getObject("status") if compositor is not None else None) or {}
+            except RuntimeError:
+                # A compositor that stopped with an error is gone: report why it stopped. A flattened
+                # scene is drawn from the first tick a consumer asks for, so a bus that cannot take
+                # its frame may fail after the preheat, while the start is waiting here.
+                self._check_startup()
+                raise
             if "playout" in status:
                 counters[node] = {"missed_deadlines": status["playout"].get("missed_deadlines", 0),
                                   "output_drops": status.get("output_drops", 0),
@@ -782,6 +795,26 @@ def _decoder_params(source: "mixer_config.Source", cfg: "mixer_config.MixerConfi
     return params
 
 
+def _add_flattened_scene(mixer, cfg, source, aliases: int) -> None:
+    """Registers flattened scene *source* with the builder, after its members (flattened scenes come
+    last among the sources)."""
+    from .flatten import POOL_FRAMES, flat_layers
+    flat = next(f for f in cfg.flattened if f.id == source.id)
+    mixer.add_flattened_scene([mixer_config.alias_name(source.id, k) for k in range(1, aliases + 1)], list(flat.members),
+                              flat_layers(cfg, flat), size=(flat.width, flat.height), latency_ms=flat.latency_ms,
+                              pool_frames=POOL_FRAMES, on_demand=flat.pin != "hot")
+
+
+def _flatten_nodes(mixer) -> tuple:
+    """The nodes of *mixer*'s flattened scenes; none where there is no builder that renders any."""
+    return tuple(getattr(mixer, "flatten_nodes", tuple)())
+
+
+def _register_flatten_commands(avp, mixer, cfg) -> None:
+    from .flatten import register_flatten_commands
+    register_flatten_commands(avp, mixer, cfg)
+
+
 def _input_group(index: int) -> str:
     return f"input_{index}"
 
@@ -831,12 +864,6 @@ def _flag_renditions(options: MixerOptions, width: int, height: int) -> tuple:
                                     _kbps(options.bitrate), options.codec, preset="p3")
     janus = mixer_config.Rendition("janus", "janus", width, height, options.fps, options.janus_video_bitrate_kbps)
     return tuple(r for r, wanted in ((record, options.output), (janus, options.janus_output)) if wanted)
-
-
-def _alpha_storage(source) -> str | None:
-    """What an alpha source's frames are on the GPU: decoded video is uploaded as RGBA, NDI
-    delivers BGRA. None for a source without alpha."""
-    return {"video": "rgba", "ndi": "bgra"}[source.kind] if source.alpha else None
 
 
 def _hdr_metadata(r: "mixer_config.Rendition", target) -> dict | None:
@@ -1052,8 +1079,10 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
         mixer.vmm_slots = options.cuda_ipc_slots
     optional_input_edges = []
     aliases = cfg.alias_counts
-    blended_sources = {item.source for scene in cfg.scenes for item in scene.items if item.blend}
-    blended_sources |= {key.source for key in cfg.dsk_keys}
+    from . import alpha as alpha_inputs
+    alpha_nodes: dict[str, str] = {}      # alpha source id -> its upload node
+    alpha_threads: dict[str, int] = {}
+    alpha_fallbacks: dict[str, str] = {}  # alpha source id on the fallback chain -> the pixel format that put it there
     input_edges: list[str] = []
     compositor_inputs: list[tuple[int, ...]] = []
     next_input = 0
@@ -1061,6 +1090,9 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     audio_edges: list[tuple[str, str]] = []  # (source.id, audio edge), only sources with has_audio
     live_inputs: list[str] = []
     for index, source in enumerate(cfg.sources):
+        if source.kind == "scene":   # a flattened scene: the mixer renders it, it has no input chain
+            _add_flattened_scene(mixer, cfg, source, aliases[source.id])
+            continue
         group = _input_group(index)
         raw_storage = mixer_config.RAW_STORAGE.get(source.kind)   # what a raw source's frames arrive as
         if source.id in external:
@@ -1074,7 +1106,9 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                 api, prefix=f"input_{index}", socket=f"{options.dmabuf_socket_dir}/{source.id}.sock",
                 fps=cfg.fps, drm_hwaccel=None,
                 cuda_hwaccel=HWACCEL, source_group=group, processing_group=group, hold=True,
-                preserve_alpha=source.id in blended_sources, browser_frame_queue=cfg.browser_frame_queue,
+                # Every page keeps its alpha, blended at build or not: a key or a layer may take
+                # it later without a new graph. Drawn without blend it is opaque as before.
+                preserve_alpha=True, browser_frame_queue=cfg.browser_frame_queue,
                 event_loop=_pacing_loop(index))
             for node in nodes:
                 avp.addNode(node)
@@ -1106,20 +1140,32 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                 ndi = source.kind == "ndi"
                 if ndi:
                     live_inputs.append(f"input_{index}")
+                alpha_decoder = alpha_inputs.decoder_params(source, cfg) if source.cpu_decoded else {}
+                still = source.alpha and source.alpha_spec.still
+                key_fill = alpha_inputs.is_key_fill(source)
+                # One realtime team a source: its audio's, or a key and fill pair's two chains.
+                sync_team = (f"input_{index}_av_sync" if source.has_audio or ndi else
+                             alpha_inputs.pair_team(index) if key_fill else None)
                 edge, audio_edge = build_input(
                     avp, api, str(index), source.location, continuous_loop=True,
                     **({"input_params": {"format": "libndi_newtek", "options": {
-                        **NDI_INPUT_OPTIONS, **({"extra_ips": source.extra_ips} if source.extra_ips else {})}},
-                        "live_timeout": NDI_READ_TIMEOUT_S} if ndi else {}),
+                        **NDI_INPUT_OPTIONS, **({"extra_ips": source.extra_ips} if source.extra_ips else {}),
+                        # A sender with alpha is asked for BGRA always: left to choose, the receiver
+                        # changes format when the sender's frames turn opaque, which restarts the source.
+                        **({"color_format": "bgra"} if source.alpha else {})}},
+                        "live_timeout": NDI_READ_TIMEOUT_S} if ndi else alpha_inputs.sequence_input(source)),
                     # NVDEC drops alpha: an alpha source decodes in software, in its codec's own
-                    # format (argb, yuva444p12...), and is uploaded as RGBA after its chain. NDI's
-                    # packed 4:2:2 (UYVY) is no codec NVDEC has: its frames go the same way, as NV12.
+                    # format (argb, yuva444p12...), and its frames go to the GPU as they are after its
+                    # chain. NDI's packed 4:2:2 (UYVY) is no codec NVDEC has: its frames go the same way.
+                    # The fill of a key and fill pair has no alpha of its own: the GPU decodes it. WebM's
+                    # VP8/VP9 alpha needs libvpx (alpha.decoder_params: inputs.ALPHA_CODEC_MAP).
                     decoder_params={**_decoder_params(source, cfg),
-                                    **({"hwaccel_only_for_codecs": []} if source.alpha or ndi else {}),
-                                    **({"codec_map": ALPHA_CODEC_MAP} if source.alpha else {})},
-                    decoded_ahead=cfg.decoded_frames_ahead,
+                                    **({"hwaccel_only_for_codecs": []} if source.alpha and not key_fill or ndi else {}),
+                                    **alpha_decoder},
+                    decoded_ahead=(alpha_inputs.decoded_ahead(source, cfg, alpha_decoder) if alpha_decoder
+                                   else cfg.decoded_frames_ahead),
                     # realtime measures and drops a backlog as a member of a team, also one of its own.
-                    has_audio=source.has_audio, sync_team=(f"input_{index}_av_sync" if source.has_audio or ndi else None),
+                    has_audio=source.has_audio, sync_team=sync_team,
                     # Not with audio: its realtime node gets the same parameters and shares the team,
                     # and audio queued in its own chain would flush the pictures with it (untested).
                     **({"realtime_params": {"jitter_margin": fps_den / fps_num, "initial_jitter_margin": fps_den / fps_num,
@@ -1129,23 +1175,43 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                                                 "intermediate_queues": [f"input_{index}_video_packets"],
                                                 "max_buffered": NDI_BACKLOG_MAX * fps_den / fps_num,
                                                 "min_buffered": NDI_BACKLOG_KEEP * fps_den / fps_num})}} if ndi else {}),
-                    **file_params)
+                    # A still is one picture: its file is read once, and nothing restarts at its end.
+                    **{**file_params, **({"loop": False, "auto_restart": None} if still else {})})
                 if audio_edge:
                     audio_edges.append((source.id, audio_edge))
-                if source.alpha or ndi:
-                    # After pacing, not between decoder and pacing: a seek walks up from the realtime
-                    # node to the decoder, and a filter in that path stops it.
-                    stored = _alpha_storage(source) or "nv12"
-                    upload = {"name": f"{'ndi' if ndi else 'alpha'}_upload_{index}", "src": edge, "dst": f"input_{index}_{stored}",
-                              "hwaccel": HWACCEL, "group": group, "auto_restart": "group"}
+                if key_fill:
+                    # The key is a second file, decoded and paced like the fill and on its clock; the
+                    # pair leaves as one alpha layer (alpha.py).
+                    key_edge, _ = build_input(
+                        avp, api, alpha_inputs.key_tag(index), source.alpha_spec.key, continuous_loop=True,
+                        decoded_ahead=cfg.decoded_frames_ahead, sync_team=sync_team,
+                        realtime_params=alpha_inputs.KEY_REALTIME, **file_params)
+                    edge = alpha_inputs.add_key_fill(avp, api, index, source, cfg, edge, key_edge, group=group, hwaccel=HWACCEL,
+                                                     fps=mixer_config.rate_text(cfg.fps))
+                    alpha_nodes[source.id] = alpha_inputs.layer_node(index)
+                elif source.alpha:
+                    # The decoder's (or the sender's) own layout to the GPU, converted and
+                    # premultiplied there (alpha.py): no CPU conversion and no filter graph. A
+                    # sender's frames without alpha (UYVY, BGRX) become opaque. A file in a layout
+                    # the conversion cannot read keeps the chain it had before: ALPHA_UPLOAD.
+                    unread = alpha_inputs.fallback_layout(source)
+                    if unread is not None:
+                        alpha_fallbacks[source.id] = unread
+                        log.warning("alpha input %s: pixel format %s has no GPU conversion; it is converted on the CPU (%s)",
+                                    source.id, unread or "unknown (not probed)", ALPHA_UPLOAD)
+                    edge = alpha_inputs.add_upload(avp, api, index, source, cfg, edge, group=group, hwaccel=HWACCEL,
+                                                   fps=mixer_config.rate_text(cfg.fps),
+                                                   fallback_graph=None if unread is None else ALPHA_UPLOAD)
+                    alpha_nodes[source.id] = alpha_inputs.upload_node(index)
+                    if alpha_decoder and not still:
+                        alpha_threads[source.id] = alpha_decoder["options"]["threads"]
+                elif ndi:
                     # NDI: the device unpacks the packed picture into NV12 itself; converting it on
                     # the CPU first (format=nv12 in a filter graph) was a quarter of a core a source.
-                    # With alpha its BGRA goes to the device as it is; a sender's frames without
-                    # alpha (UYVY, BGRX) become opaque BGRA there. Whichever the sender delivers,
-                    # the frames are what the source declares.
-                    avp.addNode(api.PackedToCuda({**upload, "storage": stored, "frame_color": source.color.tags}) if ndi
-                                else api.FilterVideo({**upload, "graph": ALPHA_UPLOAD}))
-                    edge = f"input_{index}_{stored}"
+                    avp.addNode(api.PackedToCuda({
+                        "name": f"ndi_upload_{index}", "src": edge, "dst": f"input_{index}_nv12", "hwaccel": HWACCEL,
+                        "group": group, "auto_restart": "group", "storage": "nv12", "frame_color": source.color.tags}))
+                    edge = f"input_{index}_nv12"
         if source.transform:
             transformed_edge = f"input_{index}_transformed"
             # pass_arrays: the color stage and the compositors read arrays, so a frame that already
@@ -1173,6 +1239,11 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
             optional_input_edges.append(edge)
         compositor_inputs.append(tuple(range(next_input, next_input + aliases[source.id])))
         next_input += aliases[source.id]
+        # canvas.alpha_layer yuva: the source's frames are the canvas's own storage and colour with
+        # alpha planes (yuva_frame.hpp), not packed RGB: no colour stage may touch them.
+        # The fallback chain's frames are straight RGBA whatever the canvas stores alpha layers as.
+        fallback = source.id in alpha_fallbacks
+        alpha_layer = source.alpha and cfg.alpha_layer == "yuva" and not fallback
         for k in range(1, aliases[source.id] + 1):
             # The reusable builder shares conversion and fan-out for identical edges.
             mixer.add_source(mixer_config.alias_name(source.id, k), pre_otm_edge=edge,
@@ -1181,17 +1252,23 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                              # would otherwise end a program showing only such sources for good.
                              reconnects=(source.width, source.height) if source.kind in ("mxl", "ndi") else None,
                              fan_out_loop=_pacing_loop(index) if cfg.source_fan_out == "event_loop" else None,
-                             color=None if source.filter_graph else source.color,
+                             # An alpha layer (canvas.alpha_layer yuva) is the canvas's own colour.
+                             color=None if source.filter_graph else cfg.out_color if alpha_layer else source.color,
                              # Raw upload stamps tags; transforms preserve frame properties.
                              # User filters/hooks can change them, so keep normalization there.
-                             color_tagged=((source.kind in mixer_config.RAW_STORAGE or source.id in external) and
+                             color_tagged=alpha_layer or
+                                          ((source.kind in mixer_config.RAW_STORAGE or source.id in external) and
                                            not source.alpha and not source.filter_graph and process_source is None),
-                             packed_rgb=source.kind == "browser" or source.alpha,
-                             # Decoded alpha is straight; only browser pages arrive premultiplied.
-                             premultiplied_alpha=source.kind == "browser" and source.id in blended_sources,
-                             pixel_format=_alpha_storage(source) or source.filter_output_format or
+                             packed_rgb=source.kind == "browser" or source.alpha and not alpha_layer,
+                             # Every alpha frame is premultiplied when it reaches a compositor: a
+                             # browser's as Chromium paints it, an alpha input's by its conversion.
+                             # The fallback chain multiplies nothing: its frames are as declared.
+                             premultiplied_alpha=(source.kind == "browser" or source.alpha and not alpha_layer) and
+                                                 (not fallback or source.alpha_spec.mode == "premultiplied"),
+                             pixel_format=(alpha_inputs.storage(cfg, fallback) if source.alpha else None) or source.filter_output_format or
                              (source.transform.sw_format if source.transform
                               else source.decoded_format or ("nv12" if source.id in external else raw_storage)))
+    alpha_inputs.register_alpha_commands(avp, alpha_inputs.AlphaInputs(avp, cfg, alpha_nodes, alpha_threads, alpha_fallbacks))
     for scene in cfg.scenes:
         mixer.add_scene(scene.id, mixer_config.scene_layers(cfg, scene))
     mixer.set_initial_scene(cfg.initial_scene, slot="A")
@@ -1241,6 +1318,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     if keyer:
         feeds = {**feeds, **keyer.build(program, clean=any(r.feed == "clean" for r in renditions))}
         register_dsk_commands(avp, keyer)
+    _register_flatten_commands(avp, mixer, cfg)
     monitored = "program_measured"
     # Count the holds that output rate normalization inserts, too. Keeping that
     # normalization before the observer also gives matching-rate renditions the

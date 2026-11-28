@@ -64,7 +64,7 @@ def test_desktop_presets_plan_exact_inputs_and_fit_session_limit(tmp_path, monke
     recipe = json.loads((tmp_path / "demo.json").read_text())
     show = plan(recipe, tmp_path)[0]
     assert len(show["sources"]) == total
-    assert recipe["setup"]["weights"] == [decoded, 0, 0, 0, browser - 4, raw, 0, 0, 0]
+    assert recipe["setup"]["weights"] == [decoded, 0, 0, 0, browser - 4, raw, 0, 0, 0, 0]
     assert len(recipe["dsk"]) == 4
     assert show["canvas"]["raw_upload"] == "resident"
     assert len(show["scenes"]) == 256
@@ -179,7 +179,7 @@ def test_manual_source_counts_reach_generated_show_unchanged(tmp_path, counts):
     profile = INSTANCE_PROFILES[InstanceType.NVIDIA_L4_CUARRAY]
     recipe = recipe_for(profile, {**DEFAULT_SETTINGS, "fps": 30, "bit_depth": 8, "chroma": "420",
                                   "source_count": sum(counts), "weights": counts})
-    assert [s["weight"] for s in recipe["inputs"]] == counts + [0, 0]   # no MXL or NDI
+    assert [s["weight"] for s in recipe["inputs"]] == counts + [0, 0, 0]   # no MXL, NDI or alpha clips
     show = plan(recipe, tmp_path)[0]
     assert len(show["sources"]) == sum(counts)
     assert sum(s["kind"] == "browser" for s in show["sources"]) == counts[4]

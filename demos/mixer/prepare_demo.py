@@ -27,13 +27,27 @@ import numpy as np
 
 from demos.mixer import ndi_senders
 from demos.mixer.sdr_patterns import GENERATORS, GOP_SHAPES, input_kbps, encoding_options, render
-from demos.mixer.demo_recipe import DSK_WINDOWS, allocate, scenes, validate_dsk, write_atomic
+from demos.mixer.demo_recipe import COMBO_PAGES, DSK_WINDOWS, allocate, dsk_ref_source, scenes, validate_dsk, write_atomic
 from demos.mixer.hdr_patterns import write_hlg
 from pyplumber.mixer.config import (MAX_SOURCES, default_browser_frame_queue, earlier_browser_ring_size, paint_rate, parse,
                                     parse_rate, rate_number)
 
 DEMO_DIR = Path(__file__).resolve().parent
 BROWSER_MOTIONS = ("static", "dynamic", "half")
+# A generated input's "alpha": a clip with its own alpha, as alpha_test_media.py writes that format
+# (Setup's "Alpha clip" sources). Each is 1920x1080 at 25 fps, or one picture.
+# A sequence is a directory of numbered pictures; key_fill is two video files a GPU decodes, a fill
+# and a key whose luma is its alpha.
+ALPHA_FORMATS = {"prores4444": ".mov", "qtrle": ".mov", "png_still": ".png", "png_seq": "/%04d.png", "tga_seq": "/%04d.tga",
+                 "key_fill": ".mp4"}
+# What the clips show, source after source: graphics a key or an overlay would carry.
+ALPHA_PATTERNS = ("lower3rd", "shapes", "ramp")
+
+
+def render_alpha(path, fmt, pattern, seconds, ffmpeg):
+    # Imported here: only a show with alpha clips needs Pillow, which draws their patterns.
+    from demos.mixer import alpha_test_media
+    alpha_test_media.render_one(ffmpeg, path, fmt, pattern, seconds)
 
 # Janus RTP port of the clean SDR program; 5004/5006 carry the keyed program and
 # 5008 the multiview. The clean feed is SDR, with an independent codec.
@@ -68,7 +82,10 @@ def dsk_rects(width: int, height: int) -> dict:
 
 def ensure_asset(path: Path, writer) -> None:
     """Publish complete files only, retaining cached assets across retries."""
-    if path.is_file() and path.stat().st_size:
+    # A file, or a directory of numbered pictures (an image sequence).
+    def ready(asset):
+        return asset.is_file() and asset.stat().st_size or asset.is_dir() and any(asset.iterdir())
+    if ready(path):
         print(f"Using {path}", flush=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +93,7 @@ def ensure_asset(path: Path, writer) -> None:
     with tempfile.TemporaryDirectory(prefix=".prepare-", dir=path.parent) as temporary:
         staged = Path(temporary) / path.name
         writer(staged)
-        if not staged.is_file() or not staged.stat().st_size:
+        if not ready(staged):
             raise ValueError(f"preparation produced no media for {path}")
         staged.replace(path)
 
@@ -256,7 +273,25 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
             source = {"id": f"{name}_{index:03d}", "independent": True}
             if color is not None:
                 source["color"] = color
-            if kind == "generated":
+            if kind == "generated" and "alpha" in spec:
+                fmt, pattern = spec["alpha"], ALPHA_PATTERNS[index % len(ALPHA_PATTERNS)]
+                if fmt not in ALPHA_FORMATS:
+                    raise ValueError(f"{name}: alpha must be one of {', '.join(ALPHA_FORMATS)}")
+                stem, suffix = media_dir / "assets" / f"alpha_v1_{seconds}s" / f"{source['id']}_{pattern}_{fmt}", ALPHA_FORMATS[fmt]
+                source.update(kind="video", width=1920, height=1080, alpha=True)
+                if fmt == "key_fill":
+                    # Two files, a job each; the GPU decodes both and the mixer pairs their frames.
+                    parts = {part: stem.with_name(f"{stem.name}_{part}{suffix}") for part in ("fill", "key")}
+                    for part, path in parts.items():
+                        jobs[path] = lambda out, part=part, pattern=pattern: render_alpha(out, f"key_fill:{part}", pattern, seconds, ffmpeg)
+                    source.update(path=runtime_path(parts["fill"]), alpha={"layout": "key_fill", "key": runtime_path(parts["key"])})
+                else:
+                    # The mixer decodes it on the CPU and keeps its alpha (pyplumber/mixer/alpha.py). A
+                    # sequence's asset is its directory, which the source names with the pictures' pattern.
+                    path = stem if suffix.startswith("/") else stem.with_name(stem.name + suffix)
+                    jobs[path] = lambda out, fmt=fmt, pattern=pattern: render_alpha(out, fmt, pattern, seconds, ffmpeg)
+                    source.update(path=runtime_path(path) + (suffix if suffix.startswith("/") else ""))
+            elif kind == "generated":
                 chroma = spec.get("chroma")
                 if color not in ("sdr", "hlg") or chroma not in ("420", "422"):
                     raise ValueError(f"{name}: generated inputs need color sdr/hlg and chroma 420/422")
@@ -393,9 +428,11 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
                 for i, sid in enumerate(ids)]})
     # Keys are added after scene generation: ordinary sources that scenes could
     # use, but generated layouts should not scatter graphics into grids.
-    pages = recipe.get("dsk", [])
-    validate_dsk(pages, recipe.get("clean_feed", False))
+    pages, rows = recipe.get("dsk", []), recipe.get("dsk_keys", [])
+    validate_dsk(pages, recipe.get("clean_feed", False), rows)
     rects, keys = dsk_rects(width, height), []
+    combo = any(row["source"] == COMBO_PAGES for row in rows)
+    declared = [s["id"] for s in sources]   # before the pages: what the rows' references index
     for page in pages:
         x, y, w, h = rects[page]
         window_w, window_h = DSK_WINDOWS[page]
@@ -405,8 +442,21 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
                         "capture_cadence": "on_change" if page in ("lower_third", "bug_right") else "continuous"})
         # Each window is its graphic and nothing else, so its rectangle is all the keyer needs to compose.
         # On from the start, so a fresh demo airs its graphics without an operator turning each key on.
-        keys.append({"id": page, "source": f"dsk_{page}", "dst": {"x": x, "y": y, "w": w, "h": h}, "bounded": True,
-                     "on": True})
+        keys.append({"id": page, "source": f"dsk_{page}", "dst": {"x": x, "y": y, "w": w, "h": h}, "on": True})
+    if combo:
+        # The pages as one graphics scene, flattened and keyed as one: one key pass for all of them,
+        # and each page an item mixer.item takes in and out.
+        scene_list.append({"id": "graphics", "flatten": True, "label": "Graphics",
+                           "items": [{"id": k["id"], "source": k["source"], "dst": k["dst"], "fit": "stretch"} for k in keys]})
+        keys = [{"id": "graphics", "source": "graphics", "label": "Graphics", "on": True}]
+    flattened = [scene["id"] for scene in scene_list if scene.get("flatten")]   # what scene:<n> indexes
+    for i, row in enumerate(r for r in rows if r["source"] != COMBO_PAGES):
+        # Another alpha source of the show, or another key of the combo, in a page's place or over the
+        # whole canvas, fitted.
+        x, y, w, h = rects.get(row.get("place", "full"), (0, 0, width, height))
+        keys.append({"id": f"key_{i + 1}", "source": dsk_ref_source(row["source"], declared, flattened),
+                     "dst": {"x": x, "y": y, "w": w, "h": h},
+                     "fit": "contain", "on": row.get("on", False)})
     renditions = recipe["renditions"]
     if recipe.get("clean_feed"):
         sdr = next((r for r in renditions if r.get("color") == "sdr" or r.get("id") == "sdr"), renditions[0])

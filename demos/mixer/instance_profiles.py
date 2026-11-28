@@ -195,6 +195,13 @@ for limits in geforce["mode_limits"].values():
     limits.pop("nvenc_max_outputs")
 INSTANCE_PROFILES[InstanceType.GEFORCE] = geforce
 
+# Alpha clips (ProRes 4444, QuickTime Animation...) are decoded by libavcodec on the host's CPUs,
+# four threads a clip, beside the show: by rate, how many Setup offers. Conservative figures, not
+# yet measured beside a full show on these instances; a desktop has the cores for twice as many.
+for _type, _profile in INSTANCE_PROFILES.items():
+    _profile["alpha_clips"] = ({25: 4, 30: 4, 50: 2, 60: 2} if _type is InstanceType.GEFORCE
+                               else {25: 2, 30: 2, 50: 1, 60: 1})
+
 # Reference points for a GPU without measurements: Turing and Ampere scale from the T4, Ada and
 # newer from the L4 with CUarray decode, by their NVDEC and NVENC counts (gpu_spec, from NVIDIA's
 # support matrix) and the VRAM free at start, and never above the reference. The T4's peak memory

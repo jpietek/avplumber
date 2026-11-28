@@ -111,9 +111,14 @@ void MixerOrchestrator::publishSourceRoutes(const SceneDefinition* scene_a, cons
     setRoutedSlotInTables(*state_, tables, true, scene_a);
     setRoutedSlotInTables(*state_, tables, false, scene_b);
     for (const auto& [name, source] : state_->sources) {
-        if (!source.routed)
-            publishRuntimeObject(source.otm_node_name, "outputs",
-                sourceOutputsForScenes(*state_, name, source, scene_a, scene_b));
+        if (!source.routed) {
+            const uint32_t outputs = sourceOutputsForScenes(*state_, name, source, scene_a, scene_b);
+            publishRuntimeObject(source.otm_node_name, "outputs", outputs);
+            // Whether a slot takes this source's frames, for a producer that works only while
+            // something draws it: a flattened scene's node lists this among its consumers.
+            InstanceSharedObjects<avp::mixer::FrameSubscription>::get(
+                nodes_->instanceData(), avp::mixer::slotDemandName(source.otm_node_name))->enable(outputs != 0);
+        }
     }
     for (const auto& [router, routes] : tables) {
         publishRuntimeObject(router, "routes", routesToParameters(routes));

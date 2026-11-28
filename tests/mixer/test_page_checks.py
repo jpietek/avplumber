@@ -49,6 +49,6 @@ def test_the_outputs_page_check_passes(node_env):
     run_check("check_outputs.mjs", node_env)
 
 
-@pytest.mark.parametrize("script", ["check_mute.cjs", "check_thumbnails.cjs"])
+@pytest.mark.parametrize("script", ["check_mute.cjs", "check_thumbnails.cjs", "check_alpha.cjs", "check_dsk_picker.cjs"])
 def test_the_browser_page_check_passes(script, browser_env):
     run_check(script, browser_env)

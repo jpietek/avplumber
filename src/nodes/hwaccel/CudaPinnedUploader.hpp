@@ -10,6 +10,11 @@
 // packed picture as it is and unpacks it there into the frame, so the CPU never touches a
 // sample after the caller's one write.
 //
+// Staged: the block holds a picture in any layout libavutil can lay out (a decoder's own planes),
+// which goes to the device whole, in one transfer, and a DeviceConvert the caller brings turns it
+// into the frame there. The frames may carry extra bytes behind their planes for what the
+// conversion adds (an alpha layer's A and Ac planes, yuva_frame.hpp).
+//
 // The sequence is the one FFmpeg's `hwupload_cuda=pinned=1` uses (deps/ffmpeg): copies run on a
 // private stream that first waits for work queued on the device's stream, and finish before the
 // frame is handed out.
@@ -22,6 +27,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <memory>
 
 #if HAVE_V210_KERNELS
 #include "../../../objs/src/nodes/hwaccel/v210_pack.ptx.h"
@@ -34,20 +41,36 @@ extern "C" {
 #include <libavutil/pixdesc.h>
 }
 
-class CudaPinnedUploader {
-    // The frames pool, bounded when asked: FFmpeg's own grows to the most frames ever out at
-    // once and keeps them for its life, so one stall of the consumers sets the device memory
-    // of the source for good. The pool's state lives as long as FFmpeg's pool, which frames
-    // still out keep alive after this uploader has gone.
-    struct Pool {
+/// What a staged upload runs on the device once the picture is there.
+struct DeviceConvert {
+    virtual ~DeviceConvert() = default;
+    /// Queue on `stream` the work that makes `frame` of the picture at `staged`, laid out as
+    /// `layout`. `extra` is where the frame's extra bytes are, 0 without any. The CUDA context is
+    /// current; an Error stops the upload.
+    virtual void launch(CUstream stream, CUdeviceptr staged, const RawPictureLayout &layout, AVFrame *frame,
+                        CUdeviceptr extra) = 0;
+};
+
+/// CUDA frames of one format and size from a pool of this object's own, bounded when asked:
+/// FFmpeg's own pool grows to the most frames ever out at once and keeps them for its life, so one
+/// stall of the consumers sets the device memory of the source for good. A frame may carry extra
+/// bytes behind its planes (an alpha layer's A and Ac planes, yuva_frame.hpp). Frames still out
+/// keep the pool's memory alive after this object has gone.
+class CudaFramePool {
+    // The pool's state lives as long as FFmpeg's pool, which outlives this object with its frames.
+    struct State {
         CUcontext context;
         int limit;   // 0: no limit
         std::atomic<int> allocated{0};
     };
-    Pool *pool_ = nullptr;   // owned by frames_' pool: deleted by forget()
-    static void forget(void *opaque) { delete static_cast<Pool *>(opaque); }
+    State *state_ = nullptr;   // owned by frames_' pool: deleted by forget()
+    AVBufferRef *frames_ = nullptr;
+    size_t extra_bytes_ = 0, extra_offset_ = 0;   // a frame's extra bytes, behind its planes in the pool buffer
+    bool extra_checked_ = false;
+
+    static void forget(void *opaque) { delete static_cast<State *>(opaque); }
     static AVBufferRef *allocate(void *opaque, size_t size) {
-        auto *pool = static_cast<Pool *>(opaque);
+        auto *pool = static_cast<State *>(opaque);
         if (pool->limit > 0 && pool->allocated.load() >= pool->limit) return nullptr;
         CUdeviceptr data = 0;
         if (cuCtxPushCurrent(pool->context) != CUDA_SUCCESS) return nullptr;
@@ -55,7 +78,7 @@ class CudaPinnedUploader {
         CUcontext previous;
         cuCtxPopCurrent(&previous);
         if (!ok) return nullptr;
-        AVBufferRef *buffer = av_buffer_create(reinterpret_cast<uint8_t *>(data), size, &CudaPinnedUploader::free, pool, 0);
+        AVBufferRef *buffer = av_buffer_create(reinterpret_cast<uint8_t *>(data), size, &CudaFramePool::free, pool, 0);
         if (!buffer) {
             free(pool, reinterpret_cast<uint8_t *>(data));
             return nullptr;
@@ -64,22 +87,109 @@ class CudaPinnedUploader {
         return buffer;
     }
     static void free(void *opaque, uint8_t *data) {
-        auto *pool = static_cast<Pool *>(opaque);
+        auto *pool = static_cast<State *>(opaque);
         if (cuCtxPushCurrent(pool->context) == CUDA_SUCCESS) {
             cuMemFree(reinterpret_cast<CUdeviceptr>(data));
             CUcontext previous;
             cuCtxPopCurrent(&previous);
         }
     }
+
+public:
+    /// `limit`: at most that many frames, 0 for as many as are ever out at once. `extra_bytes`:
+    /// more bytes behind each frame's planes, at extra().
+    CudaFramePool(const std::shared_ptr<HWAccelDevice> &device, AVPixelFormat sw_format, int width, int height,
+                  size_t extra_bytes = 0, int limit = 0): extra_bytes_(extra_bytes) {
+        if (!device || device->hardwarePixelFormat() != AV_PIX_FMT_CUDA) throw Error("CUDA frame pool: a CUDA hwaccel is required");
+        auto *cuda = static_cast<AVCUDADeviceContext *>(reinterpret_cast<AVHWDeviceContext *>(device->deviceContext()->data)->hwctx);
+        frames_ = av_hwframe_ctx_alloc(device->deviceContext());
+        if (!frames_) throw Error("CUDA frame pool: av_hwframe_ctx_alloc failed");
+        auto *frames = reinterpret_cast<AVHWFramesContext *>(frames_->data);
+        frames->format = AV_PIX_FMT_CUDA;
+        frames->sw_format = sw_format;
+        frames->width = width;
+        frames->height = height;
+        // hwcontext_cuda lays the planes out in each pool buffer with the device's texture alignment,
+        // doubled for YUV420P; a buffer laid out with twice that alignment is large enough either way.
+        int alignment = 0;
+        if (cuCtxPushCurrent(cuda->cuda_ctx) == CUDA_SUCCESS) {
+            CUdevice id;
+            if (cuCtxGetDevice(&id) == CUDA_SUCCESS)
+                cuDeviceGetAttribute(&alignment, CU_DEVICE_ATTRIBUTE_TEXTURE_ALIGNMENT, id);
+            CUcontext previous;
+            cuCtxPopCurrent(&previous);
+        }
+        const int frame_bytes = alignment > 0 ? av_image_get_buffer_size(sw_format, width, height, 2 * alignment) : -1;
+        // The extra bytes start on a texture-aligned address behind every plane hwcontext_cuda lays out.
+        extra_offset_ = extra_bytes_ && alignment > 0 ? (size_t(std::max(frame_bytes, 0)) + alignment - 1) / alignment * alignment : 0;
+        state_ = new State{cuda->cuda_ctx, limit};
+        frames->pool = av_buffer_pool_init2(extra_bytes_ ? extra_offset_ + extra_bytes_ : size_t(std::max(frame_bytes, 0)),
+                                            state_, &CudaFramePool::allocate, &CudaFramePool::forget);
+        if (!frames->pool) {
+            delete state_;
+            state_ = nullptr;
+        }
+        std::string error;
+        if (frame_bytes <= 0 || !frames->pool)
+            error = "cannot lay out a frames pool";
+        else if (const int r = av_hwframe_ctx_init(frames_); r < 0)
+            error = "av_hwframe_ctx_init: " + av::error2string(r);
+        if (!error.empty()) {
+            av_buffer_unref(&frames_);
+            throw Error("CUDA frame pool: " + error);
+        }
+    }
+    CudaFramePool(const CudaFramePool &) = delete;
+    CudaFramePool &operator=(const CudaFramePool &) = delete;
+    ~CudaFramePool() { av_buffer_unref(&frames_); }
+
+    /// Device frames the pool has made so far.
+    int allocated() const { return state_ ? state_->allocated.load() : 0; }
+
+    /// A frame, its pixels undefined. False, and `out` untouched: the device had no memory for one just now.
+    bool get(av::VideoFrame &out) {
+        av::VideoFrame frame;
+        if (const int r = av_hwframe_get_buffer(frames_, frame.raw(), 0); r == AVERROR(ENOMEM))
+            return false;
+        else if (r < 0)
+            throw Error("CUDA frame pool: av_hwframe_get_buffer: " + av::error2string(r));
+        out = std::move(frame);
+        return true;
+    }
+
+    /// Where `frame`'s extra bytes are, 0 for a pool without any.
+    CUdeviceptr extra(const AVFrame *frame) {
+        if (!extra_bytes_) return 0;
+        if (!extra_checked_) {
+            // Once: nothing hwcontext_cuda laid out may reach into the extra bytes.
+            size_t sizes[4] = {}, planes = 0;
+            ptrdiff_t linesizes[4];
+            for (int i = 0; i < 4; ++i) linesizes[i] = frame->linesize[i];
+            const auto *frames = reinterpret_cast<const AVHWFramesContext *>(frames_->data);
+            if (av_image_fill_plane_sizes(sizes, frames->sw_format, frame->height, linesizes) >= 0)
+                for (int i = 0; i < 4; ++i)
+                    if (sizes[i]) planes = std::max(planes, size_t(frame->data[i] - frame->buf[0]->data) + sizes[i]);
+            if (!planes || planes > extra_offset_) throw Error("CUDA frame pool: the frame's planes overlap its extra bytes");
+            extra_checked_ = true;
+        }
+        return reinterpret_cast<CUdeviceptr>(frame->buf[0]->data) + extra_offset_;
+    }
+};
+
+class CudaPinnedUploader {
     std::shared_ptr<HWAccelDevice> device_;
     AVCUDADeviceContext *cuda_ = nullptr;
     RawPictureLayout layout_;
-    AVBufferRef *frames_ = nullptr;
+    std::unique_ptr<CudaFramePool> pool_;
     CUstream stream_ = nullptr;
     CUevent readers_done_ = nullptr;
     void *block_ = nullptr;
-    // Packed: the packed picture on the device, and the kernel that unpacks it into a frame.
-    CUdeviceptr packed_ = 0;
+    // Packed or staged: the picture on the device, and what makes a frame of it there: the kernel
+    // that unpacks a packed one, or the caller's conversion.
+    CUdeviceptr staged_ = 0;
+    DeviceConvert *convert_ = nullptr;
+    size_t extra_bytes_ = 0;   // a frame's extra bytes, behind its planes
+    int64_t convert_us_ = 0;
     CUmodule module_ = nullptr;
     CUfunction unpack_ = nullptr;
     int unpack_pixels_ = 0;   // pixels of a row one kernel block covers
@@ -97,14 +207,14 @@ class CudaPinnedUploader {
         if (cuda_ && cuCtxPushCurrent(cuda_->cuda_ctx) == CUDA_SUCCESS) {
             if (stream_) cuStreamSynchronize(stream_);
             if (block_) cuMemFreeHost(block_);
-            if (packed_) cuMemFree(packed_);
+            if (staged_) cuMemFree(staged_);
             if (module_) cuModuleUnload(module_);
             if (readers_done_) cuEventDestroy(readers_done_);
             if (stream_) cuStreamDestroy(stream_);
             CUcontext previous;
             cuCtxPopCurrent(&previous);
         }
-        av_buffer_unref(&frames_);
+        pool_.reset();
     }
 
 public:
@@ -123,49 +233,41 @@ public:
         layout_(packed == PackedPicture::None ? sw_format : AV_PIX_FMT_GRAY8,
                 packed == PackedPicture::None ? width : packedStride(packed, width), height), interlaced_(interlaced),
         red_shift_(packed == PackedPicture::Bgr32 ? 16 : 0), conversion_(conversion) {
+        init(sw_format, width, height, write_combined, pictures, pool_frames, packed);
+    }
+    /// Staged: the block holds one picture of `staged_format`, planes as layout() says, and
+    /// `convert` (which outlives this uploader) makes the `sw_format` frames of it on the device.
+    /// Each frame has `extra_frame_bytes` more behind its planes, handed to `convert`.
+    CudaPinnedUploader(std::shared_ptr<HWAccelDevice> device, AVPixelFormat sw_format, int width, int height,
+                       AVPixelFormat staged_format, DeviceConvert *convert, size_t extra_frame_bytes = 0, int pool_frames = 0):
+        device_(std::move(device)), layout_(staged_format, width, height), convert_(convert), extra_bytes_(extra_frame_bytes) {
+        if (!convert_) throw Error("pinned upload: a staged picture needs its conversion");
+        init(sw_format, width, height, false, 1, pool_frames, PackedPicture::None);
+    }
+    CudaPinnedUploader(const CudaPinnedUploader &) = delete;
+    CudaPinnedUploader &operator=(const CudaPinnedUploader &) = delete;
+    ~CudaPinnedUploader() { release(); }
+
+private:
+    void init(AVPixelFormat sw_format, int width, int height, bool write_combined, size_t pictures, int pool_frames,
+              PackedPicture packed) {
         if (!device_ || device_->hardwarePixelFormat() != AV_PIX_FMT_CUDA)
             throw Error("pinned upload: a CUDA hwaccel is required");
         if (!pictures) throw Error("pinned upload: the block must hold at least one picture");
         const size_t block_bytes = size_t(layout_.frame_size) * pictures;
         cuda_ = static_cast<AVCUDADeviceContext *>(
             reinterpret_cast<AVHWDeviceContext *>(device_->deviceContext()->data)->hwctx);
-        frames_ = av_hwframe_ctx_alloc(device_->deviceContext());
-        if (!frames_) throw Error("pinned upload: av_hwframe_ctx_alloc failed");
-        auto *frames = reinterpret_cast<AVHWFramesContext *>(frames_->data);
-        frames->format = AV_PIX_FMT_CUDA;
-        frames->sw_format = sw_format;
-        frames->width = width;
-        frames->height = height;
-        // hwcontext_cuda lays the planes out in each pool buffer with the device's texture alignment,
-        // doubled for YUV420P; a buffer laid out with twice that alignment is large enough either way.
-        int alignment = 0;
-        if (cuCtxPushCurrent(cuda_->cuda_ctx) == CUDA_SUCCESS) {
-            CUdevice device;
-            if (cuCtxGetDevice(&device) == CUDA_SUCCESS)
-                cuDeviceGetAttribute(&alignment, CU_DEVICE_ATTRIBUTE_TEXTURE_ALIGNMENT, device);
-            CUcontext previous;
-            cuCtxPopCurrent(&previous);
-        }
-        const int frame_bytes = alignment > 0 ? av_image_get_buffer_size(sw_format, width, height, 2 * alignment) : -1;
-        pool_ = new Pool{cuda_->cuda_ctx, pool_frames};
-        frames->pool = av_buffer_pool_init2(size_t(std::max(frame_bytes, 0)), pool_, &CudaPinnedUploader::allocate,
-                                            &CudaPinnedUploader::forget);
-        if (!frames->pool) {
-            delete pool_;
-            pool_ = nullptr;
-        }
+        pool_ = std::make_unique<CudaFramePool>(device_, sw_format, width, height, extra_bytes_, pool_frames);
         std::string error;
-        if (frame_bytes <= 0 || !frames->pool)
-            error = "cannot lay out a frames pool";
-        else if (const int r = av_hwframe_ctx_init(frames_); r < 0)
-            error = "av_hwframe_ctx_init: " + av::error2string(r);
-        else if (!failed(cuCtxPushCurrent(cuda_->cuda_ctx), "cuCtxPushCurrent", error)) {
+        if (!failed(cuCtxPushCurrent(cuda_->cuda_ctx), "cuCtxPushCurrent", error)) {
             // The bundled dynamic-loader header omits CU_STREAM_NON_BLOCKING (0x1).
             if (!failed(cuStreamCreate(&stream_, 0x1), "cuStreamCreate", error) &&
                 !failed(cuEventCreate(&readers_done_, CU_EVENT_DISABLE_TIMING), "cuEventCreate", error) &&
                 failed(cuMemHostAlloc(&block_, block_bytes, write_combined ? CU_MEMHOSTALLOC_WRITECOMBINED : 0),
                        "cuMemHostAlloc", error))
                 error += " (" + std::to_string(block_bytes) + " bytes of page-locked memory)";
+            if (convert_ && error.empty())
+                failed(cuMemAlloc(&staged_, size_t(layout_.frame_size)), "cuMemAlloc", error);
             if (packed != PackedPicture::None && error.empty()) {
 #if HAVE_V210_KERNELS
                 const bool v210 = packed == PackedPicture::V210;
@@ -176,7 +278,7 @@ public:
                 unpack_pixels_ = 32 * (v210 ? 12 : 8);
                 unpack_rows_ = 8 << av_pix_fmt_desc_get(sw_format)->log2_chroma_h;
                 const std::string image(avpl_v210_pack_ptx, avpl_v210_pack_ptx + avpl_v210_pack_ptx_len);
-                if (!failed(cuMemAlloc(&packed_, size_t(layout_.frame_size)), "cuMemAlloc", error) &&
+                if (!failed(cuMemAlloc(&staged_, size_t(layout_.frame_size)), "cuMemAlloc", error) &&
                     !failed(cuModuleLoadDataEx(&module_, image.c_str(), 0, nullptr, nullptr), "cuModuleLoadDataEx", error) &&
                     failed(cuModuleGetFunction(&unpack_, module_, name.c_str()), "cuModuleGetFunction", error))
                     error += " (v210 unpacks to p210le, p010le, nv16 or nv12, UYVY and RGB to nv12 or bgra)";
@@ -192,12 +294,13 @@ public:
             throw Error("pinned upload: " + error);
         }
     }
-    CudaPinnedUploader(const CudaPinnedUploader &) = delete;
-    CudaPinnedUploader &operator=(const CudaPinnedUploader &) = delete;
-    ~CudaPinnedUploader() { release(); }
+
+public:
+    /// Staged: how long the device took for the last picture's conversion, its transfer not counted.
+    int64_t convertUs() const { return convert_us_; }
 
     /// Device frames the pool has made so far.
-    int framesAllocated() const { return pool_ ? pool_->allocated.load() : 0; }
+    int framesAllocated() const { return pool_ ? pool_->allocated() : 0; }
 
     /// Where a picture goes: `layout().frame_size` bytes, planes at `layout().plane_offset`.
     /// Free to write whenever upload() is not running.
@@ -209,10 +312,7 @@ public:
     /// had no memory for a frame just now.
     bool upload(av::VideoFrame &out, size_t picture = 0) {
         av::VideoFrame frame;
-        if (const int r = av_hwframe_get_buffer(frames_, frame.raw(), 0); r == AVERROR(ENOMEM))
-            return false;
-        else if (r < 0)
-            throw Error("pinned upload: av_hwframe_get_buffer: " + av::error2string(r));
+        if (!pool_->get(frame)) return false;
         fill(frame, picture);
         out = std::move(frame);
         return true;
@@ -228,8 +328,8 @@ private:
         std::string error;
         if (failed(cuCtxPushCurrent(cuda_->cuda_ctx), "cuCtxPushCurrent", error))
             throw Error("pinned upload: " + error);
-        // The packed picture is a buffer of this uploader alone, so its transfer need not wait.
-        bool stop = unpack_ && failed(cuMemcpyHtoDAsync(packed_, block(picture), size_t(layout_.frame_size), stream_),
+        // The packed or staged picture is a buffer of this uploader alone, so its transfer need not wait.
+        bool stop = staged_ && failed(cuMemcpyHtoDAsync(staged_, block(picture), size_t(layout_.frame_size), stream_),
                                       "cuMemcpyHtoDAsync", error);
         // A reader on the device's stream may have let go of this pool frame with its read
         // still queued: the writes wait for everything queued there so far.
@@ -238,14 +338,35 @@ private:
         if (!stop && unpack_) {
             AVFrame *frame = out.raw();
             // A kernel takes as many of these as it has parameters: the v210 ones not the last five.
-            void *args[] = {&packed_, &layout_.row_bytes[0], &frame->width, &frame->height, &interlaced_,
+            void *args[] = {&staged_, &layout_.row_bytes[0], &frame->width, &frame->height, &interlaced_,
                             &frame->data[0], &frame->linesize[0], &frame->data[1], &frame->linesize[1],
                             &red_shift_, &conversion_.kr, &conversion_.kb, &conversion_.full_range, &conversion_.opaque};
             stop = failed(cuLaunchKernel(unpack_, (frame->width + unpack_pixels_ - 1) / unpack_pixels_,
                                          (frame->height + unpack_rows_ - 1) / unpack_rows_, 1, 32, 8, 1, 0,
                                          stream_, args, nullptr), "cuLaunchKernel", error);
         }
-        for (int i = 0; !stop && !unpack_ && i < 4 && layout_.row_bytes[i]; ++i) {
+        if (!stop && convert_) {
+            AVFrame *frame = out.raw();
+            CUdeviceptr extra = 0;
+            try {
+                extra = pool_->extra(frame);
+            } catch (const std::exception &e) {
+                error = e.what();
+            }
+            // The transfer is waited for here only to time the conversion apart from it: the
+            // stream runs them one after the other either way.
+            stop = !error.empty() || failed(cuStreamSynchronize(stream_), "cuStreamSynchronize", error);
+            const auto started = std::chrono::steady_clock::now();
+            try {
+                if (!stop)
+                    convert_->launch(stream_, staged_, layout_, frame, extra);
+            } catch (const std::exception &e) {
+                error = e.what();
+            }
+            failed(cuStreamSynchronize(stream_), "cuStreamSynchronize", error);
+            convert_us_ = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
+        }
+        for (int i = 0; !stop && !staged_ && i < 4 && layout_.row_bytes[i]; ++i) {
             CUDA_MEMCPY2D copy{};
             copy.srcMemoryType = CU_MEMORYTYPE_HOST;
             copy.srcHost = block(picture) + layout_.plane_offset[i];

@@ -90,6 +90,15 @@ Downstream keys are overlays applied after the scene transition: lower third, ti
 corner bugs in this demo. **Program dirty** includes them; the clean feed omits them while
 retaining the scene transition. Off-air keys remain subscribed so they can be brought in.
 
+A key's box shows its number and name, its rate, and under them its source. Click the source
+to pick another of the keyer's sources (pages, NDI graphics, alpha clips, stills, combos): a
+key on air keeps showing its old source until the new one has a picture, then switches
+without a gap. The box is red while the key is on air and pulses while it fades; **NO SRC**
+marks a key that is on but whose source has nothing to show, **SWAP** a switch still
+waiting. A combo key (several graphics flattened into one, see the show's `flatten` scenes)
+lists its items under its source; click one to take it out of the combo or put it back while
+the key stays on air. Keys wrap onto more rows when there are many.
+
 Click a key's name to fade it on or off at its effective rate, using the selected Fade curve.
 **Shift+click** cuts that key regardless of its saved rate. Each key can have its own rate,
 or inherit the shared **ALL** rate. Rates and inheritance belong to the running mixer and

@@ -5,7 +5,10 @@
 // way and behind the textures the compositor samples them through; the texture unit's bound; a
 // canvas the kernel entries draw into; the CPU reference samplers (bilinear, cubic, multisample)
 // that reproduce the kernel's tap positions in float; and the affine entries' coverage and
-// packed-layer reference. Include after the kernel source and cuda_rect_sampler.h.
+// packed-layer reference. Include after the kernel source and cuda_rect_sampler.h. Its last part
+// serves the alpha layer tests (test_rect_yuva.cu, test_rect_flatten.cu): surfaces with alpha
+// planes, the flatten entry's launches and the entries of alpha, packed and transformed layers.
+#include "../../src/nodes/hwaccel/cuda_rect_viewport.h"
 #include <cuda.h>
 #include <algorithm>
 #include <array>
@@ -33,6 +36,8 @@ struct Format {
 };
 static const Format NV12{"nv12", 1, 0, 8, 1, CU_AD_FORMAT_NV12}, P010{"p010", 2, 6, 10, 1, CU_AD_FORMAT_P016},
                     P210{"p210", 2, 6, 10, 0, CU_AD_FORMAT_P216};
+// 8-bit 4:2:2, for Surface only: no Frame (a CUarray) is made of it.
+static const Format NV16{"nv16", 1, 0, 8, 0, CU_AD_FORMAT_NV12};
 
 // Logical code of the sample at byte offset `at`.
 static int decode(const unsigned char *at, const Format &format) {
@@ -245,6 +250,12 @@ static std::vector<AvpRectLayer> table(const std::vector<Draw> &draws, const For
 using Kernel = decltype(&composite_planes_yuv);
 
 // A canvas the kernels draw into; its padded pitch must come back untouched.
+// The entries CudaRectDraw::launch puts on the interleaved grid (interleavedGrid in cuda_rect_entries.h).
+static bool interleavedKernel(Kernel kernel) {
+    return kernel == Kernel(composite_planes_filter) || kernel == Kernel(composite_planes_rgb_filter) ||
+           kernel == Kernel(composite_planes_linear_light);
+}
+
 struct Canvas {
     const Format &format;
     int width, height, pitch, uv_rows;
@@ -274,8 +285,7 @@ struct Canvas {
     // not synchronized.
     void launch(Kernel kernel, int layers) {
         auto *y = reinterpret_cast<unsigned char *>(device), *uv = y + y_size;
-        const bool interleaved = kernel == composite_planes_filter || kernel == composite_planes_rgb_filter ||
-                                 kernel == composite_planes_linear_light;
+        const bool interleaved = interleavedKernel(kernel);
         const dim3 grid((width + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX),
                         interleaved ? avp_rect_interleaved_rows(height, format.sub_y) : (height + 7) / 8, interleaved ? 1 : 2),
             block(32, 8);
@@ -458,4 +468,254 @@ static bool affinePackedReference(const AvpRectLayer &L, const Canvas &canvas, i
     const float a = sum_a / cnt * L.mul;
     value = std::min(std::max(double(a * (c ? cr : cb) * scale) + (1. - a) * below, 0.), maxv);
     return true;
+}
+
+// The unrounded sample a layer's `filter` takes at source position (fx, fy) of `v`; xs and ys are
+// the source samples one destination sample covers on each axis.
+template <class View>
+static double filterSample(const View &v, int filter, float param, float fx, float fy, float xs, float ys, int c) {
+    switch (filter) {
+    case AVP_RECT_FILTER_BICUBIC: return bicubic(v, fx, fy, param, c);
+    case AVP_RECT_FILTER_BICUBIC_A0: return bicubic(v, fx, fy, 0., c);   // the same cubic, all 16 taps
+    case AVP_RECT_FILTER_MULTISAMPLE4: return multisample(v, fx, fy, xs, ys, 4, c);
+    case AVP_RECT_FILTER_MULTISAMPLE8: return multisample(v, fx, fy, xs, ys, 8, c);
+    case AVP_RECT_FILTER_AREA: return area(v, fx, fy, xs, ys, c);
+    default: return bilinear(v, fx, fy, c);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Alpha layers (yuva_frame.hpp): a linear semiplanar surface that may carry A (one sample per luma
+// sample) and Ac (one per chroma pair), as a source, as a plain canvas and as the flatten entry's
+// canvas. Planes: 0 Y, 1 CbCr, 2 A, 3 Ac; every one has the same padded pitch.
+// ---------------------------------------------------------------------------
+struct Surface {
+    const Format &format;
+    int width, height, pitch;
+    bool alpha;
+    std::array<std::vector<unsigned char>, 4> host;
+    std::array<CUdeviceptr, 4> device{};
+    static constexpr unsigned char kPadding = 0xa5;
+
+    int planes() const { return alpha ? 4 : 2; }
+    int rows(int p) const { return p & 1 ? (height + (1 << format.sub_y) - 1) >> format.sub_y : height; }
+    int groups(int p) const { return p & 1 ? (width + 1) / 2 : width; }   // lane groups per row
+    int lanes(int p) const { return p == 1 ? 2 : 1; }
+    int maxCode() const { return (1 << format.depth) - 1; }
+    int black(int p) const { return (p ? 128 : 16) << (format.depth - 8); }
+
+    Surface(const Format &f, int w, int h, bool with_alpha)
+        : format(f), width(w), height(h), pitch((w * f.bytes + 63) / 64 * 64 + 64), alpha(with_alpha) {
+        for (int p = 0; p < planes(); ++p) {
+            host[p].assign(size_t(pitch) * rows(p), kPadding);
+            check(cuMemAlloc(&device[p], host[p].size()), "allocate surface plane");
+        }
+        upload();
+    }
+    ~Surface() { for (auto pointer : device) if (pointer) cuMemFree(pointer); }
+    Surface(const Surface &) = delete;
+    Surface &operator=(const Surface &) = delete;
+
+    int code(int p, int x, int y, int c = 0) const {
+        return decode(&host[p][size_t(y) * pitch + (x * lanes(p) + c) * format.bytes], format);
+    }
+    void set(int p, int x, int y, int c, int value) {
+        unsigned char *at = &host[p][size_t(y) * pitch + (x * lanes(p) + c) * format.bytes];
+        if (format.bytes == 1) { *at = static_cast<unsigned char>(value); return; }
+        const uint16_t word = uint16_t(value << format.shift);
+        std::memcpy(at, &word, 2);
+    }
+    /// fill(plane, x, y, lane) for every sample, then upload.
+    template <class Fill> void fill(const Fill &value) {
+        for (int p = 0; p < planes(); ++p)
+            for (int y = 0; y < rows(p); ++y)
+                for (int x = 0; x < groups(p); ++x)
+                    for (int c = 0; c < lanes(p); ++c) set(p, x, y, c, value(p, x, y, c));
+        upload();
+    }
+    void noise(std::mt19937 &rng) {
+        fill([&](int, int, int, int) { return int(rng() % (maxCode() + 1)); });
+    }
+    void upload() {
+        for (int p = 0; p < planes(); ++p) check(cuMemcpyHtoD(device[p], host[p].data(), host[p].size()), "upload surface");
+    }
+    /// Reads the planes back; the padding beyond each row must be as it was.
+    void download() {
+        check(cuCtxSynchronize(), "render");
+        for (int p = 0; p < planes(); ++p) {
+            check(cuMemcpyDtoH(host[p].data(), device[p], host[p].size()), "download surface");
+            for (int y = 0; y < rows(p); ++y)
+                for (int byte = groups(p) * lanes(p) * format.bytes; byte < pitch; ++byte)
+                    if (host[p][size_t(y) * pitch + byte] != kPadding)
+                        throw std::runtime_error("the kernel wrote beyond a surface's width");
+        }
+    }
+    bool sameAs(const Surface &o) const {
+        for (int p = 0; p < planes(); ++p) if (host[p] != o.host[p]) return false;
+        return true;
+    }
+};
+
+using avp::mixer::RectViewport;
+
+// Only where the translation unit compiled the alpha entries (AVP_RECT_ENTRIES): the older tests ask
+// for the canvas group alone, the module they always loaded.
+#if AVP_RECT_ENTRIES & AVP_RECT_ENTRIES_ALPHA
+// One launch of `kernel` drawing `layers` into `out`, as CudaRectDraw issues it: over `view` when
+// given (the kernel's canvas is the viewport, the table relative to it), with the slot after the
+// layers naming the alpha planes for a flatten (`out` has them and the kernel is
+// composite_planes_flatten or _lean) and empty otherwise; `keep` as AvpRectAlphaOut's. The table is
+// uploaded once; run() only launches.
+struct Launch {
+    Kernel kernel = nullptr;
+    Surface *out = nullptr;
+    CUdeviceptr table = 0;
+    int n = 0, transfer = 2;
+    RectViewport v;
+
+    Launch(Kernel k, Surface &surface, std::vector<AvpRectLayer> layers, int transfer_ = 2, const RectViewport *view = nullptr,
+           int keep = 0)
+        : kernel(k), out(&surface), n(int(layers.size())), transfer(transfer_),
+          v(view ? *view : RectViewport{0, 0, surface.width, surface.height}) {
+        const Format &f = surface.format;
+        for (auto &layer : layers) layer = avp::mixer::viewportLayer(layer, v, 1, f.sub_y);
+        layers.emplace_back();
+        AvpRectAlphaOut slot{};
+        if ((kernel == composite_planes_flatten || kernel == composite_planes_flatten_lean) && surface.alpha) {
+            slot.dst[0] = surface.device[2] + size_t(v.y) * surface.pitch + size_t(v.x) * f.bytes;
+            slot.dst[1] = surface.device[3] + size_t(v.y >> f.sub_y) * surface.pitch + size_t(v.x >> 1) * f.bytes;
+            slot.pitch[0] = slot.pitch[1] = surface.pitch;
+        }
+        slot.keep = keep;   // AvpRectAlphaOut::keep; only the entries that draw alpha read it
+        std::memcpy(&layers[n], &slot, sizeof(slot));
+        check(cuMemAlloc(&table, layers.size() * sizeof(AvpRectLayer)), "allocate table");
+        check(cuMemcpyHtoD(table, layers.data(), layers.size() * sizeof(AvpRectLayer)), "upload table");
+    }
+    ~Launch() { if (table) { cuCtxSynchronize(); cuMemFree(table); } }
+    Launch(const Launch &) = delete;
+    Launch &operator=(const Launch &) = delete;
+
+    void run() const {   // not synchronized
+        const Format &f = out->format;
+        auto *y = reinterpret_cast<unsigned char *>(out->device[0]) + size_t(v.y) * out->pitch + size_t(v.x) * f.bytes;
+        auto *uv = reinterpret_cast<unsigned char *>(out->device[1]) + size_t(v.y >> f.sub_y) * out->pitch + size_t(v.x >> 1) * 2 * f.bytes;
+        // As CudaRectDraw::launch: the planes in gridDim.z, in interleaved rows for the full filter
+        // entry, and in two launches for the flatten pair.
+        const bool interleaved = interleavedKernel(kernel), per_plane = kernel == composite_planes_flatten;
+        const dim3 grid((v.w + 32 * AVP_RECT_PX - 1) / (32 * AVP_RECT_PX),
+                        interleaved ? avp_rect_interleaved_rows(v.h, f.sub_y) : (v.h + 7) / 8, interleaved || per_plane ? 1 : 2),
+            block(32, 8);
+        const int scale = 1 << (f.depth - 8);
+        for (Kernel entry : {kernel, per_plane ? Kernel(composite_planes_flatten_chroma) : nullptr})
+            if (entry)
+                entry<<<grid, block, (size_t(n) + 31) / 32 * sizeof(unsigned)>>>(
+                    reinterpret_cast<const AvpRectLayer *>(table), n, y, out->pitch, uv, out->pitch, v.w, v.h, (v.w + 1) / 2,
+                    (v.h + (1 << f.sub_y) - 1) >> f.sub_y, f.bytes, f.shift, scale, 1, f.sub_y, 16 * scale, 128 * scale, transfer,
+                    100.f, 1000.f);
+    }
+};
+
+static void compose(Kernel kernel, Surface &out, const std::vector<AvpRectLayer> &layers, int transfer = 2,
+                    const RectViewport *view = nullptr, int keep = 0) {
+    Launch(kernel, out, layers, transfer, view, keep).run();
+}
+
+#endif   // AVP_RECT_ENTRIES_ALPHA
+
+struct Box { int x, y, w, h; };
+
+// A layer of `source` in the canvas's own format, crop to destination in luma pixels (all even):
+// an alpha layer (AVP_RECT_KIND_YUVA) when `blend` and the source has alpha planes, else YUV.
+static AvpRectLayer surfaceEntry(const Surface &source, Box crop, Box dst, bool blend, float opacity = 1.f,
+                                 int filter = AVP_RECT_FILTER_BILINEAR, float param = 0.f) {
+    AvpRectLayer out{};
+    const bool alpha = blend && source.alpha;
+    out.kind = alpha ? AVP_RECT_KIND_YUVA : AVP_RECT_KIND_YUV;
+    out.src_bytes = source.format.bytes;
+    out.src_shift = source.format.shift;
+    out.mul = alpha ? opacity : 1.f;
+    out.filter = filter;
+    out.filter_param = param;
+    for (int p = 0; p < 2; ++p) {
+        const int sub = p ? source.format.sub_y : 0;
+        out.src[p] = source.device[p];
+        out.src_pitch[p] = source.pitch;
+        if (alpha) { out.alpha_src[p] = source.device[2 + p]; out.alpha_pitch[p] = source.pitch; }
+        out.sx[p] = crop.x >> p; out.sy[p] = crop.y >> sub; out.sw[p] = crop.w >> p; out.sh[p] = crop.h >> sub;
+        out.dx[p] = dst.x >> p; out.dy[p] = dst.y >> sub; out.dw[p] = dst.w >> p; out.dh[p] = dst.h >> sub;
+    }
+    return out;
+}
+
+// Packed 8-bit RGBA (r, g, b, a in that byte order), linear memory.
+struct Rgba {
+    int width, height, pitch;
+    bool premultiplied;
+    std::vector<unsigned char> host;
+    CUdeviceptr device = 0;
+    /// fill(x, y, rgba) writes straight colour and alpha; premultiplied storage is derived from it.
+    template <class Fill> Rgba(int w, int h, bool premul, const Fill &fill)
+        : width(w), height(h), pitch(w * 4 + 64), premultiplied(premul), host(size_t(pitch) * h, 0xee) {
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                unsigned char *px = &host[size_t(y) * pitch + x * 4];
+                fill(x, y, px);
+                if (premul) for (int c = 0; c < 3; ++c) px[c] = static_cast<unsigned char>((px[c] * px[3] + 127) / 255);
+            }
+        check(cuMemAlloc(&device, host.size()), "allocate rgba");
+        check(cuMemcpyHtoD(device, host.data(), host.size()), "upload rgba");
+    }
+    ~Rgba() { if (device) cuMemFree(device); }
+    Rgba(const Rgba &) = delete;
+    Rgba &operator=(const Rgba &) = delete;
+};
+
+// A packed layer, as CudaRectDraw::fillTableEntry builds it on a semiplanar canvas: any position.
+static AvpRectLayer rgbaEntry(const Rgba &source, Box crop, Box dst, const Format &canvas, bool blend, float opacity = 1.f,
+                              int filter = AVP_RECT_FILTER_BILINEAR) {
+    AvpRectLayer out{};
+    out.kind = blend ? AVP_RECT_KIND_RGBA : AVP_RECT_KIND_RGB;
+    out.src[0] = source.device;
+    out.src_pitch[0] = source.pitch;
+    out.step = 4; out.r_off = 0; out.g_off = 1; out.b_off = 2; out.a_off = 3;
+    out.premultiplied = source.premultiplied;
+    out.mul = blend ? opacity : 1.f;
+    out.filter = filter;
+    out.sx[0] = crop.x; out.sy[0] = crop.y; out.sw[0] = crop.w; out.sh[0] = crop.h;
+    out.dx[0] = dst.x; out.dy[0] = dst.y; out.dw[0] = dst.w; out.dh[0] = dst.h;
+    const int bh = 1 << canvas.sub_y;
+    out.dx[1] = dst.x >> 1; out.dy[1] = dst.y >> canvas.sub_y;
+    out.dw[1] = (dst.x + dst.w + 1) / 2 - out.dx[1]; out.dh[1] = (dst.y + dst.h + bh - 1) / bh - out.dy[1];
+    return out;
+}
+
+// Turns `layer` (a surfaceEntry or rgbaEntry) into the transformed layer CudaRectDraw builds from
+// `t`, a compositor_affine.hpp LayerTransform; a template so that only tests that transform need
+// that header. `canvas` and `source_sub_y` give the planes' subsampling.
+template <class Transform>
+static void makeAffine(AvpRectLayer &layer, const Transform &t, const Format &canvas, int source_sub_y) {
+    const bool packed = layer.kind >= AVP_RECT_KIND_RGB;
+    layer.affine = 1;
+    for (int p = 0; p < (packed ? 1 : 2); ++p) {
+        const auto plane = affinePlane(t, p, p ? canvas.sub_y : 0, p, p ? source_sub_y : 0);
+        if (!plane) throw std::runtime_error("a transformed test layer has no bounds");
+        layer.sx[p] = plane->taps.x; layer.sy[p] = plane->taps.y; layer.sw[p] = plane->taps.w; layer.sh[p] = plane->taps.h;
+        layer.dx[p] = plane->bounds.x; layer.dy[p] = plane->bounds.y; layer.dw[p] = plane->bounds.w; layer.dh[p] = plane->bounds.h;
+        std::copy(plane->m, plane->m + 6, layer.m[p]);
+        std::copy(plane->edge, plane->edge + 4, layer.edge[p]);
+        std::copy(plane->aa, plane->aa + 2, layer.aa[p]);
+        std::copy(plane->footprint, plane->footprint + 2, layer.footprint[p]);
+    }
+    if (!packed) return;
+    const int bh = 1 << canvas.sub_y;
+    layer.dx[1] = layer.dx[0] >> 1; layer.dy[1] = layer.dy[0] >> canvas.sub_y;
+    layer.dw[1] = (layer.dx[0] + layer.dw[0] + 1) / 2 - layer.dx[1];
+    layer.dh[1] = (layer.dy[0] + layer.dh[0] + bh - 1) / bh - layer.dy[1];
+}
+
+// `layer`, authored on a canvas, as the same layer of a canvas whose origin is at (ox, oy) of the
+// first (both even): destinations move by the offset and a transformed layer's map still gets the
+// positions it was computed for (AvpRectLayer::origin), so the two draw the same samples.
+static AvpRectLayer movedBy(AvpRectLayer layer, int ox, int oy, int sub_y) {
+    return avp::mixer::viewportLayer(layer, RectViewport{-ox, -oy, 0, 0}, 1, sub_y);
 }

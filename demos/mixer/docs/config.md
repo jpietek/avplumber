@@ -87,6 +87,8 @@ One source ID opens one decoder or browser window; scenes and aliases reuse it. 
 | `deinterlace` | video | default `false`: a field-coded or MBAFF (interlaced) stream. It is decoded on linear CUDA (`decode_storage` must be `cuda`: the CUDA deinterlacers read no CUarray) and `bwdif_cuda=mode=send_frame:parity=auto:deint=interlaced` runs as its source filter, so `decoded_format` is required and `filter` excluded. Frames the decoder does not flag interlaced pass unchanged. HEVC field-coded streams (half-height field pictures) are not handled |
 | `transform` | video/v210/nv12/p010 | optional geometry applied once before the source filter, color and fan-out: `{"width", "height", "fit", "crop", "sw_format"}`. The frame, or its `crop` `[x, y, w, h]`, is scaled onto a canvas of that even size by `cuda_transform`; `fit` is `contain` (default, black bars) or `stretch`. `sw_format` (`nv12`, `nv16`, `p010le`, `p210le`) is the source's own storage: raw kinds supply it, a `video` source must state it. A frame that already has the size and storage is passed on undrawn; one of lower depth is promoted, one of higher depth is an error |
 | `filter` | video/v210/nv12/p010 | optional CUDA source graph, before automatic normalization; preserve dimensions and correct output metadata |
+| `alpha` | video, ndi | `true`, or an object: the source's own alpha is kept, so a scene item with `blend` or a downstream key draws it over what is beneath. See [Alpha inputs](../../../doc/mixer.md#alpha-inputs) for the formats. A `video` source with alpha of its own (`layout` `native`) is decoded on the CPU in its codec's own layout (NVDEC drops alpha), copied once to the GPU and converted and premultiplied there; an `ndi` source's receiver is asked for BGRA. SDR only; no `filter`, `transform`, `decode_storage`, `decoded_format` or `deinterlace` (each would drop the alpha). A browser page has alpha as it is and takes no `alpha`. Object fields, all optional: `mode` (`auto`, `straight`, `premultiplied`: how the colour relates to the alpha; `auto` follows the file's tag and takes untagged frames, and NDI, as straight); `decode_threads` (`0` to `16` libavcodec threads, `0` = 4, fewer when the show's alpha clips would want more than the host's CPUs); `still` (`auto`, `true`, `false`: one picture, decoded and uploaded once and held; `auto` goes by the file name: `.png`, `.tga`, `.tif`, `.webp`...); `decoder` (`auto` or an FFmpeg decoder name). A `path` with a printf pattern (`lower_%04d.png`) is an image sequence, played and looped at the source's `fps` (the canvas rate by default). A key and fill pair is `layout: "key_fill"` (the default is `native`) with `key`: this source's `path` is the fill's file and `key` (`<path>`) the key's, whose luma is the fill's alpha. `key` is mandatory with `key_fill` and refused without it. `key_range`: `auto` (= `limited`: a key signal, 16 clear and 235 opaque at 8 bits) or `full`. `pairing`: `auto` (= `pts`: a fill frame leaves with the key frame of its own timestamp, and a frame without its partner is dropped) or `latest` (the newest key frame not later than the fill's, meant for feeds whose timestamps do not match; files should keep `pts`). `mode: "premultiplied"` declares a shaped fill, already multiplied by its key. A pair is two `video` files of one picture size, each decoded on the GPU (no CPU decode): a pair of `ndi` or `mxl` feeds and an image sequence are refused, and `decoder`, `decode_threads` and `still` do not apply. A key of another size than its fill stops the source when its first frames arrive, with an error naming both sizes |
+| `colorspace`, `color_range` | alpha video | optional: the Y'CbCr matrix (`bt709`, `smpte170m`, `bt470bg`, `smpte240m`, `bt2020nc`) and range (`tv`, `pc`) an alpha file is read with, for one that carries no tags of its own or wrong ones. Untagged files are read as BT.709 from 720 rows up and BT.601 below, limited range |
 | `filter_output_format` | custom filters | required CUDA YUV output storage, e.g. `p010le` or `p210le` |
 
 ## wipes
@@ -115,34 +117,88 @@ Starting defaults for the web UI and TUI; operator choices take precedence. Publ
 
 ## scenes
 
-Each scene has an `id` and ordered `items`; later items draw above earlier ones. Padding is black. `cover` requires a known source size.
+Each scene has an `id` and ordered `items`; later items draw above earlier ones. Padding is black. `cover` requires a known source size. A scene may also set `flatten` (below). Scene items and the items of flattened scenes are one model (`pyplumber/mixer/layer_model.py`): every field below means the same in both.
 
 | field | default | meaning |
 | --- | --- | --- |
-| `source` | — | a source id |
-| `dst` | — | `x`, `y`, `w`, `h` on the canvas |
+| `source` | — | a source id, or the id of a [flattened scene](#flattened-scenes-combos) |
+| `dst` | — | `x`, `y`, `w`, `h` on the canvas. Either this or `position`; an item of a flattened scene may give neither and then sits where that scene was authored, unscaled |
+| `position`, `scale` | — | another way to write the box: `position` (`[x, y]`) is its top-left corner and its size is the item's `crop`, else the source's declared size, times `scale` (one number, or `[x, y]`; default 1). The source's size must be known |
+| `pad` | none | a transparent margin inside the box, in pixels: one number or `{"l", "t", "r", "b"}`. The item is fitted into what is left |
 | `fit` | `"contain"` | `stretch`, `contain` (letterbox/pillarbox), `cover` (fill and crop the overflow) |
 | `blend` | `false` | honour source alpha, for example a transparent browser graphic over video; opaque sources remain opaque |
 | `crop` | whole frame | region of the source in source pixels, applied before the fit |
 | `filter` | bilinear | how the compositor resamples the item: `auto`, `bilinear`, `bicubic`, `multisample` (8 samples) or `area`, as the `filter` of a [`cuda_rect_overlay` layer](../../../doc/NODES.md#cuda_rect_overlay). `auto` picks by scale: bilinear up to 2:1 shrink, `multisample` beyond, `area` beyond 4:1, `bicubic` above 1.3x enlarge. YUV sources only: packed RGB (browser, alpha) items stay bilinear, silently for `auto`. One item with a wider filter puts that program or preview compositor's whole frame on its slower filter path. Not the source's `filter` graph. AUX multiview tiles of the scene stay bilinear |
+| `rotation`, `pivot` | 0 | degrees clockwise about `pivot` (`[x, y]` on the canvas; the box's centre when omitted) |
+| `flip_h`, `flip_v` | `false` | mirrored in its box, before the rotation |
+| `id` | — | a name for the item, unique in its scene, without `/`. `mixer.item` controls an item by it; an item without one cannot be controlled |
+| `on` | `true` | `false`: defined but not drawn until `mixer.item` turns it on |
+| `opacity` | 1 | above 0, at most 1. A blended item's alpha is weighted; an opaque item is mixed with what is beneath, which draws it through the slower transformed path while below 1 |
+
+`blend` defaults to `true` for a source declared with `alpha` and for a flattened scene: such a source is drawn for its alpha. A browser page stays opaque unless the item says `"blend": true`.
+
+Change a named item while the show runs with `mixer.item {"scene": "graphics", "item": "bug_right", "on": false}`. `fade_seconds` (default `dsk.fade_seconds`; `0` cuts) and `curve` shape the change; `{"scene", "item", "opacity": 0.6}` applies at once; `{"scene", "item", "reset": true}` returns the item to what the show says. The state belongs to the scene's item, not to an output: Program, Preview, AUX and multiview cells and a flattened scene all show it the same, and it survives takes. Nothing is rebuilt. It is not saved: a restart begins from the show document.
+
+### Flattened scenes (combos)
+
+`"flatten": true` on a scene makes the mixer render it once per frame into one picture with alpha, which can then be used under the scene's `id` wherever a source is expected: as a downstream key's `source`, as an item of another scene. Naming a scene as a key's source turns its flattening on. The scene stays an ordinary scene as well and can be taken to program.
+
+This is how several alpha inputs become one key, a combo: a lower third, a ticker and two corner bugs, each with its own position, scale, crop, rotation, flip, opacity and filter, composed together, then keyed, faded and placed as one. [config.example.json](../config.example.json) has one (`graphics`, key `GFX`).
+
+| field | default | meaning |
+| --- | --- | --- |
+| `flatten` | `false` | render the scene once per frame and share the result |
+| `size` | the items' bounds | `[width, height]`, both even: the flattened picture's own canvas, with the items' coordinates on it. Omitted, it is the rectangle of the program canvas that holds every item, and a key or item without a box draws it there unscaled. Memory and work follow this size, not the program's |
+| `label` | — | a name for control surfaces |
+| `pin` | — | `hot`: render it every frame, so a key on it shows from the very next frame. Otherwise it is rendered only while something shows it (`off` and `warm` mean the same for now) |
+
+- A flattened scene that no key and no scene uses is not rendered and costs nothing; `mixer.flat_status` lists it with `built: false`.
+- One that is used is rendered only while something shows it: a key that is on, fading or waiting for the next take, a scene in Program or Preview, an AUX or multiview cell. `mixer.flat_status` says `rendering` or `idle`, and counts the frames it drew (`renders`), handed on unchanged (`reused`) and passed idle (`idle_ticks`). While nothing in it changes (stills, a page that does not repaint) it is not drawn again. A key switched on from idle can appear one frame later than a key on a `"pin": "hot"` scene. A flattened scene that is an item of another scene is rendered every frame (`always`).
+- Its items are plain sources: a flattened scene inside a flattened scene is refused, as is a scene that contains itself (the error names the path). An unflattened scene cannot be an item of another scene yet.
+- A flattened scene is composed only where its items are, and a key shows only those rectangles, so graphics that span the frame but cover little of it cost what they cover.
+- Fading a flattened key fades the group as one graphic: where its items overlap, the lower one does not show through the upper one as it would if each were a key of its own. Per-item changes go through `mixer.item`.
+- Flatten a scene when it is used more than once per frame (a key and a scene item, several outputs) or to key several inputs as one. Used once, it costs one more pass than drawing its items directly; [doc/mixer.md](../../../doc/mixer.md#flattened-scenes) has the measurements.
+- `mixer.flatten {"scene": "graphics"}` answers whether a scene is flattened. Turning it on or off while the show runs is planned; until then the setting is applied when the show starts.
+
 
 ## dsk
 
-Up to four browser keys over the finished program. `feed: "clean"` omits them. Keys count as sources and stay subscribed while off. Change a key with `mixer.dsk {"key": "bug", "on": true}`. The first table describes the DSK block; the second describes each entry in `keys`.
+Downstream keys over the finished program. `feed: "clean"` omits them. A key is a layer of any source with alpha (a browser page, a source declared with `alpha`, an NDI source with alpha, a flattened scene: a combo), placed and transformed with every option a [scene item](#scenes) has. There is no fixed number of keys: the keyer composes only the rectangles its keys cover, and the show is checked against a cost budget instead (below). Change a key with `mixer.dsk {"key": "bug", "on": true}`. The first table describes the DSK block; the second describes each entry in `keys`.
 
 | field | default | meaning |
 | --- | --- | --- |
 | `fade_seconds` | `0.4` | initial shared ALL key rate, 0 to 10 seconds; `0` cuts. Keys start by following ALL |
 | `fade_curve` | `"linear"` | easing of a key fade, the same presets as `control.fade_curve` |
-
+| `sources` | every source with alpha | the keyer's pool: the sources a key may be switched to while the show runs (`mixer.dsk {"key", "source"}`). The keys' own sources join it. Naming a flattened scene here builds it, so a key can switch to it |
+| `max_keys` | `16`, or the number of keys | key slots the show may use, up to 254 |
+| `budget_ms` | a tenth of the frame period | what the keys, all on at once, may cost the GPU a frame |
+| `gpu_factor` | `3` | the show's GPU against the RTX 5080 the cost model was measured on (an L4: about 3) |
 
 | field | default | meaning |
 | --- | --- | --- |
 | `id` | — | unique key name, used by `mixer.dsk` and the control page |
-| `source` | — | a **browser** source id; its alpha is always kept. Scenes may use the same source |
-| `dst` | whole canvas | `x`, `y`, `w`, `h` on the canvas; the window is scaled into it |
+| `source` | — | a source with alpha (a browser page, a source declared with `alpha`), or a scene id: the scene is then [flattened](#flattened-scenes-combos) and keyed as one, a combo. Two keys may name the same source; it is rendered and subscribed once |
+| `dst` | whole canvas; a flattened scene: where it was authored | `x`, `y`, `w`, `h` on the canvas, or `position` with an optional `scale`. A flattened scene keyed unscaled is moved to even coordinates |
+| `fit`, `crop`, `pad`, `rotation`, `pivot`, `flip_h`, `flip_v`, `filter`, `opacity` | as a scene item's; `fit` `"stretch"` | the shared layer options. `opacity` multiplies the key's fade |
+| `label` | the id | the key's name on the control page |
 | `on` | `false` | on air at start |
-| `bounded` | `false` | compose only this key's rectangle instead of the whole canvas, while every key on air is `bounded`; for a key that fills a known part of the picture, such as a lower third |
+| `bounded` | — | accepted and ignored: every key is composed within its rectangle while that is cheaper than the whole canvas (the same picture) |
+
+**Budget.** The show is refused when the keys, all on, are estimated above `budget_ms`, naming the estimate and the biggest keys; a show of four keys or fewer (valid before the budget) builds with a warning instead. The estimate is in megapixels, so a 4K canvas costs four times 1080p: per key its rectangle's area (a combo: the area its items cover) times a cost per megapixel by how the source is sampled, more when scaled or filtered, times `gpu_factor` (`pyplumber/mixer/key_budget.py`; numbers in [doc/mixer.md](../../../doc/mixer.md#downstream-keyer)). Twenty corner bugs fit where four full-frame pages may not. The control page's settings carry the estimate (`dsk_budget`).
+
+### Switching a key's source and placing it
+
+```text
+mixer.dsk {"key":"lower_third","source":"graphics"}
+mixer.dsk {"key":"lower_third","source":"clip_2","swap":"cut"}
+mixer.dsk {"key":"bug","dst":{"x":1700,"y":40,"w":160,"h":90},"fit":"contain"}
+mixer.dsk {"key":"bug","position":[1700,40],"scale":0.5,"crop":null}
+mixer.dsk {"key":"bug","label":"Sponsor"}
+```
+
+A key switched to another source on air keeps showing the old one until the new one has a frame for the program tick, at most `timeout_ms` (default 1000, at most 5000); then it switches anyway and its status shows `available: false`. `"swap":"cut"` switches on the next frame. A key that is off switches at once. Where the key is drawn moves with the source when it depends on it (with `position` and `scale` the key takes the new source's size; with fit `cover` its crop follows the new source's shape): the key moves on the frame that shows the new source. A source must be in the keyer's pool; a scene that is not built as a key source is refused with that reason. Layer fields replace the key's own (`dst` replaces `position` and `scale`; `null` removes a `crop` or `pad`). These changes are not saved to the show: Setup is where keys are kept. A key whose source sends frames the canvas cannot draw shows its reason as `error` in `mixer.dsk_status`; the program goes on.
+
+A combo key lists its named items in `mixer.dsk_status` (`items`, with `on`); `mixer.item {"scene":"graphics","item":"bug_right","on":false}` takes one out of the combo without touching the key or the graph.
 
 ### Runtime key rates and takes
 
@@ -221,6 +277,16 @@ Each bus has an `id`, layouts, scene assignments and Janus renditions (`port`, o
   frame rate, and it does not take `v210` or browser sources.
 - **The mixer sends 4:2:0 to NVENC.** The `nv16` and `p210le` canvases preserve 4:2:2 through compositing. Each H.264 or HEVC rendition converts to 4:2:0 on the GPU.
 - **HLG and PQ need a 10-bit canvas.** Browser pages are SDR only.
+- **Alpha sources are SDR graphics, decoded on the CPU** (but for key and fill pairs, which take two GPU decoder
+  sessions instead). Their layouts are packed 8-bit RGB(A) (`rgba`, `bgra`,
+  `argb`, `abgr`) and planar Y'CbCr with alpha (`yuva420p`, `yuva422p`, `yuva444p` at 8 to 16 bits); 16-bit RGBA,
+  gray with alpha, planar GBRA and float (16-bit PNG, CineForm, UT Video, EXR) and paletted PNG play through
+  a fallback that converts each frame to RGBA on the CPU first (more CPU per source; `mixer.alpha_status`
+  shows `layout: "fallback"`). A key and fill pair is two video files: a pair of live feeds (NDI, MXL) is not
+  supported. WebM VP8/VP9 alpha needs an
+  FFmpeg with libvpx (`alpha.decoder: "libvpx-vp9"`). Converted sources are stored as 8-bit premultiplied BGRA
+  (`canvas.alpha_layer`, default `bgra`), so a 10- or 12-bit ProRes 4444 loses its extra bits; `yuva` stores them
+  in the canvas's own format with alpha planes, which this build's compositors draw without their alpha.
 
 More than 256 pads and runtime source addition are not supported.
 

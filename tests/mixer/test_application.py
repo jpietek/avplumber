@@ -218,7 +218,7 @@ def test_an_alpha_source_reaches_the_canvas_as_straight_rgba(native_boundary):
     assert "codec_map" not in opaque and "hwaccel_only_for_codecs" not in opaque
     # Uploaded after the chain's pacing, so seeks still reach the decoder.
     upload = nodes["alpha_upload_0"]
-    assert upload["graph"] == "format=rgba,hwupload_cuda" and upload["hwaccel"] == "mixer_gpu"
+    assert upload["graph"] == "format=rgba,hwupload_cuda=pinned=1" and upload["hwaccel"] == "mixer_gpu"
     assert upload["src"] == "input_0_realtime" and "filter_0" not in nodes
     assert app.input_edges[0] == "input_0_rgba"
     (cam,) = [s for s in app.mixer._sources if s.name == "cam"]
@@ -286,16 +286,18 @@ def test_an_ndi_source_is_received_converted_to_nv12_and_uploaded(native_boundar
     assert cam.pixel_format == "nv12" and not cam.packed_rgb
     assert "realtime_audio_0" in nodes
     assert upload["storage"] == "nv12" and live["real_pixel_format"] == "nv12"
-    # With alpha (graphics): BGRA on the GPU whatever the sender delivers, straight alpha, composited
-    # as packed RGB like a browser page, the guard declaring that format.
+    # With alpha (graphics): the receiver is asked for BGRA whatever the sender delivers, the device
+    # premultiplies it, and it is composited as packed RGB like a browser page, the guard declaring
+    # that format.
     keyed = build_application(ndi_show({**ndi, "alpha": True}), api=fake_api_with(native_boundary))
     nodes = {n.parameters["name"]: n.parameters for n in keyed.avp.nodes}
-    upload = nodes["ndi_upload_0"]
-    assert (upload["type"], upload["storage"], upload["dst"]) == ("packed_to_cuda", "bgra", "input_0_bgra")
+    assert nodes["input_0"]["options"] == {"wait_sources": "5", "extra_ips": "127.0.0.1", "color_format": "bgra"}
+    upload = nodes["alpha_upload_0"]
+    assert (upload["type"], upload["storage"], upload["dst"]) == ("host_to_cuda", "bgra", "input_0_bgra")
     live = next(n for n in nodes.values() if n.get("dst") == nodes["mixer_otm_cam"]["src"])
     assert live["type"] == "assume_video_format" and live["ignore_eof"] and live["real_pixel_format"] == "bgra"
     (cam,) = [s for s in keyed.mixer._sources if s.name == "cam"]
-    assert cam.packed_rgb and not cam.premultiplied_alpha and cam.pixel_format == "bgra" and not cam.color_tagged
+    assert cam.packed_rgb and cam.premultiplied_alpha and cam.pixel_format == "bgra" and not cam.color_tagged
     for bad, match in (({"color": "hlg"}, "SDR only"), ({"name": None}, "needs name"), ({"width": None}, "width"),
                        ({"extra_ips": 1}, "extra_ips")):
         with pytest.raises(config.ConfigError, match=match):

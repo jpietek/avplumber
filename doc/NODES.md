@@ -1198,6 +1198,68 @@ first. Timestamps, metadata and side data pass through. It needs a `HAVE_NVCC=1`
 `stats` (`node.object.get`): `frames`, the last picture's `copy_us` and `upload_us`, and the
 `pixel_format` that arrives.
 
+### `host_to_cuda`
+
+Frames with alpha in host memory as the mixer's alpha layer on a CUDA device. A frame in the layout
+its decoder made it is copied once, as it is, into page-locked host memory; the device takes it
+from there and one kernel pass converts and premultiplies it. No CPU converts a sample. The layouts
+it reads: packed 8-bit RGB(A) in any byte order (`rgba`, `bgra`, `argb`, `abgr` and their opaque
+twins), planar Y'CbCr with or without alpha (4:2:0, 4:2:2, 4:4:4 at 8 to 16 bits, either byte
+order: ProRes 4444's `yuva444p12le`, libvpx's `yuva420p`...), semiplanar Y'CbCr and packed 8-bit
+4:2:2. A frame in any other layout stops the node with an error naming its pixel format, at
+creation when the node upstream knows the format by then: this node never converts on the CPU.
+Timestamps, metadata and side data pass through; the frames leave tagged premultiplied. It needs a
+`HAVE_NVCC=1` build. `packed_to_cuda` is the node for sources shown as video, without alpha.
+
+-   `src`, `dst` (string) - mandatory, video frame edges
+-   `hwaccel` (string, name of instance-shared object) - mandatory, a CUDA device
+-   `storage` (string) - what the frames are:
+    -   `bgra` (default): 8-bit premultiplied BGRA. Frames without alpha become opaque; alpha 0
+        stores zeros, whatever colour the file keeps there.
+    -   `yuva`: `canvas_format` with its Y and CbCr premultiplied over video black and an alpha and
+        a chroma alpha plane in `data[2]` and `data[3]` (`src/nodes/hwaccel/yuva_frame.hpp`).
+-   `alpha_mode` (string) - `auto` (default: as each frame is tagged, straight without a tag),
+    `straight` or `premultiplied`: whether the frames' colour is still to be multiplied by their alpha.
+-   `canvas_format` (string), `canvas_color` (string) - `yuva`: `nv12`, `nv16`, `p010le` or `p210le`,
+    and `sdr` (default), `hlg` or `pq` (10-bit formats), which SDR graphics are converted to.
+-   `source_color` (object) - `colorspace` and `color_range` the frames' Y'CbCr is read with
+    instead of their own tags (untagged: BT.709 from 720 rows up, BT.601 below; limited range).
+-   `source` (string) - whose frames these are, for the error that names an unreadable format.
+-   `frame_color` (object) - colour tags to stamp on the frames, as `raw_video_file_cuda`'s.
+
+`stats` (`node.object.get`): `frames`, the last picture's `copy_us`, `upload_us` and `convert_us`,
+the `pixel_format` that arrives, the `storage`, the `alpha_mode` and `premultiplied_source` (the
+last frame's). `conversion` (`node.object.set`): `{"alpha_mode": ...}` from the next frame on.
+
+### `cuda_alpha_layer`
+
+A key and fill pair as one alpha layer: two inputs of GPU-decoded video, the fill and the key,
+whose luma is the fill's alpha, become the frames `host_to_cuda` makes of a picture with alpha of
+its own. Neither is decoded on the CPU or uploaded: one kernel pass reads both decoded frames where
+they are. The fill is any semiplanar or planar Y'CbCr layout (`nv12`, `p010le`...), the key any
+whose luma is a plane of its own; both are CUDA frames with device pointers (not CUarray-backed)
+of one size. A frame whose partner never comes is dropped and counted, so a key never slides
+against its fill. Timestamps, metadata and side data are the fill's. It needs a `HAVE_NVCC=1` build.
+
+-   `src` (list of 2 strings) - mandatory: the fill's edge, then the key's
+-   `dst` (string) - mandatory, video frame edge
+-   `hwaccel` (string, name of instance-shared object) - mandatory, a CUDA device
+-   `fps` (string) - mandatory, the pair's frame rate (`50`, `60000/1001`)
+-   `pairing` (string) - `pts` (default): a fill frame leaves with the key frame of its own
+    timestamp and no other, for two files paced by one clock. `latest`: with the newest key frame
+    not later than it, for two live feeds.
+-   `tolerance` (float, seconds) - how far apart two timestamps of one instant may be; half a frame
+    of `fps` by default. `max_skew` (int, default 2) - frames a side may wait for the other.
+-   `key_range` (string) - `limited` (default: a key signal, 16 clear and 235 opaque at 8 bits) or `full`.
+-   `alpha_mode` (string) - `premultiplied` for a shaped fill (already multiplied by its key);
+    `auto` and `straight` multiply it.
+-   `storage`, `canvas_format`, `canvas_color`, `source_color`, `source`, `frame_color` - as `host_to_cuda`'s.
+
+`stats` (`node.object.get`): `frames`, `convert_us`, `storage`, `pixel_format` and `key_format`,
+`alpha_mode` and `pairing`: `paired`, `dropped_fill`, `dropped_key`, `waiting_key`, `waiting_fill`,
+`resets` (timestamps went back), `skew_max_us`, `held_fill` and `held_key`. `conversion`
+(`node.object.set`): as `host_to_cuda`'s.
+
 ### `ipc_audio_source`
 
 Get audio frames from named pipe. See `src/nodes/ipc_audio_source.cpp` for header structure. Header must be followed by interleaved audio samples.

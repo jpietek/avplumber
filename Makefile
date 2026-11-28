@@ -224,7 +224,14 @@ endif
 ifeq ($(HAVE_CUDA)$(HAVE_NVCC),11)
 NODES_SRC += $(SRCDIR)/nodes/hwaccel/cuda_to_v210.cpp
 NODES_SRC += $(SRCDIR)/nodes/hwaccel/packed_to_cuda.cpp
+NODES_SRC += $(SRCDIR)/nodes/hwaccel/host_to_cuda.cpp
+NODES_SRC += $(SRCDIR)/nodes/hwaccel/cuda_alpha_layer.cpp
 $(eval $(call ptx_kernel,$(SRCDIR)/nodes/hwaccel/v210_pack.cu,avpl_v210_pack_ptx,objs/src/nodes/hwaccel/cuda_to_v210.o objs/src/nodes/hwaccel/raw_video_file_cuda.o objs/src/nodes/hwaccel/packed_to_cuda.o))
+objs/$(SRCDIR)/nodes/hwaccel/v210_pack.ptx: $(SRCDIR)/nodes/hwaccel/pack_helpers.cuh
+# host_to_cuda and cuda_alpha_layer (the mixer's alpha inputs): any decoder's
+# layout, or a key and fill pair, to the alpha layer.
+$(eval $(call ptx_kernel,$(SRCDIR)/nodes/hwaccel/alpha_convert.cu,avpl_alpha_convert_ptx,objs/src/nodes/hwaccel/host_to_cuda.o objs/src/nodes/hwaccel/cuda_alpha_layer.o))
+objs/$(SRCDIR)/nodes/hwaccel/alpha_convert.ptx: $(SRCDIR)/nodes/hwaccel/alpha_convert_table.h $(SRCDIR)/nodes/hwaccel/pack_helpers.cuh $(SRCDIR)/nodes/hwaccel/graphic_color.h
 # CudaPinnedUploader's unpack of packed pictures: v210, which raw_video_file_cuda offers as
 # pixel_format v210, and UYVY and RGB, which is all packed_to_cuda does.
 override CXXFLAGS += -DHAVE_V210_KERNELS=1
@@ -234,7 +241,7 @@ override LIBS_FLAGS += -lmxl
 endif
 override CXXFLAGS += -DHAVE_CUDA_RECT_SCALE=1
 $(eval $(call ptx_kernel,$(SRCDIR)/nodes/hwaccel/cuda_rect_scale.cu,avpl_rect_scale_ptx,objs/src/nodes/hwaccel/cuda_rect_draw.o))
-objs/$(SRCDIR)/nodes/hwaccel/cuda_rect_scale.ptx: $(SRCDIR)/nodes/hwaccel/cuda_rect_table.h $(SRCDIR)/nodes/hwaccel/graphic_color.h
+objs/$(SRCDIR)/nodes/hwaccel/cuda_rect_scale.ptx: $(SRCDIR)/nodes/hwaccel/cuda_rect_table.h $(SRCDIR)/nodes/hwaccel/graphic_color.h $(SRCDIR)/nodes/hwaccel/cuda_rect_affine.cuh
 NODES_SRC += $(SRCDIR)/nodes/scene_cut/luma_diff.cpp
 NODES_SRC += $(SRCDIR)/nodes/scene_cut/hog_diff.cpp
 $(eval $(call ptx_kernel,$(SRCDIR)/nodes/scene_cut/luma_diff.cu,avpl_luma_diff_ptx,objs/src/nodes/scene_cut/luma_diff.o))

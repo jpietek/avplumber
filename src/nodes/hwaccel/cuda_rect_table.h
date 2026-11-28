@@ -36,6 +36,13 @@ static inline int avp_rect_interleaved_rows(int canvas_h, int sub_y) {
 // Below the packed kinds, so the order above holds. Drawn only by the *_filter entry points:
 // its codes need the limit to the canvas range that the entries without filters leave out.
 #define AVP_RECT_KIND_DEMOTE -1   // higher-depth semiplanar source: sample, code multiply below 1, limit
+// The mixer's alpha layer (yuva_frame.hpp): the canvas's own format, premultiplied over video
+// black, with an alpha plane per colour plane (alpha_src). Below the packed kinds like DEMOTE, and
+// drawn only by the entries for tables that hold one (composite_planes_yuva, _yuva_rgb, _flatten):
+// it is sampled like a YUV layer and blended with one multiply-add per lane,
+//   out = k + o (P - k) + (1 - o a)(acc - k),  k = 16 or 128 << (depth - 8), o = mul,
+// P and a taken with the same taps (premultiplied data interpolates linearly: no halo).
+#define AVP_RECT_KIND_YUVA -2
 
 // How a layer on a semiplanar YUV canvas is resampled, decided by the host once per layer
 // (ScaleFilter in compositor_geometry.hpp resolves `auto`). 0 is the bilinear path every kernel
@@ -97,11 +104,51 @@ struct AvpRectLayer {
     // are averaged in linear light, each texel through the sRGB transfer, and the mean goes back to
     // sRGB codes once per sample. linear_tex of an opaque RGB_TEX layer is src[1]'s counterpart: a
     // texture object over the same array that decodes sRGB before it filters
-    // (rectLinearLightTextureDesc in cuda_rect_sampler.h), 0 if there is none. The 64-bit handles
-    // come first, so the tail has no padding hole.
+    // (rectLinearLightTextureDesc in cuda_rect_sampler.h), 0 if there is none.
     unsigned long long linear_tex;
-    int linear_light;
+    int linear_light;                 // followed by a 4-byte hole: alpha_src is 8-byte aligned
+    // YUVA: the alpha plane of each pass, A (one sample per luma sample) for plane 0 and Ac (one per
+    // chroma pair) for plane 1, in the canvas luma's storage, full range. Linear memory only.
+    unsigned long long alpha_src[2];
+    // Alpha occupancy of the source frame (alpha_occupancy in cuda_rect_scale.cu): one byte per
+    // AVP_OCC_W x AVP_OCC_H source pixels, not 0 where some pixel the layer may read could show,
+    // in occ_rows rows of occ_stride bytes. 0: none, every tile of the layer's rect is drawn, as
+    // before. Only the entries that draw blended layers from linear memory without a filter read it
+    // (kFilters < 2, and the YUVA ones), never for a transformed layer: a tile whose source footprint
+    // is all 0 there draws nothing. The filter and affine entries draw every tile.
+    unsigned long long occ;
+    int alpha_pitch[2];
+    // A launch over a viewport (cuda_rect_viewport.h) hands the kernel positions relative to the
+    // viewport; a transformed layer's map m takes canvas ones. The viewport's origin per plane
+    // (x, y in lane groups), added as integers before the map so that it gives the same floats.
+    int origin[2][2];
+    int occ_stride, occ_rows;
+};
+#define AVP_OCC_W 32
+#define AVP_OCC_H 16
+
+// What the flatten entry (composite_planes_flatten) writes beside the colour planes: the coverage every layer left on each
+// luma sample (A) and on each chroma pair (Ac, compounded with the weights the chroma pass blended
+// with, which is not the mean of A where layers overlap inside one chroma block). The host stores
+// this in the table slot after the last layer, with the pointers at the launch's origin like the
+// colour planes, or zeroes when the entry draws an ordinary canvas; the entries without an alpha
+// layer never read that slot.
+// `keep`, read by every entry that draws alpha layers or an alpha canvas: 0, the launch writes every
+// tile of its canvas; k > 0, it leaves as they are the tiles that none of the layers from k - 1 on
+// reaches (after occupancy culling). 1: a flatten into a buffer that is clear there. 2: keys over a
+// canvas that already holds layer 0, the program copy. One such launch over the canvas replaces
+// a launch per rectangle, which a device runs one after another whatever their size.
+struct AvpRectAlphaOut {
+    unsigned long long dst[2];
+    int pitch[2];
+    int keep;
 };
 // The stride host, kernel and tests share (each compiles this header); a field added at the tail
-// changes it on purpose, and every one of them must then be rebuilt together.
-static_assert(sizeof(AvpRectLayer) == 1064 && offsetof(AvpRectLayer, yuv_filtered) == 1032, "AvpRectLayer layout");
+// changes it on purpose, and every one of them must then be rebuilt together. The thumbnail fields
+// keep their offsets; the alpha ones follow (contracts C6.2: append-only).
+static_assert(sizeof(AvpRectLayer) == 1120 && offsetof(AvpRectLayer, yuv_filtered) == 1032 &&
+              offsetof(AvpRectLayer, linear_light) == 1056 && offsetof(AvpRectLayer, alpha_src) == 1064 &&
+              offsetof(AvpRectLayer, occ) == 1080 && offsetof(AvpRectLayer, origin) == 1096,
+              "AvpRectLayer layout");
+// The host stores the flatten entry's AvpRectAlphaOut in the table slot after the last layer.
+static_assert(sizeof(AvpRectAlphaOut) <= sizeof(AvpRectLayer), "AvpRectAlphaOut fits a table slot");

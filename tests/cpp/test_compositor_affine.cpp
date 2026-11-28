@@ -309,6 +309,22 @@ static void entry_selection() {
                      : k.unit_taps ? CompositeEntry::YuvUnitFilter : CompositeEntry::YuvWideFilter;
             assert(compositeEntry(k, planes) == want);
         }
+        // A table with an alpha layer (yuva) takes the alpha entries whatever else it holds; an
+        // alpha canvas (alpha_out) the flatten pair. Neither changes a table without them (above).
+        for (bool affine : {false, true}) {
+            TableKinds alpha = k;
+            alpha.affine = affine;
+            alpha.yuva = true;
+            assert(compositeEntry(alpha, 1) == CompositeEntry::Packed4);
+            assert(compositeEntry(alpha, 2) == (affine || k.filter ? CompositeEntry::Flatten
+                                                 : k.rgb || k.fade ? CompositeEntry::YuvaRgb : CompositeEntry::Yuva));
+            for (bool yuva : {false, true}) {
+                alpha.yuva = yuva;
+                alpha.alpha_out = true;
+                assert(compositeEntry(alpha, 2) == (affine || k.filter ? CompositeEntry::Flatten : CompositeEntry::FlattenLean));
+                alpha.alpha_out = false;
+            }
+        }
         k.affine = true;
         assert(compositeEntry(k, 1) == CompositeEntry::Packed4);
         assert(compositeEntry(k, 2) == (!k.rgb && !k.array && !k.fade ? CompositeEntry::YuvAffine : CompositeEntry::Affine));
@@ -331,15 +347,20 @@ static void entry_selection() {
         lit.affine = true;
         assert(compositeEntry(lit, 2) == CompositeEntry::Affine);
     }
-    // The kernel reads its rows as interleaved planes in exactly these three entries.
+    // The kernel reads its rows as interleaved planes in exactly these three entries, and the flatten
+    // pair is launched per plane.
     for (CompositeEntry e : {CompositeEntry::Packed4, CompositeEntry::Yuv, CompositeEntry::YuvArray, CompositeEntry::Full,
                              CompositeEntry::Array, CompositeEntry::Opacity, CompositeEntry::OpacityArray,
                              CompositeEntry::YuvFilter, CompositeEntry::YuvArrayFilter, CompositeEntry::YuvWideFilter,
                              CompositeEntry::YuvUnitFilter,
                              CompositeEntry::Filter, CompositeEntry::RgbFilter, CompositeEntry::LinearLight,
-                             CompositeEntry::YuvAffine, CompositeEntry::Affine})
+                             CompositeEntry::YuvAffine, CompositeEntry::Affine, CompositeEntry::Yuva,
+                             CompositeEntry::YuvaRgb, CompositeEntry::Flatten, CompositeEntry::FlattenLean}) {
         assert(avp::mixer::interleavedGrid(e) == (e == CompositeEntry::Filter || e == CompositeEntry::RgbFilter ||
                                                   e == CompositeEntry::LinearLight));
+        // Only the flatten pair is two kernels, one per plane.
+        assert(avp::mixer::perPlaneGrid(e) == (e == CompositeEntry::Flatten));
+    }
 }
 
 // The texture unit's taps only on an 8-bit SDR canvas and at a shrink of 2:1 or more on both axes,

@@ -429,7 +429,7 @@ def test_hdr_422_cap_preserves_total_and_disabled_types(tmp_path, total, weights
     assert 0 < counts[2] <= 4
     assert counts[3] == 0
     assert sum(s["kind"] == "v210" for s in show["sources"]) == counts[2]
-    assert recipe["setup"]["weights"] == weights + [0, 0, 0, 0]   # the raw 4:2:0 kinds, MXL and NDI
+    assert recipe["setup"]["weights"] == weights + [0, 0, 0, 0, 0]   # the raw 4:2:0 kinds, MXL, NDI and alpha clips
 
 
 def test_four_hdr_422_inputs_can_be_used_alone():
@@ -455,7 +455,7 @@ def test_browser_cap_redistributes_without_exceeding_other_caps(weights, expecte
     # Above the capacity of a 10-bit 4:2:2 canvas at 25 fps the show is scaled down first.
     recipe = recipe_for(T4, {**DEFAULT_SETTINGS, 'source_count': 64, 'fps': 25, 'weights': weights + [0, 0]})
     capacity = min(64, source_limit(T4, 25, DEFAULT_SETTINGS['bit_depth'], DEFAULT_SETTINGS['chroma']))
-    assert [source['weight'] for source in recipe['inputs']] == source_counts(T4, capacity, weights) + [0, 0, 0, 0]
+    assert [source['weight'] for source in recipe['inputs']] == source_counts(T4, capacity, weights) + [0, 0, 0, 0, 0]
 
 
 def test_browser_only_limit():
@@ -1731,9 +1731,9 @@ def test_mxl_sources_take_raw_upload_units_up_to_the_profile_limit(tmp_path):
         recipe_for(L4, {**MXL_SHOW, "weights": [105, 0, 0, 0, 36, 30, 0, 17]})
     with pytest.raises(ValueError, match="MXL inputs are not available"):   # no measured limit on the T4
         recipe_for(T4, {**MXL_SHOW, "source_count": 16, "weights": [8, 0, 0, 0, 0, 0, 0, 8]})
-    # Settings saved before MXL sources have seven weights, before NDI sources eight.
-    assert recipe_for(L4, {**MXL_SHOW, "weights": [105, 0, 0, 0, 36, 47, 0]})["setup"]["weights"] == [105, 0, 0, 0, 36, 47, 0, 0, 0]
-    assert recipe_for(L4, {**MXL_SHOW, "weights": [105, 0, 0, 0, 36, 47, 0, 0]})["setup"]["weights"] == [105, 0, 0, 0, 36, 47, 0, 0, 0]
+    # Settings saved before MXL sources have seven weights, before NDI sources eight, before alpha clips nine.
+    assert recipe_for(L4, {**MXL_SHOW, "weights": [105, 0, 0, 0, 36, 47, 0]})["setup"]["weights"] == [105, 0, 0, 0, 36, 47, 0, 0, 0, 0]
+    assert recipe_for(L4, {**MXL_SHOW, "weights": [105, 0, 0, 0, 36, 47, 0, 0]})["setup"]["weights"] == [105, 0, 0, 0, 36, 47, 0, 0, 0, 0]
 
 
 def test_mxl_writers_plan_one_v210_flow_per_mxl_source_with_a_clip():

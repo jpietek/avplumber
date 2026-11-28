@@ -151,16 +151,124 @@ find the sender at besides mDNS, e.g. `"127.0.0.1"` for one on the same host. ND
 4:2:2 (UYVY), no codec NVDEC has: after pacing `packed_to_cuda` copies each packed picture once into
 page-locked memory and the device unpacks it into NV12 with the declared colour tags (a `HAVE_NVCC=1`
 build, as the mixer's are); no CPU converts it. A sender with alpha delivers BGRA instead, which the
-device converts to NV12 the same way, without its alpha. `"alpha": true` keeps it: the source's frames
-are then BGRA with straight alpha on the GPU (NDI's alpha is not premultiplied), composited as packed
-RGB like a browser page, so a scene item with `blend` or a downstream key draws the graphics over what
-is beneath; frames such a sender delivers without alpha become opaque. A sender that changes between
-the two restarts the source. Pictures that queue up in front of pacing (a show's slow
+device converts to NV12 the same way, without its alpha. `"alpha": true` keeps it (see
+[Alpha inputs](#alpha-inputs)): the receiver is then asked for BGRA whatever the sender delivers
+(`color_format=bgra`), so a sender that changes between frames with and without alpha no longer
+restarts the source, and the device premultiplies the frames (NDI's alpha is straight); frames such a
+sender delivers without alpha become opaque. Pictures that queue up in front of pacing (a show's slow
 start) are dropped, not kept: the source would stay that far behind, and its receiver lose pictures
 (not yet for a source with `has_audio`, whose audio node would share the rule). `has_audio` takes its audio into
 the show like a video file's. The source never loops; when the sender is lost the chain restarts, and an
 `assume_video_format` with `ignore_eof` at the declared size before its fan-out, as for MXL, keeps that
 restart's EOF from ending a program that shows only NDI sources.
+
+## Alpha inputs
+
+A source with `"alpha": true` (or an `alpha` object, see `demos/mixer/docs/config.md`) keeps its own
+alpha: a scene item with `blend` draws it over what is beneath, and a downstream key can take it.
+`settings.alpha_sources` lists every such source, browser pages included, and
+`Source.has_alpha` is the one predicate for it; nothing infers alpha from a source's kind.
+
+```
+video     input -> [demux] -> dec_video (CPU, N threads) -> realtime -> host_to_cuda{storage: bgra}
+sequence  input{image2, framerate: fps} -> as video
+still     input (read once) -> dec_video -> realtime -> host_to_cuda -> assume_video_format{ignore_eof} -> repeat_last_frame
+ndi       input{libndi_newtek, color_format: bgra} -> ... -> realtime -> host_to_cuda{storage: bgra}
+fallback  input -> [demux] -> dec_video (CPU, N threads) -> realtime -> filter_video{format=rgba,hwupload_cuda}
+key+fill  input (fill) -> [demux] -> dec_video (NVDEC) -> realtime ----------------┐
+          input (key)  -> [demux] -> dec_video (NVDEC) -> realtime{master: false} ┴ cuda_alpha_layer{pairing, key_range}
+```
+
+NVDEC decodes no alpha, so libavcodec decodes a file with alpha of its own (`alpha.layout`
+`native`: the video, sequence, still and fallback chains), on `alpha.decode_threads` frame and slice
+threads (4 unless the show's alpha clips would want more than the host's CPUs). The decoder's
+frames are not converted on the CPU: `host_to_cuda` copies their planes once, as they are, into
+page-locked memory, the device takes the block in one transfer, and one kernel
+(`src/nodes/hwaccel/alpha_convert.cu`) converts and premultiplies it there. No `format=`, swscale or
+`hwupload` filter is in that chain. The upload sits behind pacing, so frames that wait are host
+memory and a seek still reaches the decoder. Measured on an RTX 5080 for 1080p ProRes 4444
+(`yuva444p12le`, 16.6 MB a frame): the copy 2 to 3 ms of one core, the transfer 0.7 ms, the
+conversion 0.03 ms of GPU time.
+
+The kernel reads any layout that libavutil's pixel format descriptor expresses as "component c of
+pixel x is `depth` bits at byte `offset + x * step` of a plane": the host fills the reader from
+`av_pix_fmt_desc_get()`, so a format is a row in a family table (`alpha_convert_table.h`) and not a
+code path. Families so far:
+
+| family | formats | from |
+| --- | --- | --- |
+| packed 8-bit RGB(A) | `rgba`, `bgra`, `argb`, `abgr`, and `rgb0`, `bgr0`, `0rgb`, `0bgr` (opaque) | QuickTime Animation (`qtrle`), PNG, TGA, NDI |
+| planar Y'CbCr with alpha | `yuva420p`, `yuva422p`, `yuva444p` at 8 to 16 bits, either byte order | ProRes 4444 and 4444 XQ (`yuva444p12le`), FFV1, libvpx |
+| packed 8-bit 4:2:2 | `uyvy422`, `yuyv422` (opaque) | an NDI sender without alpha |
+
+A file in a layout outside them still plays, through the fallback chain: swscale converts each
+frame to RGBA on the CPU and FFmpeg's `hwupload_cuda` sends it, which is what every alpha source went
+through before the native path (and the one place the mixer uses `hwupload`: only for CPU-decoded
+alpha sources the kernel cannot read). That is today: 16-bit RGBA (16-bit PNG), gray with alpha,
+planar GBRA (CineForm, UT Video), float (EXR, clamped to 0..1 as SDR) and paletted PNG. The chain is
+chosen when the show is built, from the file's pixel format as `ffprobe` tells it; a file no probe
+can read then (not there yet, no `ffprobe`) takes the fallback too. Such a source's frames are
+straight RGBA (`alpha.mode: "premultiplied"` declares them premultiplied), they are never stored as
+`yuva`, the build logs `alpha input <id>: pixel format <name> has no GPU conversion`, and
+`mixer.alpha_status` reports it with `layout: "fallback"`. `host_to_cuda` itself never converts
+on the CPU: given a layout it cannot read it stops with `alpha input <id>: pixel format <name> has no
+alpha reader (supported families: ...)`, when the node is created if the decoder knows the format
+by then.
+
+An image sequence is a `path` with a printf pattern (`lower_%04d.png`, `bug_%d.tga`): FFmpeg's
+`image2` demuxer reads the numbered pictures at the source's `fps` (the canvas rate by default),
+and the source loops and is paced like a clip. Every picture is decoded, so a long full-frame PNG
+sequence costs CPU like a clip does; a single picture is a still.
+
+What the frames become is `canvas.alpha_layer`:
+
+* `bgra` (the default): 8-bit premultiplied BGRA, SDR graphics, which the compositors' packed path
+  draws like a browser page. Alpha 0 stores zeros whatever colour the file keeps under it, so a
+  filter that reads a transparent neighbour adds no fringe.
+* `yuva`: the canvas's own storage and colour (NV12, NV16, P010 or P210; SDR, HLG or PQ) premultiplied
+  over video black, with an alpha plane and a chroma alpha plane (`yuva_frame.hpp`). 4:4:4 graphics
+  (ProRes 4444, PNG, TGA) are chroma-subsampled once, at source resolution, into the canvas's 4:2:x;
+  an upscaled YUVA graphic is therefore softer in chroma than the same graphic drawn through `bgra`.
+  The compositors of this build draw such a layer without its alpha.
+
+Every alpha frame leaves its producer tagged premultiplied. A file whose colour is already
+premultiplied (`alpha.mode: "premultiplied"`, or a frame tagged so) is not multiplied again;
+untagged frames and NDI are taken as straight. `mixer.alpha {"source": id, "mode": "straight" |
+"premultiplied" | "auto"}` switches that live, from the next frame, for a graphic whose edges look
+wrong; it is not saved, and a source on the fallback chain has only its declared mode. `mixer.alpha_status` lists the alpha sources with their decoder's pixel
+format, storage, mode and the last frame's copy, upload and conversion times.
+
+A still (`alpha.still`, by default any `.png`, `.tga`, `.tif`, `.webp`... file) is read, decoded
+and uploaded once; `repeat_last_frame` then sends the same GPU buffer at the canvas rate, so a
+consumer sees an unchanged frame. Every browser page keeps its alpha as well, whether or not a scene
+blends it when the show is built; drawn without `blend` it is opaque as before.
+
+### Key and fill pairs
+
+`"alpha": {"layout": "key_fill", "key": "<path>"}` makes one alpha source of two video files: the
+source's `path` is the fill, and the luma of the `key` file is its alpha. Neither file has alpha, so
+a GPU decodes both, like any opaque clip (two decoder sessions, counted in `settings.decode` and not in
+its `cpu_decode`): there is no CPU decode and no upload. [`cuda_alpha_layer`](NODES.md#cuda_alpha_layer)
+reads the two decoded frames where they are and one pass of the same kernel writes the alpha layer
+a file with alpha of its own becomes (`canvas.alpha_layer`, `bgra` or `yuva`), so everything
+downstream treats the pair as any other alpha source.
+
+The key must not slide against its fill, by even one frame. Both chains are therefore paced in one
+`realtime` team of their own, so the two frames of one instant leave with one timestamp, and only
+the fill's pacing re-derives the team's clock after a jump (the key's is `master: false`). The node
+pairs a fill frame with the key frame whose timestamp is within 4 ms of its own (`alpha.pairing`
+`pts`, the default) and with no other: a frame whose partner never comes is dropped and counted,
+never shown with a neighbour's key. `alpha.pairing` `latest` takes the newest key frame not later
+than the fill's instead; it is meant for feeds whose timestamps do not match, and files should
+keep `pts`. The key's luma is read as limited range (16 clear, 235 opaque at 8 bits) unless
+`alpha.key_range` is `full`, and `alpha.mode` `premultiplied` declares a shaped fill, which is not
+multiplied by its key again.
+
+Limits: two `video` files of one picture size, decoded with `decode_storage` `cuda`. A pair of NDI
+or MXL feeds and an image sequence are refused when the show file is read; a key of another size
+than its fill stops the source when its first frames arrive, with an error naming both sizes.
+`mixer.alpha_status` reports a pair with `layout: "key_fill"`, and its row also carries `key_format`
+and `pairing`, the node's counters (`paired`, `dropped_fill`, `dropped_key`...).
 
 ## MXL sources and outputs
 
@@ -778,6 +886,268 @@ sources and wipe clips in WebM decode VP8 and VP9 with libvpx (`libvpx`,
 FFmpeg's native decoders and NVDEC drop. The mixer image's FFmpeg has libvpx; with
 an FFmpeg without it such a source fails to open (`unknown codec: libvpx-vp9`)
 instead of playing opaque.
+
+## Flattened scenes
+
+A scene with `"flatten": true` (`demos/mixer/docs/config.md`, "Flattened scenes (combos)") is
+rendered by a compositor of its own, `mixer_flat_<scene>`: a `mixer_compositor` with
+`flatten: true`. It is an AUX bus in everything but its canvas: its own CUDA stream, inputs
+subscribed to the members' fan-outs (it never holds a source back), a staged `composition`, an
+output that drops rather than waits. Its frames go to `otm_<scene>` like any source's, so the
+scene slots, the keyer and the AUX buses read a flattened scene as they read a camera.
+
+**The frame** is the mixer's alpha layer (`src/nodes/hwaccel/yuva_frame.hpp`): the canvas's own
+semiplanar format and colour, premultiplied over video black, with an alpha plane per luma sample
+(A, `data[2]`) and one per chroma pair (Ac, `data[3]`). A consumer blends it with one multiply-add
+per sample and no colour maths: the packed sources inside were converted once, in the flatten
+pass. Ac is not the mean of A: where two layers overlap inside one chroma block, the coverage the
+chroma pass compounded differs from the mean of the luma alphas, and keying the scene would tint
+that block. With Ac, keying a flattened scene equals keying its items one by one up to rounding:
+at most one code where at most one soft layer covers a sample, at most three where more stack
+(`tests/cuda/test_rect_flatten.cu`).
+
+**Its own size.** The canvas is the scene's `size`, or the even rectangle of the program canvas
+that holds its items. The pass writes only the tiles its layers reach, in one launch over the canvas
+(`CudaRectDraw::drawFlatten`, `AvpRectAlphaOut::keep`), and names the rectangles they cover, merged
+so that none overlap, in the frame's `avp.alpha.rects`; a consumer that places the frame unscaled
+draws only those (`splitAlphaLayers`). A buffer remembers the rectangle of each layer it was last
+drawn with, and only those no layer covers any more are cleared before it is reused
+(`yuva_pool.hpp`).
+
+**On demand.** A flatten node draws while something takes its frames: it watches the subscriptions
+of its consumers (the keyer, AUX and thumbnail buses, other flattened scenes) and the slots' demand,
+a subscription the orchestrator switches with the scene routes (`slotDemandName`). With none
+enabled its ticks pass with no draw, no frame and no buffer; the playout goes on, so the first tick
+somebody asks for is drawn from current member frames. The keyer takes a flattened scene's frames
+only while a key of it shows, fades or waits for the next take (`demand_inputs`); a key that only
+names it costs nothing. A key switched on from idle can miss the one program frame its flatten
+node needs to start; `"pin": "hot"` on the scene draws it every tick instead. A flattened scene
+that a scene of the show draws as an item is also drawn every tick in this version (`state:
+"always"`): the first program scene's routes are set before the orchestrator publishes any. The
+keyer keeps the frames of a scene drawn every tick subscribed and held while its key is off, as
+for any other source, so that key cuts on with the next program frame.
+
+**Unchanged frames.** A tick whose layers and member pictures are those of the frame last handed
+on hands that frame on again, restamped, and draws nothing (`unchangedOutput`; `reused` in
+`mixer.flat_status`). A picture is the same when it is the same buffer, held since
+(`held_picture.hpp`): a still repeated at the canvas rate, a clip that stands, a page that did not
+repaint. A combo of stills therefore costs one draw and then only its key's blend, and the keyer
+keeps the occupancy it reduced from a picture for as long as that picture stays.
+
+**Timing.** Every compositor shares one tick grid. The flatten node draws tick N at
+`time(N) + latency - lead`, the slots at `time(N) + latency`; `lead` is a quarter of a frame,
+between 4 and 10 ms (`flatten.lead_ms`). Its frame, stamped tick N, is therefore in the
+consumers' queues before they draw tick N: a flattened scene adds no frame of latency. What it
+costs is slack: a member's frame has `lead` less time to arrive, and one that arrives in that
+window is repeated in the flattened scene where an inline layer would show it.
+The lead is host time. The keyer never waits for a key, so when the host wakes the flatten node's
+thread later than the lead, that program frame is keyed with the flattened frame before: one
+repeated frame of the key, not a lasting delay. A loaded GPU does not do this: the flatten node
+hands its frame on before the GPU has drawn it, and the consumer orders its draw after it.
+`tests/mixer/check_flatten_latency.py` checks, tick for tick, the member frames the flatten node
+and a slot drawing the same items picked, that the keyer keyed every program frame with the
+flattened frame of its own tick (`mixer_keyer`'s `sync_trace`, with `AVP_SYNC_TRACE=1`), and the
+same in the picture, with a clip whose frames carry their number. On an RTX 5080 host with 16
+CPUs: no older key frame idle or with the GPU loaded; with five busy processes per CPU, up to 7
+of about 380 program frames at 60 fps.
+
+**Kernel entries.** Only these entries draw an alpha layer, and the host sends a table there only
+when it holds one, so every other entry keeps its code and its registers:
+`composite_planes_yuva` (bilinear, beside YUV layers: a program with a flattened key),
+`composite_planes_yuva_rgb` (the same beside packed layers and faded keys) and the pair
+`composite_planes_flatten` (luma) and `composite_planes_flatten_chroma`, which draw everything,
+alpha layers under any filter or transformed included, and write A and Ac when the table names
+alpha planes. They filter a packed member (a browser page, a graphic) under area, multisample or a
+cubic as `composite_planes_rgb_filter` does, so a scene draws the same flattened as inline; like
+the affine entries they average a `linear_light` layer on its codes and take a decoder surface's
+taps exactly, without the texture unit. The pair is launched once per plane: as one entry it would be the module's largest
+function, and the memory the driver needs to compile the module on a cold cache follows that. A blended alpha layer that a
+canvas cannot draw (a packed canvas, another format, a frame that lost its alpha planes) is left
+out, counted (`yuva_unsupported` in the node's status) and logged: never drawn as an opaque box.
+That is `CudaRectDraw`'s rule. The compositor nodes refuse any YUV frame for a packed canvas
+before it: there the node fails with "input hw sw_format mismatch", for an alpha layer as for a
+camera (`tests/cuda/smoke_alpha_layer_guard.py` runs the three cases).
+
+**Item state.** `mixer.item` (`pyplumber/mixer/items.py`) turns a named item on or off, fades
+it and sets its opacity. The state is kept under `<scene>/<item>` by every `mixer_compositor`
+(object `layer_fades`, `src/mixer/primitives/layer_fades.hpp`): both scene slots, the AUX and
+thumbnail buses and the flatten nodes each hold the whole map, whether or not they draw that
+scene, and a composition change does not reset it. So an item is on or off wherever its scene is
+drawn: AUX and multiview cells follow Program. A compositor resolves the levels into each layer's
+opacity before a move or a zoom sees the layers; a named item moves exactly like an unnamed one.
+A downstream key's own on/off stays the keyer's.
+
+**What it costs.** `tests/cuda/bench_flatten.cu` on an RTX 5080 that also ran a desktop mixer
+(1080p; a ticker, a lower third and two corner bugs, packed RGBA, 17 % of the canvas; medians of
+1000 frames, one every 8 ms, the rows measured in turn):
+
+| | NV12 SDR | P010 PQ |
+|---|---|---|
+| flatten, one launch pair per content rectangle (4) | 0.052 ms | 0.121 ms |
+| flatten, one launch pair over the whole canvas | 0.043 ms | 0.085 ms |
+| flatten per rectangle with a 480x270 YUV member mid-fade | 0.063 ms | 0.133 ms |
+| key the flattened scene (program copy and its 4 rectangles) | 0.034 ms | 0.035 ms |
+| the same four graphics as four packed keys, bounded | 0.044 ms | 0.091 ms |
+
+A key on a flattened scene does no colour maths, so it costs the same on an SDR and an HDR canvas.
+Drawn that way (a launch per rectangle; one launch each is below), used once, a flattened scene
+costs about twice its items keyed one by one (flatten and key:
+0.086 ms against 0.044 ms SDR, 0.155 ms against 0.091 ms PQ): it is two passes. It pays from the
+third use on a PQ canvas (0.224 ms against 0.274 ms) and from about the fifth on an SDR one.
+Flattening is therefore the operator's choice per scene and never switched by use count; graphics
+used once, which separate keys express as well, are cheaper left as keys. Each launch costs about
+5 us whatever it draws, which is why eight small launches are not cheaper here than two over the
+canvas; on a GPU with less memory bandwidth the whole-canvas clear weighs more.
+
+The bench's p95 is the quietest of five runs: on a GPU other processes use, a frame that meets
+a foreign time slice takes about 0.1 ms longer whatever it draws, the rows of several launches
+most (the four separate keys, code this work did not touch, as much as the flatten pass).
+
+Those rows draw a launch per content rectangle, as the pass did first. A device runs the launches
+of one stream one after another, each for as long as its slowest tile takes, so several small
+launches cost their sum where one launch costs about the longest. The pass and the keyer's draw of
+a flattened key are therefore one launch each now, over the whole canvas, in which a tile no layer
+reaches (the flatten) or only the program copy reaches (the key) returns at once
+(`AvpRectAlphaOut::keep`; the picture is the same byte for byte, `tests/cuda/test_rect_flatten.cu`).
+
+`tests/cuda/bench_combo.cu` measures the combo the DSK work is judged by, four alpha inputs that are
+not browser pages, each placed its own way: a full-frame clip cropped to a lower third, a
+full-frame clip scaled 6:1 into a corner with the area filter, a still at half size rotated 12
+degrees, and a key and fill pair cropped, moved and at 70 %; 37 % of the canvas. RTX 5080 beside a
+running desktop mixer (13 to 38 % utilisation, its decoders at 37 %), medians of five paced runs of
+200 frames, before and after in the same run:
+
+| stage (median ms) | 1080p NV12 SDR | 1080p P010 PQ | 2160p NV12 SDR | 2160p P010 PQ |
+| --- | --- | --- | --- | --- |
+| the four as four keys, drawn directly (one launch over the canvas) | 0.124 | 0.144 | 0.345 | 0.496 |
+| flatten, a launch pair per rectangle (before) | 0.143 | 0.207 | 0.318 | 0.482 |
+| flatten, one launch | **0.109** | **0.128** | **0.259** | **0.398** |
+| key, program copy and 4 rectangles (before) | 0.040 | 0.041 | 0.098 | 0.119 |
+| key, program copy and one launch | **0.031** | **0.031** | **0.087** | **0.100** |
+| occupancy reduction of the flattened frame (before, every frame) | 0.010 | 0.010 | 0.032 | 0.035 |
+| flatten + key (before, with the reduction) | 0.181 | 0.250 | 0.460 | 0.643 |
+| flatten + key | **0.135** | **0.156** | **0.368** | **0.529** |
+| no member frame changed: the key alone | **0.030** | **0.030** | **0.087** | **0.101** |
+| no key shows it | 0 | 0 | 0 | 0 |
+| one more use (an AUX bus drawing it over a camera, whole canvas) | 0.032 | 0.033 | 0.115 | 0.120 |
+
+The flatten's time is about its slowest member's (1080p NV12): the 6:1 area-filtered bug alone
+takes 0.086 ms, the rotated logo 0.022 ms, the two unscaled members 0.015 and 0.020 ms. Drawing the
+unscaled members by the lean entry in a launch of their own costs more than it saves (0.139 ms);
+the pair's two planes on two streams gained 4 % in one run, within its noise, and were left on one.
+A flattened frame that names its rectangles is no longer reduced to an occupancy map: the reduction
+cost more every frame than the tiles it culled inside those rectangles.
+
+Used once with every member playing, this combo costs 0.135 ms flattened against 0.124 ms drawn
+directly (PQ 0.156 against 0.144; 2160p the same either way); from the second use the flattened
+scene is cheaper (two keys: 0.172 against 0.247 ms, three: 0.203 against 0.371 ms), and with members
+that stand it is cheaper at the first (0.030 ms). So the break-even is the second use for a combo
+of playing clips with a costly member, and the first for one of stills or of unscaled graphics;
+flattening stays the operator's choice. The four browser-page graphics of the
+table above, drawn the same way (`bench_keyer.cu`, reference B): flatten 0.024 ms (0.034 per
+rectangle), key 0.028 ms (0.036), flatten + key 0.044 ms against 0.047 ms for the four as separate
+keys; P010 PQ 0.056, 0.028 and 0.078 ms against 0.096 ms.
+
+**Not yet.** A flattened scene that a scene of the show draws as an item is drawn every tick (see
+On demand); its members stay subscribed while it is idle (`pin` `off` and `warm` are kept for a
+state that lets them go). Occupancy is not used inside the flatten pass, so a full-frame clip left
+uncropped in a combo is blended over its whole frame there. Flattened scenes nest one deep. A
+scene's flattening is applied when the show starts; `mixer.flatten` answers the setting and refuses
+a change. A raw `mixer.scene` that redefines a flattened scene reaches the slots, not the flatten
+node (`MixerGraphBuilder.set_flattened_layers` is the path, members fixed at build).
+
+## Downstream keyer
+
+The keyer (`mixer_keyer`, `pyplumber/mixer/dsk.py`) is one compositor pass over the finished
+program, clocked by it: each program frame is drawn at once over every key's newest frame for its
+tick, so keys add no latency and never stall the program. With no key visible the frame passes
+through with no GPU work.
+
+**Key slots over a pool of sources.** The keyer subscribes once per source a key may draw (its
+pool, `dsk.sources`, by default every source with alpha), as an AUX bus subscribes once per
+source, and keeps subscribed exactly the sources some key names. A key is a layer (a slot) that
+names one pool input (`key_sources`), so two keys may share a source and a flattened scene used by
+several keys renders once. Inputs are 0 the program, 1..P the pool, P+1 the fade to black; layers
+and mask bits are 0 the program, 1..K the keys in show order, K+1 the fade to black, so every
+fade, take and Next Transition mask is per key whatever it draws. `mixer.dsk {"key", "source"}`
+switches a key's input (`key_slots.hpp`): on air, the old source stays until the new one has a
+frame for the tick, at most `timeout_ms`, so no output frame lacks the key. Each key's layer is the
+shared layer model's (`layer_model.py`), its opacity its envelope times the item's. Where a key is
+drawn may depend on its source (position and scale take the source's size, fit `cover` its crop, a
+flattened scene's 1:1 copy an even place), so a switch that changes the key's row carries it
+(`key_sources` `layer`) and the keyer draws the new row from the frame it draws the new source; a
+geometry change sent while a swap waits joins that swap. No frame shows one source in the other's place. A key frame the
+canvas cannot draw is dropped and reported on the key (`error`); only a bad program frame stops the
+keyer. A source's queue is 6 frames, 2 for a flattened scene, whose pool is small.
+
+**Cost follows what is visible.** Every key is composed within its rectangles over a copy of the
+program while they cover under 60 % of the canvas, in up to `min(16, K + 1)` launches whose tables
+hold only the layers that reach them; a frame with a flattened key in one launch over the copy
+that leaves the tiles only the program reaches, however many rectangles (see Flattened scenes). Within a launch, a tile of a blended layer whose source
+pixels are all transparent is skipped (alpha occupancy, `AvpRectLayer::occ`): the keyer reduces a
+source's alpha to one byte per 32x16 pixels when its picture changes (a still, or a flattened scene
+handed on unchanged, is reduced once; a frame that names its rectangles not at all) and the key
+covers at least an eighth of the canvas (`alpha_occupancy`, about 0.008 ms per 1080p page), and the culling test grows
+each tile's source footprint by what the layer's filter reaches, so the output is the same byte for
+byte (`tests/cuda/test_rect_occupancy.cu`: 1:1, 2:1, 1:1.5 and 8:1 under bilinear, area, 8 samples
+and the cubic, packed and alpha layers, NV12 and P010, one launch and viewports). Only the entries
+that draw blended layers test it; the lean YUV entries are unchanged.
+
+**Budget instead of a number of keys** (`key_budget.py`, checked when a show is parsed and when
+Setup applies one). The estimate is in megapixels: per key, its rectangle's area (a combo: the
+share of it its items cover) times a cost by how the source is sampled, 1.5x when scaled, 2x under
+a filter other than bilinear, plus 0.004 ms a key and the program copy, all times `gpu_factor`
+(default 3, an L4-class GPU; to be replaced by measured L4 coefficients). It is checked with every
+key on against `dsk.budget_ms` (a tenth of the frame period): over it, a show of more than four keys
+is refused naming the estimate, one of four or fewer builds with a warning.
+
+| sampled as | ms per Mpx, RTX 5080, 1:1, drawn whole |
+| --- | --- |
+| a browser page (texture over its DMA-BUF) | 0.035 |
+| packed RGBA in device memory (NDI, an uploaded clip) | 0.027 |
+| an alpha layer (a flattened scene, a converted clip) | 0.030 |
+
+**Measured** (`tests/cuda/bench_keyer.cu`, 1080p, RTX 5080 shared with a running desktop mixer at
+14-34 % utilisation; medians of five paced runs of 200 frames):
+
+| row (median ms) | NV12 SDR | P010 PQ |
+| --- | --- | --- |
+| program only, a 1:1 YUV blit / the program copy | 0.019 / 0.011 | 0.019 / 0.011 |
+| 4 full-canvas, mostly transparent pages, one launch | 0.159 | 0.268 |
+| the same with occupancy | **0.078** | 0.190 |
+| occupancy reduction of one page | 0.008 | 0.008 |
+| reference A: ticker, lower third, 2 bugs as 4 separate keys (copy + 4 rectangles) | 0.047 | 0.096 |
+| reference B: the 4 as one combo, flatten per content rectangle (lean entry; before one launch) | 0.034 | 0.081 |
+| reference B: flatten with the full flatten pair, before the lean entry | 0.055 | 0.127 |
+| reference B: key, copy + 4 content rectangles (before one launch) | 0.036 | 0.037 |
+| reference B: flatten, one launch | **0.024** | **0.056** |
+| reference B: key, copy + one launch | **0.028** | **0.028** |
+| reference B: flatten + key | **0.044** | **0.078** |
+| C: 4 full-canvas alpha clips as 4 keys | 0.148 | 0.183 |
+| C: the same with occupancy, the frames already reduced (a still) | 0.053 | 0.086 |
+| C: with occupancy and the 4 reductions a playing clip needs | **0.075** | **0.109** |
+| C: as one combo, flatten + reduction + key | 0.092 | 0.128 |
+
+Milestone acceptance: met are 4 full-canvas pages with occupancy at most 0.12 ms (0.217 ms before
+the slots and the culling, design measurement), B's key pass at most A's, and B's total at most
+A + 0.02 ms (0.044 against 0.067; P010 0.078 against 0.116; with a launch per rectangle 0.056 and 0.106). **Not met** is C, full-canvas clips with
+occupancy at most half of C without, counted with the reductions a playing clip pays every frame
+(the keyer reduces each new frame of a large key): NV12 0.075 against 0.074, at the limit and within
+this run's noise; P010 0.109 against 0.092. Culling still saves 49 % on NV12 (0.148 to 0.075) and 40 % on
+P010 (0.183 to 0.109). The four reductions add 0.022 ms as four launches, two bare launches' worth (the program
+copy is 0.011 ms), so one launch over every large input might bring NV12 under the limit (not
+measured). P010 would have 0.005 ms left with the reductions free (0.086 against 0.092), less than a
+launch: its occupancy would have to come with the frame, from the producer that writes its alpha
+(the alpha clip's conversion, the flatten pass). The lean flatten entry
+(`composite_planes_flatten_lean`, both planes, no filters or transforms; the host picks it for an
+alpha canvas whose layers are bilinear and untransformed) is what brings B within A + 0.02 ms: with
+the full pair the flatten alone cost more than the four separate keys.
+
+A combo's key pass is cheaper than separate keys because its graphics were converted to the
+canvas format once, in the flatten pass; on P010 PQ that conversion is most of the flatten's cost.
+Full-canvas clips are cheapest kept as separate keys with occupancy (0.075 ms against 0.092 as a
+combo); a combo of them pays off when it is used more than once a tick (`bench_flatten.cu`: N uses,
+inline against flattened). L4 numbers are still to be measured; until then the budget assumes 3x.
 
 ## AUX bus follower
 

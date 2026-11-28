@@ -3,12 +3,15 @@
 #include "hwaccel/CudaVmmFrames.hpp"
 #endif
 #include "hwaccel/cuda_stream.hpp"
+#include "hwaccel/yuva_pool.hpp"
 #include "../decoder_surfaces.hpp"
 #include "../mixer/Playout.hpp"
 #include "../mixer/Retirement.hpp"
 #include "../mixer/primitives/MixerState.hpp"
 #include "../mixer/primitives/MonotonicClock.hpp"
 #include "../mixer/primitives/TickTimes.hpp"
+#include "../mixer/primitives/held_picture.hpp"
+#include "../mixer/primitives/layer_fades.hpp"
 #include "../mixer/primitives/layer_move.hpp"
 #include "../mixer/primitives/layer_zoom.hpp"
 #include "../mixer/primitives/source_picture.hpp"
@@ -27,8 +30,10 @@
 #include <vector>
 #include "../ClockOrigin.hpp"
 
-/// The mixer's clocked compositor: the scene slots, the wipe overlay and, with `aux_mode`, the
-/// AUX buses. Live, monotonic-PTS inputs go through a shared Playout, which picks each input's
+/// The mixer's clocked compositor: the scene slots, the wipe overlay, with `aux_mode` the AUX
+/// buses, and with `flatten` a flattened scene: an AUX bus whose canvas is an alpha layer
+/// (yuva_frame.hpp) of the scene's own size, composed only where its layers are, which every
+/// consumer of the scene then draws as one layer. Live, monotonic-PTS inputs go through a shared Playout, which picks each input's
 /// frame for every `fps` output tick; prewarm, warm resets and staged compositions (an AUX
 /// bus's, and a scene slot's while it is drawing) are controlled here.
 class MixerCompositor : public CudaRectCompositor,
@@ -56,6 +61,43 @@ class MixerCompositor : public CudaRectCompositor,
     std::shared_ptr<avp::mixer::MixerState> mixer_;
     Parameters move_status_;                                     // published, under layers_mutex_
     bool aux_ = false;
+    // `flatten`: the frames it draws into, and what the status tells of them.
+    std::shared_ptr<avp::mixer::YuvaPool> flat_pool_;
+    std::shared_ptr<std::atomic<uint64_t>> flat_pool_exhausted_ = std::make_shared<std::atomic<uint64_t>>(0);
+    std::vector<avp::mixer::RectViewport> content_rects_;   // render thread: where the last frame drew, merged
+    // `flatten`, render thread: the frame last handed on, and what it was drawn from. A tick whose
+    // layers and member pictures are those again hands the same frame on (unchangedOutput): a combo
+    // of stills, or of clips that stand, costs no draw, and its consumers see an unchanged buffer.
+    bool reuse_unchanged_ = true;
+    av::VideoFrame flat_last_;
+    std::vector<DrawOp> flat_ops_;                       // compared, their `src` never read
+    std::vector<avp::mixer::HeldPicture> flat_sources_;  // per op with a source, in order
+    // `consumers`: the subscriptions of everything that may draw this flattened scene. While none
+    // is enabled no tick is drawn; the playout goes on, so the first tick a consumer asks for
+    // finds its members' frames. Empty: drawn every tick.
+    std::vector<std::shared_ptr<avp::mixer::FrameSubscription>> consumers_;
+    bool flat_idle_ = false;
+    uint64_t flat_rendered_ = 0, flat_reused_ = 0, flat_idle_ticks_ = 0;                        // render thread
+    uint64_t published_rendered_ = 0, published_reused_ = 0, published_idle_ticks_ = 0;         // playout_stats_mutex_
+    bool published_idle_ = false;
+
+    bool flatWanted() const {
+        return consumers_.empty() ||
+               std::any_of(consumers_.begin(), consumers_.end(), [](const auto &c) { return c->enabled(); });
+    }
+    /// What an idle flattened scene must not keep: its last frame (a pool buffer) and its members' frames.
+    void dropFlatFrames() {
+        flat_last_ = av::VideoFrame();
+        flat_ops_.clear();
+        flat_sources_.clear();
+        draw_.ensureDevice();
+        finishPreviousDraw();
+    }
+    std::string published_rects_;            // under playout_stats_mutex_, like the counters
+    uint64_t published_alpha_skipped_ = 0;   // CudaRectDraw::alphaLayersSkipped(), every mode
+    // Named scene items' fade state (layer_fades.hpp): the whole map, whatever this node draws;
+    // under layers_mutex_. Resolved into each layer's opacity at the start of every tick.
+    avp::mixer::LayerFades layer_fades_;
     std::atomic<uint64_t> output_drops_{0};
     int64_t no_canvas_logged_ns_ = 0;
     // Set by `reset_counters`; the output thread zeroes its counters before its next tick.
@@ -189,6 +231,13 @@ class MixerCompositor : public CudaRectCompositor,
         }
         if (!aux_ && !composition_revision_.empty())
             av_dict_set(&frame.raw()->metadata, "avp.mixer.scene", composition_revision_.c_str(), 0);
+        if (flat_pool_) {
+            // compose() gave the frame a member's properties; what it is, it says itself.
+            frame.raw()->alpha_mode = AVALPHA_MODE_PREMULTIPLIED;
+            av_dict_set(&frame.raw()->metadata, avp::mixer::kAlphaRectsKey,
+                        avp::mixer::formatViewports(content_rects_).c_str(), 0);
+            flat_last_ = frame;
+        }
         const int64_t composed = avp::mixer::monotonicNs();
         {
             avp::timeline::Scope put("put downstream");
@@ -272,17 +321,65 @@ public:
         draw_.ensureDevice();
         AVP_CHECK_CU(cuStreamSynchronize(draw_.stream()));
         finishPreviousDraw();
+        flat_last_ = av::VideoFrame();
+        flat_sources_.clear();
         for (auto &edge : source_edges_) edge->clear();
         playout_.reset();
+    }
+
+    void drawOps(CUstream stream, const std::vector<DrawOp> &ops, av::VideoFrame &outf, const AVFrame *color_src,
+                 const av::VideoFrame *base) override {
+        if (!flat_pool_) return CudaRectCompositor::drawOps(stream, ops, outf, color_src, base);
+        flat_last_ = av::VideoFrame();   // composite() sets it once this frame is whole
+        flat_ops_ = ops;
+        flat_sources_.clear();
+        for (const DrawOp &op : ops)
+            if (op.src) flat_sources_.emplace_back(*op.src);
+        ++flat_rendered_;
+        // Should the draw throw part-way, the buffer counts as drawn everywhere.
+        auto &drawn = flat_pool_->drawn();
+        std::vector<avp::mixer::RectViewport> held =
+            std::exchange(drawn, {{0, 0, draw_.canvas().width, draw_.canvas().height}});
+        content_rects_ = draw_.drawFlatten(stream, ops, outf.raw(), color_src, held);
+        drawn = std::move(held);
+    }
+
+    av::VideoFrame unchangedOutput(const std::vector<DrawOp> &ops) override {
+        if (!reuse_unchanged_ || !flat_last_.isValid() || !(ops == flat_ops_)) return {};
+        size_t held = 0;
+        for (const DrawOp &op : ops)
+            if (op.src && !flat_sources_[held++].shows(op.src->raw())) return {};
+        ++flat_reused_;
+        return flat_last_;
     }
 
     void adjustLayers(std::vector<LayerSpec> &layers, av::Timestamp pts,
                       const std::vector<const av::VideoFrame *> &sources) override {
         const int64_t pts_ns = pts.timestamp({1, 1000000000});
+        // Fade levels become opacity first: the move and the zoom below then see layers that
+        // differ in appearance only, and a level never depends on which node draws the scene.
+        std::optional<std::vector<LayerSpec>> move_from;   // scene A's layers as described
+        {
+            std::lock_guard<std::mutex> lock(layers_mutex_);
+            layer_fades_.advance(pts_ns / 1e9, 1. / frame_rate_.getDouble(), avp::mixer::monotonicNs() / 1e9);
+            layer_fades_.resolve(layers);
+            if (move_.spec) {
+                move_from = move_.spec->from;
+                layer_fades_.resolve(move_.spec->from);
+            }
+        }
         adjustZoom(layers, pts_ns, sources);
         if (move_.spec) adjustMove(layers, pts_ns, sources);
+        if (move_.spec && move_from) move_.spec->from = std::move(*move_from);
         avp::mixer::applySourcePictures(layers, sources,
             zoom_.spec && zoom_.error.empty() ? zoom_.spec->input : -1);
+        // A layer at level 0 is not drawn; its input stays subscribed, so it can fade in on the
+        // next tick. The others keep their inputs, which the legacy order takes from the position.
+        if (std::any_of(layers.begin(), layers.end(), [](const LayerSpec &l) { return !(l.opacity > 0.f); })) {
+            for (size_t i = 0; i < layers.size(); ++i) layers[i].input = int(layers[i].sourceIndex(i));
+            layers.erase(std::remove_if(layers.begin(), layers.end(), [](const LayerSpec &l) { return !(l.opacity > 0.f); }),
+                         layers.end());
+        }
     }
 
     /// The move's layers for this tick; a failure draws the scene's own layers and drops the move.
@@ -348,6 +445,11 @@ public:
         }
         // The debug overlay: whether it is on, the frames it drew on, the last frame's items and tiles.
         if (key == "debug_overlay") return debugOverlayStatus();
+        if (key == "layer_fades") {
+            // [{key, level, target, opacity, moving}]: every item state this node holds.
+            std::lock_guard<std::mutex> lock(layers_mutex_);
+            return layer_fades_.status();
+        }
         if (key != "status") throw Error("mixer_compositor: unknown object " + key);
         Parameters result = {{"output_drops", output_drops_.load()}};
         {
@@ -364,6 +466,16 @@ public:
             playout["repeats"] = repeats;
             playout["discarded"] = discarded;
             playout["overflow"] = overflow;
+            // Blended alpha layers this canvas could not draw and left out (CudaRectDraw's guard).
+            result["yuva_unsupported"] = published_alpha_skipped_;
+            if (flat_pool_)
+                // Ticks by what they cost: drawn, handed on unchanged (no draw), and passed with no
+                // consumer (no draw, no frame). `on_demand`: whether it has consumers to follow.
+                result["flatten"] = {{"rects", published_rects_}, {"pool_frames", flat_pool_->allocated()},
+                                     {"pool_cap", flat_pool_->cap()}, {"pool_exhausted", flat_pool_exhausted_->load()},
+                                     {"rendered", published_rendered_}, {"reused", published_reused_},
+                                     {"idle_ticks", published_idle_ticks_}, {"idle", published_idle_},
+                                     {"on_demand", !consumers_.empty()}};
             // Bucket bounds in milliseconds, then one histogram per part of a tick; the last
             // bucket of each has no bound.
             Parameters bounds = Parameters::array();
@@ -602,9 +714,19 @@ public:
             sources.push_back(visible && frame ? &*frame : nullptr);
             if (visible && frame) metadata = &*frame;
         }
+        // A flattened scene nothing draws passes its ticks: the playout advances as for a warm
+        // slot, so the tick a consumer first asks for is drawn from current frames.
+        const bool wanted = !flat_pool_ || flatWanted();
+        if (!wanted) {
+            if (!std::exchange(flat_idle_, true)) dropFlatFrames();
+            ++flat_idle_ticks_;
+            ++frame_counter_;   // a tick it answered: the start-up's "every bus draws" counts these
+        } else {
+            flat_idle_ = false;
+        }
         // Warm inputs advance their bounded reference queues without allocating
         // an output surface or issuing any CUDA composition for an idle slot.
-        if (active.any()) {
+        if (active.any() && wanted) {
             // A full aux output costs this tick's frame only: the playout still advances, so the
             // next tick the encoder has room for draws current pictures.
             if (aux_ && output_edge_->occupied() >= int(output_edge_->capacity()))
@@ -631,7 +753,8 @@ public:
         }
         // Every 60 frames, and at once when a deadline was missed: a reader waiting for the
         // start-up to settle must not see a two-second-old zero.
-        if (frame_counter_ % 60 == 0 || playout_->missedDeadlines() != published_missed_deadlines_) {
+        // And when a flattened scene starts or stops being drawn (only this thread writes the published copy).
+        if (frame_counter_ % 60 == 0 || playout_->missedDeadlines() != published_missed_deadlines_ || flat_idle_ != published_idle_) {
             std::vector<std::array<uint64_t, 3>> snapshot;
             snapshot.reserve(sources.size());
             for (size_t i = 0; i < sources.size(); ++i) {
@@ -644,6 +767,12 @@ public:
             published_frames_ = frame_counter_;
             published_input_passes_ = input_passes_;
             published_timing_ = timing_;
+            published_alpha_skipped_ = draw_.alphaLayersSkipped();
+            if (flat_pool_ && flat_pool_->allocated()) published_rects_ = avp::mixer::formatViewports(content_rects_);
+            published_rendered_ = flat_rendered_;
+            published_reused_ = flat_reused_;
+            published_idle_ticks_ = flat_idle_ticks_;
+            published_idle_ = flat_idle_;
         }
         if (debug_log_every_n_ > 0 && frame_counter_ % debug_log_every_n_ == 0) {
             std::ostringstream stats;
@@ -692,6 +821,15 @@ public:
                 composition_error_.clear();
             }
             wake();
+        } else if (key == "layer_fades") {
+            // One command or a list of them (layer_fades.hpp), all or none; the render thread
+            // starts the fades at its next tick.
+            const double now_s = avp::mixer::monotonicNs() / 1e9;
+            std::lock_guard<std::mutex> lock(layers_mutex_);
+            avp::mixer::LayerFades updated = layer_fades_;
+            if (value.is_array()) for (const auto &command : value) updated.apply(command, now_s);
+            else updated.apply(value, now_s);
+            layer_fades_ = std::move(updated);
         } else if (key == "reset_counters") {
             // The show's start-up is over: count missed deadlines, repeats and drops from here.
             reset_counters_.store(true, std::memory_order_release);
@@ -746,7 +884,13 @@ std::shared_ptr<MixerCompositor> MixerCompositor::create(NodeCreationInfo &nci) 
     const Parameters &params = nci.params;
     Config config = parseConfig(nci, "mixer_compositor");
     config.hand_off = params.value("gpu_handoff", config.vmm_slots == 0);
-    const bool aux = params.value("aux_mode", false);
+    // A flattened scene is an AUX bus in everything but its canvas: its own stream, subscribed
+    // inputs, a staged `composition`, an output that never waits.
+    const bool flatten = params.value("flatten", false);
+    const bool aux = params.value("aux_mode", false) || flatten;
+    if (flatten && (config.vmm_slots || params.contains("vmm_pool") || params.contains("mixer")))
+        throw Error("mixer_compositor: flatten takes neither a VMM pool nor `mixer`");
+    config.canvas.alpha_out = flatten;
     if (aux) {
         config.hw = avp::mixer::makeCudaStreamDevice(config.hw, params.value("name", params.at("output_hwaccel").get<std::string>()));
         InstanceSharedObjects<HWAccelDevice>::put(nci.instance, params.at("output_hwaccel"), config.hw);
@@ -774,7 +918,28 @@ std::shared_ptr<MixerCompositor> MixerCompositor::create(NodeCreationInfo &nci) 
         throw Error("mixer_compositor: VMM output requires a build with HAVE_CUDA_VMM_IPC=1");
 #endif
     }
+    std::shared_ptr<avp::mixer::YuvaPool> flat_pool;
+    auto flat_pool_exhausted = std::make_shared<std::atomic<uint64_t>>(0);
+    if (flatten) {
+        // A graphics scene is a few rectangles far apart: each is a launch of its own.
+        config.max_viewports = 8;
+        const int frames = params.value("pool_frames", 8);
+        if (frames < 2) throw Error("mixer_compositor: pool_frames must be at least 2");
+        flat_pool = std::make_shared<avp::mixer::YuvaPool>(*config.hw, config.canvas, size_t(frames), "mixer_compositor");
+        config.acquire_canvas = [flat_pool, flat_pool_exhausted] {
+            av::VideoFrame frame = flat_pool->acquire();
+            if (!frame.isValid()) ++*flat_pool_exhausted;
+            return frame;
+        };
+    }
     auto node = std::make_shared<MixerCompositor>(config);
+    node->flat_pool_ = flat_pool;
+    node->flat_pool_exhausted_ = flat_pool_exhausted;
+    if (!flatten && (params.contains("consumers") || params.contains("reuse_unchanged")))
+        throw Error("mixer_compositor: consumers and reuse_unchanged belong to flatten");
+    node->reuse_unchanged_ = params.value("reuse_unchanged", true);
+    for (const std::string &name : jsonToStringList(params.value("consumers", Parameters::array())))
+        node->consumers_.push_back(InstanceSharedObjects<avp::mixer::FrameSubscription>::get(nci.instance, name));
     node->connect(nci);
     node->instance_ = &nci.instance;
     node->aux_ = aux;
