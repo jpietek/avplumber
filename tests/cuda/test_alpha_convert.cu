@@ -227,7 +227,7 @@ static Ref reference(const Picture &p, const Colour &colour, const Canvas &canva
     return out;
 }
 
-struct Worst { double colour = 0, alpha = 0; long samples = 0; };
+struct Worst { double colour = 0, alpha = 0, colour_sum = 0; long samples = 0; };
 
 static void fail(const std::string &what, const std::string &where) { throw std::runtime_error(where + ": " + what); }
 
@@ -319,6 +319,7 @@ static Worst run(AVPixelFormat format, int width, int height, const Colour &colo
     const auto colour_check = [&](int got, double want, double limit, const char *what, int x, int y) {
         const double clamped = std::clamp(want, 0.0, limit), off = std::fabs(got - clamped);
         worst.colour = std::max(worst.colour, off);
+        worst.colour_sum += off;
         ++worst.samples;
         // Within one code of the rounded reference: at most 1.5 from the unrounded one, and float
         // arithmetic is expected to stay near 0.5.
@@ -403,12 +404,18 @@ int main() try {
     const Colour bt709{AVCOL_SPC_BT709, AVCOL_RANGE_MPEG};
     int cases = 0;
     Worst total;
+    std::vector<std::pair<std::string, Worst>> per_canvas;   // in the order of `canvases`
     const auto add = [&](AVPixelFormat format, const int *size, const Colour &colour, const Canvas &canvas, bool premultiplied, bool interlaced,
                          AVPixelFormat key = AV_PIX_FMT_NONE, bool key_full = false) {
         const Worst w = run(format, size[0], size[1], colour, canvas, premultiplied, interlaced, rng, key, key_full);
         total.colour = std::max(total.colour, w.colour);
         total.alpha = std::max(total.alpha, w.alpha);
         total.samples += w.samples;
+        const std::string name = std::string(av_get_pix_fmt_name(canvas.storage)) + (canvas.transfer == 2 ? " sdr" : canvas.transfer == 1 ? " pq" : " hlg");
+        if (per_canvas.empty() || per_canvas.back().first != name) per_canvas.push_back({name, {}});
+        Worst &c = per_canvas.back().second;
+        c.colour = std::max(c.colour, w.colour), c.alpha = std::max(c.alpha, w.alpha);
+        c.colour_sum += w.colour_sum, c.samples += w.samples;
         ++cases;
     };
     for (const Canvas &canvas : canvases)
@@ -442,6 +449,9 @@ int main() try {
     for (const AVPixelFormat format : {AV_PIX_FMT_BGRA, AV_PIX_FMT_UYVY422, AV_PIX_FMT_YUV420P10BE})
         if (alphaKeyProblem(format, "alpha input logo").find(std::string("pixel format ") + av_get_pix_fmt_name(format) + " cannot be a key") == std::string::npos)
             throw std::runtime_error(std::string("accepted as a key: ") + av_get_pix_fmt_name(format));
+    for (const auto &[name, w] : per_canvas)
+        std::printf("  %-11s colour worst %.3f, mean %.3f codes from the unrounded reference; alpha worst %.3f\n", name.c_str(), w.colour,
+                    w.colour_sum / w.samples, w.alpha);
     std::printf("PASS: %d conversions, %ld colour samples; worst distance from the unrounded reference: colour %.3f, alpha %.3f codes\n",
                 cases, total.samples, total.colour, total.alpha);
     return 0;

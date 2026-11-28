@@ -61,7 +61,7 @@ static void premultipliedNoise(Surface &s, std::mt19937 &rng, bool opaque = fals
     });
 }
 
-struct Tally { size_t samples = 0, untouched = 0; double worst = 0; };
+struct Tally { size_t samples = 0, untouched = 0, drawn = 0; double worst = 0, sum = 0; };
 
 // `out` holds the alpha layer `L` of `source` drawn over `below`. Float against double, and a blend
 // after the filter: a result this close to a rounding tie may land on either code.
@@ -107,6 +107,8 @@ static void compareLayer(const Surface &out, const Surface &below, const AvpRect
                     const double want = std::min(std::max(weight * v + (1 - weight) * k + (1 - weight * a) * (under - k), 0.), max);
                     const double off = std::fabs(got - want);
                     tally.worst = std::max(tally.worst, off);
+                    tally.sum += off;
+                    ++tally.drawn;
                     if (off > 0.5 + kSlack) {
                         char text[160];
                         std::snprintf(text, sizeof text, ": plane %d (%d,%d) lane %d is %d, the reference %.4f", p, X, Y, c, got, want);
@@ -173,8 +175,8 @@ static void matches_the_reference(const Format &format, std::mt19937 &rng) {
         }
     }
     if (tally.untouched * 20 < tally.samples) throw std::runtime_error("the alpha layer leaves too few samples untouched to test them");
-    std::printf("PASS %-4s alpha layer vs reference: %zu samples, worst %.3f off, %zu untouched and exact\n", format.name,
-                tally.samples, tally.worst, tally.untouched);
+    std::printf("PASS %-4s alpha layer vs reference: %zu samples, worst %.3f off, mean %.3f over the %zu drawn, %zu untouched and exact\n",
+                format.name, tally.samples, tally.worst, tally.sum / tally.drawn, tally.drawn, tally.untouched);
 }
 
 static void opaque_alpha_is_yuv(const Format &format, std::mt19937 &rng) {

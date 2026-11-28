@@ -9,9 +9,12 @@ for NDI's receive chain, which needs an FFmpeg with NDI. Browser pages are not h
 keyed over a camera at 1:1 and at half size; the program is tapped and downloaded (the download is
 the verification boundary only).
 
-  --alpha-layer bgra|yuva (canvas.alpha_layer), --canvas sdr|pq (8-bit NV12 or 10-bit P010 PQ):
+  --alpha-layer auto|bgra|yuva (canvas.alpha_layer; auto, the default, is yuva on 10-bit canvases),
+  --canvas sdr|nv16|p010le|p210le|pq (8-bit NV12, 8-bit 4:2:2 NV16, 10-bit SDR P010 or P210, or 10-bit
+  P010 PQ):
   - the lossless kinds equal a reference computed here from the picture, the others are near it
-    (SDR; on PQ the graphic's colour conversion is not modelled here);
+    (SDR; on PQ the graphic's colour conversion is not modelled here); on a 10-bit SDR canvas with
+    yuva storage the lossless sources are within one code of it, the combo within two;
     outside the key and where its alpha is 0 the camera is unchanged, bit for bit; no magenta;
   - a cut lands on the keyed picture; every frame of a fade and of a wipe into the keyed scene lies
     between the two scenes' pictures, and the wipe ends on the keyed picture; a dip through black
@@ -26,7 +29,7 @@ the verification boundary only).
     a take and a take back, and the AUX cells follow.
 
 Generates its media in a temporary directory; private ports; never touches a running show.
-    PYTHONPATH=.:tests/cuda python3 tests/cuda/smoke_scene_keys.py [--alpha-layer yuva] [--canvas pq] [--bus]
+    PYTHONPATH=.:tests/cuda python3 tests/cuda/smoke_scene_keys.py [--alpha-layer bgra|yuva] [--canvas nv16|p010le|p210le|pq] [--bus]
 """
 import argparse
 import json
@@ -40,11 +43,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import smoke_flatten
-from _harness import frame_planes, nv12_planes, wait_for
+from _harness import wait_for
 from demos.mixer.prepare_demo import render_wipe
 
 smoke_flatten.CONTROL_PORT = 18797   # build() and control() read it when called
-from smoke_flatten import Probe, build, control, idle, node_errors
+from smoke_flatten import Probe, build, chroma_rows, control, idle, node_errors
 
 W, H, FPS = 1280, 720, 25
 GW, GH = 320, 96                   # the graphic: a soft-edged box over magenta at alpha 0
@@ -131,6 +134,8 @@ def show(sources: list, args, root: Path) -> dict:
     canvas = {"width": W, "height": H, "fps": FPS, "alpha_layer": args.alpha_layer}
     if args.canvas == "pq":
         canvas.update(working_format="p010le", color="pq")
+    elif args.canvas != "sdr":
+        canvas.update(working_format=args.canvas)
     wipe = root / "wipe.mov"
     render_wipe(wipe, "640x360", FPS, "ffmpeg")
     document = {"canvas": canvas, "sources": sources, "initial_scene": "C", "scenes": scenes,
@@ -144,17 +149,10 @@ def show(sources: list, args, root: Path) -> dict:
     return document
 
 
-def p010_planes(frame):
-    """A downloaded P010 frame as (luma, interleaved chroma) 10-bit samples, as nv12_planes lays them out."""
-    y, u, v = frame_planes(frame, "p010le")
-    uv = np.empty((u.shape[0], 2 * u.shape[1]), u.dtype)
-    uv[:, 0::2], uv[:, 1::2] = u, v
-    return y, uv
-
-
-def reference(camera, rgba, at, depth: int):
+def reference(camera, rgba, at, depth: int, sub: int):
     """The 1:1 key over *camera* in the canvas's code space: premultiplied over, BT.709 limited range.
-    Chroma where the 2x2 block's alpha is one value only (elsewhere the kernel's block rule decides)."""
+    Chroma where the chroma block's alpha (2 x *sub* samples) is one value only (elsewhere the
+    kernel's block rule decides)."""
     scale, (gh, gw) = 1 << (depth - 8), rgba.shape[:2]
     a = rgba[..., 3] / 255.0
     r, g, b = (rgba[..., i] / 255.0 for i in range(3))
@@ -165,15 +163,15 @@ def reference(camera, rgba, at, depth: int):
     region = (slice(y0, y0 + gh), slice(x0, x0 + gw))
     luma[region] = a * fg["y"] + (1 - a) * luma[region]
     chroma = camera[1].astype(float).copy()
-    ab = a.reshape(gh // 2, 2, gw // 2, 2)
+    ab = a.reshape(gh // sub, sub, gw // 2, 2)
     uniform = (ab.min(axis=(1, 3)) == ab.max(axis=(1, 3)))
     am = ab.mean(axis=(1, 3))
     for i, name in enumerate(("cb", "cr")):
-        c = fg[name].reshape(gh // 2, 2, gw // 2, 2).mean(axis=(1, 3))
-        sub = chroma[y0 // 2:(y0 + gh) // 2, x0 + i:x0 + gw:2]
-        sub[...] = np.where(uniform, am * c + (1 - am) * sub, sub)
+        c = fg[name].reshape(gh // sub, sub, gw // 2, 2).mean(axis=(1, 3))
+        block = chroma[y0 // sub:(y0 + gh) // sub, x0 + i:x0 + gw:2]
+        block[...] = np.where(uniform, am * c + (1 - am) * block, block)
     chroma_known = np.ones(camera[1].shape, bool)
-    chroma_known[y0 // 2:(y0 + gh) // 2, x0:x0 + gw] = np.repeat(uniform, 2, axis=1)
+    chroma_known[y0 // sub:(y0 + gh) // sub, x0:x0 + gw] = np.repeat(uniform, 2, axis=1)
     return np.rint(luma), np.rint(chroma), chroma_known
 
 
@@ -190,12 +188,12 @@ def outside_range(frame, a, b) -> int:
 
 
 def keyed_checks(app, probe, args, depth: int, results: dict):
-    rgba, slack = graphic(), 1 << (depth - 8)
+    rgba, slack, sub = graphic(), 1 << (depth - 8), chroma_rows(app)
     camera = probe.frame(1.0)
     opaque = np.zeros(camera[0].shape, bool)
     opaque[AT[1]:AT[1] + GH, AT[0]:AT[0] + GW] = rgba[..., 3] == 255
-    opaque_c = opaque[0::2, :]   # a chroma row covers two luma rows: opaque where both are, at even rows
-    opaque_c &= opaque[1::2, :]
+    # A chroma row covers `sub` luma rows: opaque where all of them are.
+    opaque_c = opaque.reshape(H // sub, sub, W).all(axis=1)
     outside = np.ones(camera[0].shape, bool)
     outside[AT[1]:AT[1] + 2 * GH, AT[0]:AT[0] + GW] = False   # a combo is twice as high
     outside[HALF_AT[1]:HALF_AT[1] + GH, HALF_AT[0]:HALF_AT[0] + GW] = False
@@ -213,7 +211,7 @@ def keyed_checks(app, probe, args, depth: int, results: dict):
         assert np.array_equal(one[0][outside], camera[0][outside]), f"{kind}: the key changed the picture outside its box"
         # The combo is the clip with the still under it, on its own canvas placed at AT.
         picture = np.vstack([rgba, rgba]) if kind == "combo" else rgba
-        ref_y, ref_c, known = reference(camera, picture, AT, depth)
+        ref_y, ref_c, known = reference(camera, picture, AT, depth, sub)
         box = (slice(AT[1], AT[1] + picture.shape[0]), slice(AT[0], AT[0] + GW))
         dy = np.abs(one[0][box] - ref_y[box])
         dc = np.abs(one[1] - ref_c)[known]
@@ -223,12 +221,17 @@ def keyed_checks(app, probe, args, depth: int, results: dict):
         # beside them. That is the file's, not the mixer's (the magenta checks hold).
         chroma_tolerance = 12 * slack if kind == "keyfill" else tolerance
         clear = (picture[..., 3] == 0)
-        print(f"{kind} 1:1: luma max {int(dy.max())} mean {dy.mean():.3f}; chroma max {int(dc.max())}; "
+        print(f"{kind} 1:1: luma max {int(dy.max())} mean {dy.mean():.3f}; chroma max {int(dc.max())} mean {dc.mean():.3f}; "
               f"clear samples equal to the camera: {bool(np.array_equal(one[0][box][clear], camera[0][box][clear]))}", flush=True)
         # On a PQ canvas the graphic's colour is converted to PQ and BT.2020 (graphic_color.h), which
         # this reference does not model: there the YUVA/BGRA comparison and the rest stand for it.
-        assert depth == 10 or dy.max() <= tolerance and dc.max() <= chroma_tolerance, \
+        assert args.canvas == "pq" or dy.max() <= tolerance and dc.max() <= chroma_tolerance, \
             f"{kind}: the 1:1 key is not the picture over the camera"
+        # 10-bit SDR with the alpha layer: the owner's bound, one code of the canvas from the source
+        # (a combo is rounded once more, into its flattened layer).
+        if depth == 10 and args.canvas != "pq" and args.yuva and kind in LOSSLESS:
+            limit = 2 if kind == "combo" else 1
+            assert dy.max() <= limit and dc.max() <= limit, f"{kind}: more than {limit} code(s) from the picture on a 10-bit canvas"
         assert kind not in LOSSLESS or np.array_equal(one[0][box][clear], camera[0][box][clear]), \
             f"{kind}: where the key's alpha is 0 the camera changed"
         half = cut(f"{kind}_h")
@@ -352,28 +355,24 @@ def bus_checks(app, probe, depth: int):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--alpha-layer", choices=("bgra", "yuva"), default="bgra")
-    parser.add_argument("--canvas", choices=("sdr", "pq"), default="sdr")
+    parser.add_argument("--alpha-layer", choices=("auto", "bgra", "yuva"), default="auto")
+    parser.add_argument("--canvas", choices=("sdr", "nv16", "p010le", "p210le", "pq"), default="sdr")
     parser.add_argument("--bus", action="store_true", help="the mixer.item bus checks instead of the kinds'")
     parser.add_argument("--save", help="write the 1:1 keys to this .npz")
     parser.add_argument("--compare", help="compare the 1:1 keys with this .npz of another run")
     args = parser.parse_args()
-    depth = 10 if args.canvas == "pq" else 8
+    depth = 10 if args.canvas in ("p010le", "p210le", "pq") else 8
+    args.yuva = args.alpha_layer == "yuva" or args.alpha_layer == "auto" and depth == 10
     with tempfile.TemporaryDirectory(prefix="avp-scene-keys-") as directory:
         root = Path(directory)
         document = show(make_media(root), args, root)
         args.wipe = document["wipes"][0]["path"]
-        from pyplumber.mixer.cli import load_avp_api
-        api = load_avp_api()
-        if depth == 10:   # the probes download the canvas as it is
-            filter_video = api.FilterVideo
-            api.FilterVideo = lambda p: filter_video({**p, "graph": p["graph"].replace("format=nv12", "format=p010le")})
         taps = {"mixer_final_out": "probe", **({"aux_mv_out": "aux_probe"} if args.bus else {})}
-        app = build(document, root, taps=taps, api=api)
+        app = build(document, root, taps=taps)
         errors = node_errors(app)
         try:
             app.start()
-            probe = Probe(app, planes=p010_planes if depth == 10 else nv12_planes)
+            probe = Probe(app)
             wait_for(lambda: control("mixer.flat_status")[0].get("renders", 0) > FPS, "the combo", timeout=90)
             if args.bus:
                 bus_checks(app, probe, depth)

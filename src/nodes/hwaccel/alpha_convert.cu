@@ -45,11 +45,13 @@ INLINE Stored load(const AvpAlphaReader &R, int x, int y)
     x = min(x, R.width - 1);
     y = min(y, R.height - 1);
     const int cx = R.rgb ? x : x >> R.log2_cw, cy = R.rgb ? y : y >> R.log2_ch;
-    Stored s;
+    Stored s = {{0.0f, 0.0f, 0.0f}, R.key ? keyed(R, x, y) : R.has_alpha ? sample(R, 3, x, y) * R.alpha_gain : 1.0f};
+    // Both kernels store zeros for a transparent pixel whatever its colour, so it is not read: most
+    // of a graphic's frame.
+    if (s.a <= 0.0f) return s;
     s.c[0] = sample(R, 0, x, y) - R.off[0];
     s.c[1] = sample(R, 1, cx, cy) - R.off[1];
     s.c[2] = sample(R, 2, cx, cy) - R.off[2];
-    s.a = R.key ? keyed(R, x, y) : R.has_alpha ? sample(R, 3, x, y) * R.alpha_gain : 1.0f;
     return s;
 }
 
@@ -83,6 +85,12 @@ extern "C" __global__ void alpha_to_bgra(AvpAlphaReader R, AvpAlphaTarget T)
         const float shape = R.premultiplied ? 1.0f : s.a;
         pixels[i] = s.a <= 0.0f ? 0u
                   : code8(rgb[2] * shape) | code8(rgb[1] * shape) << 8 | code8(rgb[0] * shape) << 16 | code8(s.a * 255.0f) << 24;
+    }
+    if (x + 8 <= R.width) {   // four 64-bit stores, not eight of a pixel: a third of the launch's time
+        uint64_t *dst = reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(T.plane[0]) + static_cast<size_t>(row) * T.pitch[0] +
+                                                     static_cast<size_t>(x) * 4);
+        for (int i = 0; i < 4; i++) dst[i] = pixels[2 * i] | static_cast<uint64_t>(pixels[2 * i + 1]) << 32;
+        return;
     }
     store8(reinterpret_cast<uint8_t *>(T.plane[0]), T.pitch[0], row, x, R.width, pixels);
 }
@@ -129,6 +137,15 @@ INLINE void put8(const AvpAlphaTarget &T, int plane, int row, int index, int wid
         uint64_t word = 0;
         for (int i = 0; i < 8; i++) word |= static_cast<uint64_t>(codes[i]) << 8 * i;
         store8(at, 0, 0, index, width, word);
+    } else if (index + 8 <= width) {
+        // Two 64-bit stores, not eight of a word: a third of a 10-bit layer's conversion.
+        uint64_t low = 0, high = 0;
+        for (int i = 0; i < 4; i++) {
+            low |= static_cast<uint64_t>(codes[i]) << 16 * i;
+            high |= static_cast<uint64_t>(codes[4 + i]) << 16 * i;
+        }
+        uint64_t *dst = reinterpret_cast<uint64_t *>(at + static_cast<size_t>(index) * 2);
+        dst[0] = low, dst[1] = high;
     } else {
         uint16_t words[8];
         for (int i = 0; i < 8; i++) words[i] = static_cast<uint16_t>(codes[i]);
@@ -150,14 +167,31 @@ extern "C" __global__ void alpha_to_yuva(AvpAlphaReader R, AvpAlphaTarget T)
     const int rows = 1 << T.log2_ch;
     const float scale = static_cast<float>(1 << (T.depth - 8)), opaque = static_cast<float>((1 << T.depth) - 1);
     float cb[4] = {}, cr[4] = {}, ac[4] = {};
+    const uint32_t black = codeOf(T, 16.0f * scale), neutral = codeOf(T, 128.0f * scale);
+    float total = 0.0f;
     for (int r = 0; r < rows; r++) {
         const int row = r ? second : first;
         uint32_t luma[8], alpha[8];
+        Shaped pixels[8];
+        float shown = 0.0f;
         for (int i = 0; i < 8; i++) {
-            const Shaped s = shaped(R, T, x + i, row);
-            cb[i / 2] += s.cb, cr[i / 2] += s.cr, ac[i / 2] += s.a;
-            luma[i] = codeOf(T, (16.0f + s.y) * scale);
-            alpha[i] = codeOf(T, s.a * opaque);
+            pixels[i] = shaped(R, T, x + i, row);
+            shown += pixels[i].a;
+        }
+        total += shown;
+        if (shown <= 0.0f) {
+            // Eight transparent pixels are black with no coverage and add nothing to their pairs:
+            // the codes the lines below would round to, without their arithmetic. Most of a
+            // graphic's frame is that: a quarter less for its conversion. Decided for the eight
+            // together: a test per pixel costs an opaque frame more than it had cost before.
+            for (int i = 0; i < 8; i++) luma[i] = black, alpha[i] = 0;
+        } else {
+            for (int i = 0; i < 8; i++) {
+                const Shaped &s = pixels[i];
+                cb[i / 2] += s.cb, cr[i / 2] += s.cr, ac[i / 2] += s.a;
+                luma[i] = codeOf(T, (16.0f + s.y) * scale);
+                alpha[i] = codeOf(T, s.a * opaque);
+            }
         }
         if (r && second == first) break;   // a last odd row counts twice and is written once
         put8(T, 0, row, x, R.width, luma);
@@ -167,6 +201,7 @@ extern "C" __global__ void alpha_to_yuva(AvpAlphaReader R, AvpAlphaTarget T)
     const float mean = 0.5f / rows;
     uint32_t pairs[8], coverage[8] = {};
     for (int pair = 0; pair < 4; pair++) {
+        if (total <= 0.0f) { pairs[pair * 2] = pairs[pair * 2 + 1] = neutral; continue; }   // as above: no colour, no coverage
         pairs[pair * 2] = codeOf(T, (128.0f + cb[pair] * mean) * scale);
         pairs[pair * 2 + 1] = codeOf(T, (128.0f + cr[pair] * mean) * scale);
         coverage[pair] = codeOf(T, ac[pair] * mean * opaque);
@@ -174,6 +209,12 @@ extern "C" __global__ void alpha_to_yuva(AvpAlphaReader R, AvpAlphaTarget T)
     put8(T, 1, chroma, x, (R.width + 1) & ~1, pairs);
     // Ac has half a row's samples: the thread's four, the other four of the 8 left to its neighbour.
     uint8_t *at = reinterpret_cast<uint8_t *>(T.plane[3]) + static_cast<size_t>(chroma) * T.pitch[3] + static_cast<size_t>(x / 2) * T.bytes;
+    if (x + 8 <= R.width) {   // all four, in one store
+        if (T.bytes == 1) *reinterpret_cast<uint32_t *>(at) = coverage[0] | coverage[1] << 8 | coverage[2] << 16 | coverage[3] << 24;
+        else *reinterpret_cast<uint64_t *>(at) = coverage[0] | static_cast<uint64_t>(coverage[1]) << 16 |
+                                                static_cast<uint64_t>(coverage[2]) << 32 | static_cast<uint64_t>(coverage[3]) << 48;
+        return;
+    }
     for (int pair = 0; pair < 4 && x + pair * 2 < R.width; pair++) {
         if (T.bytes == 1) at[pair] = static_cast<uint8_t>(coverage[pair]);
         else reinterpret_cast<uint16_t *>(at)[pair] = static_cast<uint16_t>(coverage[pair]);

@@ -91,6 +91,9 @@ struct HardwareTally {
     long from_exact = 0;                              // sum of code differences to the exact taps
     int worst_exact = 0;
     std::string worst_at;                             // the draw and sample of worst_exact
+    size_t plane_samples[2] = {};                     // per plane: luma, chroma
+    long plane_from_exact[2] = {};
+    int plane_worst_exact[2] = {};
 };
 // `reference(p, x, y, c, want)`: the layer's unrounded value there, false where it draws nothing.
 template <class Reference>
@@ -111,12 +114,24 @@ static void compareHardware(const Canvas &hardware, const Canvas &exact, const R
                     tally.from_reference += std::abs(got - want);
                     tally.worst_reference = std::max(tally.worst_reference, std::abs(got - want));
                     tally.from_exact += std::abs(got - was);
+                    ++tally.plane_samples[p];
+                    tally.plane_from_exact[p] += std::abs(got - was);
+                    tally.plane_worst_exact[p] = std::max(tally.plane_worst_exact[p], std::abs(got - was));
                     if (std::abs(got - was) > tally.worst_exact) {
                         tally.worst_exact = std::abs(got - was);
                         tally.worst_at = what + ", plane " + std::to_string(p) + " " + std::to_string(x) + "," + std::to_string(y);
                     }
                     if (got != was) ++tally.differing;
                 }
+}
+
+// The tally's distance from the exact taps per plane: a source of other subsampling than the
+// canvas (4:2:0 on 4:2:2) shrinks its chroma rows by half the luma's.
+static void printPlanes(const HardwareTally &h) {
+    for (int p = 0; p < 2; ++p)
+        if (h.plane_samples[p])
+            std::printf("     %s: %.4f codes on average from the exact taps, %d at most\n", p ? "chroma" : "luma  ",
+                        double(h.plane_from_exact[p]) / h.plane_samples[p], h.plane_worst_exact[p]);
 }
 
 // Prints the texture unit's tally for `what` and throws when its taps are further from the exact
@@ -129,6 +144,7 @@ static void reportHardware(const HardwareTally &h, const std::string &what, cons
                 "and %d at most; from the reference %.4f on average, %.4f at most\n",
                 what.c_str(), 100. * h.differing / h.samples, h.samples, mean_exact, h.worst_exact,
                 h.from_reference / h.samples, h.worst_reference);
+    printPlanes(h);
     if (!hardwareTapsWithin(mean_exact, h.worst_exact, canvas_format, linear_light))
         throw std::runtime_error(what + ": the texture unit's taps are further from the exact ones than its 8-bit tap weights "
                                  "explain (worst at " + h.worst_at + ")");
@@ -141,6 +157,7 @@ static void reportOutsideRule(const HardwareTally &h, const std::string &what) {
     std::printf("INFO %s, texture unit's taps outside the rule (the host draws these exact): %.2f%% of %zu samples would "
                 "differ from the exact taps, by %.4f codes on average and %d at most\n",
                 what.c_str(), 100. * h.differing / h.samples, h.samples, double(h.from_exact) / h.samples, h.worst_exact);
+    printPlanes(h);
 }
 
 struct Geometry { const char *name; int cx, cy, cw, ch, dx, dy, dw, dh; };
@@ -1124,7 +1141,7 @@ int main(int argc, char **argv) {
             {
                 Frame nv12(NV12, 240, 144, rng), p010(P010, 240, 144, rng), p210(P210, 240, 144, rng);
                 const std::pair<const Frame *, const Format *> pairs[] = {
-                    {&nv12, &NV12}, {&p010, &P010}, {&p210, &P210}, {&nv12, &P010}, {&nv12, &P210}, {&p010, &P210}};
+                    {&nv12, &NV12}, {&p010, &P010}, {&p210, &P210}, {&nv12, &P010}, {&nv12, &P210}, {&p010, &P210}, {&nv12, &NV16}};
                 const Frame *deeper[] = {&p010, &p210};   // on an NV12 canvas
                 for (const Frame *source : deeper) verifyDemoteCopy(*source, NV12);
                 for (const auto &[source, canvas_format] : pairs) verifyFilters(*source, *canvas_format);
@@ -1140,7 +1157,7 @@ int main(int argc, char **argv) {
                     p210_checker(P210, 240, 144, checker(P210));
                 for (const auto &[source, canvas_format] : std::initializer_list<std::pair<const Frame *, const Format *>>{
                          {&nv12_checker, &NV12}, {&p010_checker, &P010}, {&p210_checker, &P210}, {&nv12_checker, &P010},
-                         {&p010_checker, &NV12}})
+                         {&p010_checker, &NV12}, {&nv12_checker, &NV16}})
                     verifyFilters(*source, *canvas_format, "1-px checker");
                 for (const auto &[source, canvas_format] : pairs) verifyEntries(*source, *source, *canvas_format, key);
                 for (const Frame *source : deeper) verifyEntries(*source, nv12, NV12, key);

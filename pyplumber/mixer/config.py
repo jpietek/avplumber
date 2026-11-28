@@ -26,7 +26,8 @@ from pyplumber.composition.nodes import MAX_INPUTS as MAX_SOURCES
 if TYPE_CHECKING:
     from .flatten import Flattened   # flatten imports this module
 
-from .color import Color, declared_color, default_codec, rendition_color, SEMIPLANAR_FORMATS, OPERATORS, TRANSFER_TAGS, YUV_FORMATS
+from .color import (Color, declared_color, default_codec, rendition_color, SEMIPLANAR_FORMATS, OPERATORS, TEN_BIT_FORMATS,
+                    TRANSFER_TAGS, YUV_FORMATS)
 
 FITS = ("stretch", "contain", "cover")
 # A compositor layer's resampling filter: the names parseFilterFromJson accepts
@@ -261,9 +262,22 @@ ALPHA_MODES = ("auto", "straight", "premultiplied")
 ALPHA_LAYOUTS = ("native", "key_fill")
 ALPHA_KEY_RANGES = ("auto", "full", "limited")
 ALPHA_PAIRINGS = ("auto", "pts", "latest")
-ALPHA_LAYERS = ("bgra", "yuva")    # canvas.alpha_layer: what alpha inputs are stored as on the GPU
+ALPHA_LAYERS = ("auto", "bgra", "yuva")   # canvas.alpha_layer: what alpha inputs are stored as on the GPU
 MAX_ALPHA_DECODE_THREADS = 16
 ALPHA_DECODE_THREADS = 4           # decode_threads 0: this many, fewer on a host whose CPUs the alpha sources share
+
+
+def resolve_alpha_layer(name: str, working_format: str) -> str:
+    """canvas.alpha_layer as the show uses it. "auto": "yuva" on a 10-bit canvas (p010le, p210le),
+    "bgra" on an 8-bit one. 8-bit premultiplied bgra keyed on a 10-bit canvas lands up to 2 codes
+    from the source (8-bit graphics) or 3.5 (ProRes 4444), the alpha layer within one
+    (tests/cuda/test_alpha_key_accuracy.cu); on 8-bit canvases both are within one code and bgra
+    keeps the approved look and its chroma at the source's resolution."""
+    if name != "auto":
+        return name
+    return "yuva" if working_format in TEN_BIT_FORMATS else "bgra"
+
+
 # One picture, by its file name: decoded and sent to the GPU once, then held (alpha.still "auto").
 STILL_SUFFIXES = (".png", ".tga", ".tif", ".tiff", ".webp", ".bmp", ".jpg", ".jpeg", ".avif", ".exr", ".dpx")
 
@@ -598,7 +612,7 @@ class MixerConfig:
     working_format: str = "nv12"   # canvas.working_format: compositor/transition sw_format
     raw_upload: str = "hwupload"   # canvas.raw_upload: one of RAW_UPLOADS
     mxl_reader: str = "native"     # canvas.mxl_reader: one of MXL_READERS
-    alpha_layer: str = "bgra"      # canvas.alpha_layer: one of ALPHA_LAYERS
+    alpha_layer: str = "bgra"      # canvas.alpha_layer resolved (resolve_alpha_layer): "bgra" or "yuva"
     input_routing: str = "input"   # canvas.input_routing: one of INPUT_ROUTINGS
     latency_ms: Optional[float] = None   # canvas.latency_ms: playout buffer, default default_latency_ms(fps)
     input_poll_ms: Optional[int] = None  # canvas.input_poll_ms: how often a program compositor looks for frames
@@ -1093,9 +1107,10 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
     mxl_reader = canvas.get("mxl_reader", "native")
     if mxl_reader not in MXL_READERS:
         raise ConfigError(f"canvas.mxl_reader must be one of {', '.join(MXL_READERS)}")
-    alpha_layer = canvas.get("alpha_layer", "bgra")
+    alpha_layer = canvas.get("alpha_layer", "auto")
     if alpha_layer not in ALPHA_LAYERS:
         raise ConfigError(f"canvas.alpha_layer must be one of {', '.join(ALPHA_LAYERS)}")
+    alpha_layer = resolve_alpha_layer(alpha_layer, working_format)
     input_routing = canvas.get("input_routing", "input")
     if input_routing not in INPUT_ROUTINGS:
         raise ConfigError(f"canvas.input_routing must be one of {', '.join(INPUT_ROUTINGS)}")
@@ -1172,7 +1187,7 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
     if isinstance(dsk_doc, dict) and isinstance(dsk_doc.get("sources"), list):
         keyed |= {s for s in dsk_doc["sources"] if isinstance(s, str)}
     scenes, flattened = _parse_scenes(doc["scenes"], ids, keyed, (canvas_w, canvas_h, working_format), fps, latency_ms,
-                                      scene_max_depth)
+                                      scene_max_depth, alpha_layer)
     sources = list(ids.values())   # with the flattened scenes that are built, after the declared sources
     if len(sources) > MAX_SOURCES:
         raise ConfigError(f"at most {MAX_SOURCES} sources per show, flattened scenes included: each is a compositor pad "
@@ -1206,7 +1221,7 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
 
 
 def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, int, str], fps, latency_ms,
-                  max_depth: int = DEFAULT_SCENE_MAX_DEPTH):
+                  max_depth: int = DEFAULT_SCENE_MAX_DEPTH, alpha_layer: str = "bgra"):
     """The show's scenes and its flattened scenes (flatten.Flattened). A flattened scene that a
     key or another scene uses joins *ids* as a source of kind "scene" under its own id, so that
     everything that takes a source takes it. *keyed*: what the downstream keys name as sources;
@@ -1248,7 +1263,8 @@ def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, i
                 if it.get("blend", True) is not True or it.get("debug", False):
                     raise ConfigError(f"{where}.items[{j}]: an item of scene '{it['source']}' blends and has no debug "
                                       "(give the scene an opaque background item instead)")
-        items = [parse_item(it, f"{where}.items[{j}]", {**ids, **inline}, canvas=canvas, placements=placed)
+        items = [parse_item(it, f"{where}.items[{j}]", {**ids, **inline}, canvas=canvas, placements=placed,
+                            alpha_layer=alpha_layer)
                  for j, it in enumerate(sc["items"])]
         named = [item.id for item in items if item.id]
         if len(set(named)) != len(named):
@@ -1313,7 +1329,8 @@ def _parse_dsk(dsk: Any, sources: Dict[str, Source], canvas: Tuple[int, int, str
         layer = {name: value for name, value in k.items() if name not in _DSK_KEY_FIELDS}
         # A key drew its whole source stretched over its rectangle before keys had a fit.
         layer.setdefault("fit", "stretch")
-        item = parse_item(layer, where, sources, canvas=canvas, force_blend=True, placements=placements)
+        item = parse_item(layer, where, sources, canvas=canvas, force_blend=True, placements=placements,
+                          alpha_layer=alpha_layer)
         keys.append(DskKey(str(k["id"]), item, on, label))
         _unique(keys, where)
     named = dsk.get("sources")

@@ -12,7 +12,12 @@
 //   clips       (C) four full-canvas, mostly transparent alpha clips (one graphic each): as four
 //               keys without and with occupancy, with the reductions a playing clip needs every
 //               frame, and as one combo (flattened, then keyed with the occupancy of its alpha).
-// NV12 SDR and P010 PQ. Acceptance (milestone 1 of the DSK work; doc/mixer.md): 4 pages with
+//   storage     one alpha source keyed as each canvas.alpha_layer stores it: a lower third
+//               (1016x172) as premultiplied bgra (the packed entry) and as yuva (the alpha layer's
+//               entry), 1:1 over the program; then in a table with an area-filtered PiP (4:1),
+//               where bgra keeps composite_planes_filter and yuva takes the flatten pair, against
+//               that table without the key.
+// NV12 SDR, NV16 SDR (4:2:2: a third more samples per key area), P010 SDR, P210 SDR and P010 PQ. Acceptance (milestone 1 of the DSK work; doc/mixer.md): 4 pages with
 // occupancy at most 0.12 ms on an RTX 5080 (NV12); B key <= A; B total <= A + 0.02 ms;
 // C with occupancy, counting the reductions a playing clip pays every frame, <= half of C without.
 // Printed, with the verdicts, at the end of each format.
@@ -149,6 +154,35 @@ static bool bench(const Format &format, int transfer, std::mt19937 &rng) {
     return ok;
 }
 
+// What canvas.alpha_layer costs a key: the same graphic stored as bgra and as yuva (the packed
+// graphic flattened into the canvas's alpha layer, the picture alpha_to_yuva makes of it).
+static void storage(const Format &format, std::mt19937 &rng) {
+    std::printf("%s SDR, 1080p: one key by its storage\n", format.name);
+    Surface program(format, kW, kH, false), keyed(format, kW, kH, false), camera(format, kW, kH, false), layer(format, 1016, 172, true);
+    program.noise(rng);
+    camera.noise(rng);
+    const Box at{32, 764, 1016, 172}, pip{1360, 60, 480, 270};
+    const auto picture = graphic(at.w, at.h, {0, 0, at.w, at.h}, rng, true);
+    const AvpRectLayer base = surfaceEntry(program, {0, 0, kW, kH}, {0, 0, kW, kH}, false),
+                       small = surfaceEntry(camera, {0, 0, kW, kH}, pip, false, 1.f, AVP_RECT_FILTER_AREA),
+                       packed = rgbaEntry(*picture, {0, 0, at.w, at.h}, at, format, true);
+    Launch(composite_planes_flatten_lean, layer, {}).run();
+    Launch(composite_planes_flatten_lean, layer, {rgbaEntry(*picture, {0, 0, at.w, at.h}, {0, 0, at.w, at.h}, format, true)}).run();
+    const AvpRectLayer yuva = surfaceEntry(layer, {0, 0, at.w, at.h}, at, true);
+    Launch key_bgra(composite_planes, keyed, {base, packed}), key_yuva(composite_planes_yuva, keyed, {base, yuva}),
+        pip_only(composite_planes_yuv_filter, keyed, {base, small}), pip_bgra(composite_planes_filter, keyed, {base, small, packed}),
+        pip_yuva(composite_planes_flatten, keyed, {base, small, yuva});
+    check(cuCtxSynchronize(), "prepare");
+    std::vector<Row> rows{
+        {"key 1:1 over the program, bgra (composite_planes)", [&] { key_bgra.run(); }, {}},
+        {"key 1:1 over the program, yuva (composite_planes_yuva)", [&] { key_yuva.run(); }, {}},
+        {"program + area PiP, no key (composite_planes_yuv_filter)", [&] { pip_only.run(); }, {}},
+        {"program + area PiP + key, bgra (composite_planes_filter)", [&] { pip_bgra.run(); }, {}},
+        {"program + area PiP + key, yuva (flatten pair)", [&] { pip_yuva.run(); }, {}},
+    };
+    measure(rows);
+}
+
 int main() {
     CUcontext context = nullptr;
     try {
@@ -156,8 +190,11 @@ int main() {
         check(cuDevicePrimaryCtxRetain(&context, 0), "retain primary context");
         check(cuCtxSetCurrent(context), "set context");
         std::mt19937 rng(20261128);
-        const bool sdr = bench(NV12, 2, rng), pq = bench(P010, 1, rng);
-        return sdr && pq ? 0 : 2;
+        bool ok = true;
+        for (const Format *format : {&NV12, &NV16, &P010, &P210}) ok = bench(*format, 2, rng) && ok;
+        ok = bench(P010, 1, rng) && ok;
+        for (const Format *format : {&NV12, &NV16, &P010, &P210}) storage(*format, rng);
+        return ok ? 0 : 2;
     } catch (const std::exception &e) {
         std::cerr << "FAIL: " << e.what() << "\n";
         return 1;

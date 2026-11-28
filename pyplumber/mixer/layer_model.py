@@ -66,11 +66,12 @@ def blend_default(source) -> bool:
     return source.alpha or source.kind == "scene"
 
 
-def yuva_stored(cfg, source) -> bool:
+def yuva_stored(alpha_layer: str, source) -> bool:
     """Whether *source*'s frames are alpha layers in the canvas's own format, with chroma and its
-    alpha at chroma resolution: a flattened scene. (*cfg* is for sources that become so by a
-    canvas setting.)"""
-    return source.kind == "scene"
+    alpha at chroma resolution: a flattened scene, or a source declared with alpha when the
+    show's resolved canvas.alpha_layer (*alpha_layer*) is "yuva". (A source that ends on the
+    fallback chain is packed after all; placing it on the chroma grid costs it nothing.)"""
+    return source.kind == "scene" or bool(source.alpha) and alpha_layer == "yuva"
 
 
 def natural_size(source, crop) -> Optional[Tuple[int, int]]:
@@ -102,11 +103,11 @@ def _pad(value, where: str) -> Optional[Pad]:
 
 
 def parse_item(it: Any, where: str, sources: Dict[str, Any], *, canvas: Tuple[int, int, str],
-               force_blend: bool = False, placements: Optional[Dict[str, Any]] = None) -> Item:
+               force_blend: bool = False, placements: Optional[Dict[str, Any]] = None, alpha_layer: str = "bgra") -> Item:
     """One item of a show document. *sources* maps the ids an item may name to their Source;
     *canvas* is (width, height, working format). *force_blend*: a downstream key, which always
     blends. *placements*: by source id, the box of an item that gives none: a flattened scene
-    sits where it was authored."""
+    sits where it was authored. *alpha_layer*: the show's resolved canvas.alpha_layer."""
     C = config
     if not isinstance(it, dict) or it.get("source") not in sources:
         raise C.ConfigError(f"{where}: unknown source '{it.get('source') if isinstance(it, dict) else it}'")
@@ -162,7 +163,7 @@ def parse_item(it: Any, where: str, sources: Dict[str, Any], *, canvas: Tuple[in
         raise C.ConfigError(f"{where}: dst, or position, required")
     if pad and (pad.l + pad.r >= dst.w or pad.t + pad.b >= dst.h):
         raise C.ConfigError(f"{where}: pad leaves nothing of the {dst.w}x{dst.h} box")
-    if yuva_stored(None, source) and size == (dst.w, dst.h) and not pad and not rotation and not any(flips.values()):
+    if yuva_stored(alpha_layer, source) and size == (dst.w, dst.h) and not pad and not rotation and not any(flips.values()):
         # A copy of an alpha layer keeps its chroma samples and their alpha as they are, so it sits
         # on the chroma grid: at an odd offset every chroma sample would be resampled by half a
         # sample, a soft edge where the same graphic drawn directly has a sharp one. One pixel of

@@ -1,14 +1,17 @@
-"""NVIDIA host smoke: a compositor whose canvas cannot draw an alpha layer leaves it out.
+"""NVIDIA host smoke: every mixer canvas draws an alpha layer, and a compositor whose canvas
+cannot leaves it out.
 
 A flattened scene's frame is an alpha layer in the mixer's canvas format (yuva_frame.hpp), and
-the kernel blends one only onto a canvas of that format. Every compositor of a show has it, so
-this smoke gives one of them another: an AUX bus that shows a scene with the flattened scene as
-an item over a packed RGB picture, and beside it the scene without.
+the kernel blends one only onto a canvas of that format. An AUX bus shows a scene with the
+flattened scene as an item over a packed RGB picture (scaled into its cell: the flatten entry
+draws it), and beside it the scene without.
 
- - On the show's own format (nv12) the bus draws the layer and counts nothing.
- - On a semiplanar canvas of another depth (p010le) the layer is not drawn and is counted
-   (`yuva_unsupported`), no node fails, and the cell is, sample for sample, the cell without
-   the layer: never an opaque box.
+ - A show on each canvas format (nv12, nv16, p010le, p210le): every compositor has the show's
+   format, the bus draws the layer and counts nothing, and no node fails.
+ - Every compositor of a show has its format, so the negatives give the bus another one. On a
+   semiplanar canvas of another depth (p010le under an nv12 show) the layer is not drawn and is
+   counted (`yuva_unsupported`), no node fails, and the cell is, sample for sample, the cell
+   without the layer: never an opaque box.
  - On a packed canvas (rgb0) the frame does not get as far as CudaRectDraw's guard: a compositor
    node refuses every YUV frame for a packed canvas where it takes it in, alpha layer or not, with
    "input hw sw_format mismatch". The show does not start, and that is what is checked.
@@ -25,7 +28,7 @@ import tempfile
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from _harness import frame_planes, nv12_planes
+from _harness import CHROMA_ROW_STEP, semiplanar_planes
 from smoke_flatten import H, ITEMS, W, Probe, build, make_media, node_errors
 
 FPS = 50
@@ -33,19 +36,15 @@ BUS = "guard"
 SCENE_CELLS = ["over", "alone"]   # a picture under the flattened scene, and the picture alone
 
 
-PLANES = {"nv12": nv12_planes, "p010le": lambda frame: frame_planes(frame, "p010le")}
-
-
 def cell_planes(frame, cell: dict, canvas_format: str) -> list:
-    """The samples of every plane of *frame* inside an AUX cell."""
-    luma = frame[0][cell["y"]:cell["y"] + cell["h"], cell["x"]:cell["x"] + cell["w"]]
-    # nv12_planes leaves the chroma pairs interleaved, frame_planes splits them.
-    columns = slice(cell["x"], cell["x"] + cell["w"]) if canvas_format == "nv12" else slice(cell["x"] // 2, (cell["x"] + cell["w"]) // 2)
-    return [luma, *(plane[cell["y"] // 2:(cell["y"] + cell["h"]) // 2, columns] for plane in frame[1:])]
+    """The samples of both planes of *frame* (luma, interleaved chroma) inside an AUX cell."""
+    sub, columns = CHROMA_ROW_STEP[canvas_format], slice(cell["x"], cell["x"] + cell["w"])
+    return [frame[0][cell["y"]:cell["y"] + cell["h"], columns], frame[1][cell["y"] // sub:(cell["y"] + cell["h"]) // sub, columns]]
 
 
-def check(canvas_format: str, outcome: str) -> None:
-    """*outcome*: the bus's canvas "draws" the alpha layer, "skips" it, or its node "refuses" the frame."""
+def check(show_format: str, canvas_format: str, outcome: str) -> None:
+    """A show on *show_format* whose AUX bus composes on *canvas_format*. *outcome*: the bus's canvas
+    "draws" the alpha layer, "skips" it, or its node "refuses" the frame."""
     from pyplumber.mixer import application
     from pyplumber.mixer.cli import load_avp_api
     with tempfile.TemporaryDirectory(prefix="avp-alpha-guard-") as directory:
@@ -55,7 +54,8 @@ def check(canvas_format: str, outcome: str) -> None:
         # scene's frame is then the only YUV frame the bus is given.
         under = {"source": "lt", **whole}
         document = {
-            "canvas": {"width": W, "height": H, "fps": FPS}, "sources": make_media(root, FPS), "initial_scene": "pgm",
+            "canvas": {"width": W, "height": H, "fps": FPS, "working_format": show_format}, "sources": make_media(root, FPS),
+            "initial_scene": "pgm",
             "scenes": [{"id": "pgm", "items": [{"source": "cam", **whole}]},
                        {"id": "graphics", "flatten": True, "size": [W, H], "items": ITEMS},
                        {"id": "over", "items": [under, {"source": "graphics", **whole, "blend": True}]},
@@ -64,18 +64,20 @@ def check(canvas_format: str, outcome: str) -> None:
             "aux_buses": [{"id": BUS, "full_rate": True, "scenes": SCENE_CELLS + [None] * (8 - len(SCENE_CELLS)),
                            "renditions": [{"id": "monitor", "port": 15116}]}]}
         api = load_avp_api()
-        compositor, force_fps = api.MixerCompositor, api.ForceFPS
-        # The bus composes on a canvas of the format under test. Its encoder is told the show's
+        compositor, force_fps, filter_video = api.MixerCompositor, api.ForceFPS, api.FilterVideo
+        # The bus composes on a canvas of the format under test (the show's own, or another). Its
+        # encoder (and, on a canvas other than nv12, the conversion before it) is told the show's
         # format and the show's start waits for its packets, so it encodes the program instead;
         # the bus's own edge is downloaded.
         retarget = {f"aux_{BUS}_out": "guard_encoded_instead", "mixer_final_out": "guard_program"}
         api.MixerCompositor = lambda params: compositor({**params, "sw_format": canvas_format} if params["name"] == f"aux_{BUS}_comp" else params)
         api.ForceFPS = lambda params: force_fps({**params, "src": retarget.get(params["src"], params["src"])})
+        api.FilterVideo = lambda params: filter_video({**params, "src": retarget.get(params["src"], params["src"])})
         app = build(document, root, taps={}, api=api)
         app.avp.edges.planCapacity("guard_cpu", 2)
         app.avp.addNode(api.Split({"name": "guard_split", "src": "mixer_final_out", "dst": list(retarget.values()),
                                    "drop": ["guard_encoded_instead"], "group": application.OUTPUT_GROUP}))
-        app.avp.addNode(api.FilterVideo({"name": "guard_download", "src": f"aux_{BUS}_out", "dst": "guard_cpu", "threads": 1,
+        app.avp.addNode(filter_video({"name": "guard_download", "src": f"aux_{BUS}_out", "dst": "guard_cpu", "threads": 1,
                                          "hwaccel": application.HWACCEL, "graph": f"hwdownload,format={canvas_format}",
                                          "group": f"aux_{BUS}"}))
         errors = node_errors(app)
@@ -84,14 +86,14 @@ def check(canvas_format: str, outcome: str) -> None:
                 app.start()
             except RuntimeError as error:
                 assert outcome == "refuses" and f"aux_{BUS}_comp" in str(error) and "sw_format mismatch" in str(error), error
-                print(f"PASS: {canvas_format} canvas: the bus's compositor refuses the flattened scene's frame where it takes "
+                print(f"PASS: {canvas_format} canvas in a {show_format} show: the bus's compositor refuses the flattened scene's frame where it takes "
                       f"it in ({error})", flush=True)
                 return
             assert outcome != "refuses", f"{canvas_format}: the bus took a YUV frame for a packed canvas"
             assert app.aux_buses is not None
             bus, = app.aux_buses
             cells = dict(zip(SCENE_CELLS, (c for c in bus.cells() if c["role"] == "slot")))
-            probe = Probe(app, "guard", PLANES[canvas_format])
+            probe = Probe(app, "guard", semiplanar_planes(canvas_format))
             status = lambda: app.avp.node(bus.node_name).getObject("status")
             # The node publishes its counters every 60 frames, and composes a frame only when its
             # edge has room: the pictures are read all the while.
@@ -110,13 +112,18 @@ def check(canvas_format: str, outcome: str) -> None:
                 assert skipped >= frames - 120 > 0, f"{canvas_format}: {skipped} alpha layers counted in {frames} frames"
                 assert differing == 0, f"{canvas_format}: the layer left out changed {differing} samples of the canvas"
             assert not errors, errors
-            print(f"PASS: {canvas_format} canvas: the alpha layer is {'drawn' if outcome == 'draws' else 'left out'}; "
+            print(f"PASS: {canvas_format} canvas in a {show_format} show: the alpha layer is {'drawn' if outcome == 'draws' else 'left out'}; "
                   f"yuva_unsupported {skipped} in {frames} frames, {differing} samples differ from the cell without it", flush=True)
         finally:
             app.stop()
 
 
 if __name__ == "__main__":
-    check("nv12", "draws")
-    check("p010le", "skips")
-    check("rgb0", "refuses")
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--canvas", nargs="+", choices=("nv12", "nv16", "p010le", "p210le"),
+                        default=["nv12", "nv16", "p010le", "p210le"], help="the show formats that must draw the layer")
+    for show_format in parser.parse_args().canvas:
+        check(show_format, show_format, "draws")
+    check("nv12", "p010le", "skips")
+    check("nv12", "rgb0", "refuses")

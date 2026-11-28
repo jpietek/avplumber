@@ -65,8 +65,8 @@ static void bench(AVPixelFormat format, int width, int height, const Canvas &can
 }
 
 int main() try {
-    const Canvas canvases[] = {{AV_PIX_FMT_BGRA, 2, "bgra"}, {AV_PIX_FMT_NV12, 2, "nv12"}, {AV_PIX_FMT_P010LE, 2, "p010"},
-                               {AV_PIX_FMT_P010LE, 1, "p010 pq"}};
+    const Canvas canvases[] = {{AV_PIX_FMT_BGRA, 2, "bgra"}, {AV_PIX_FMT_NV12, 2, "nv12"}, {AV_PIX_FMT_NV16, 2, "nv16"},
+                               {AV_PIX_FMT_P010LE, 2, "p010"}, {AV_PIX_FMT_P210LE, 2, "p210"}, {AV_PIX_FMT_P010LE, 1, "p010 pq"}};
     for (const int height : {1080, 2160})
         for (const AVPixelFormat format : {AV_PIX_FMT_YUVA444P12LE, AV_PIX_FMT_YUVA444P10LE, AV_PIX_FMT_YUVA420P,
                                            AV_PIX_FMT_ARGB, AV_PIX_FMT_BGRA, AV_PIX_FMT_UYVY422})
