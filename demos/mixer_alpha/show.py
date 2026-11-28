@@ -43,8 +43,8 @@ class Layout:
         return {"dst": {"x": 0, "y": 0, "w": self.w, "h": self.h}}
 
     def pip(self) -> dict[str, Any]:
-        """A quarter-size box at the top right."""
-        return self.box(-BOX_MARGIN, BOX_MARGIN, 640, 360)
+        """A quarter-size box at the right, under the corner bugs of the graphics package."""
+        return self.box(-BOX_MARGIN, 300, 640, 360)
 
 
 def build(width: int, height: int, cams: list[str], gfx: dict[str, dict[str, Any]], cards: list[tuple[str, str]]):
