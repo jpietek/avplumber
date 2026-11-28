@@ -338,9 +338,8 @@ def test_the_preset_and_a_generic_show_get_the_same_pack_from_one_builder(tmp_pa
 
 @pytest.mark.parametrize("orientation, mode, reason", [
     ("portrait", (8, "420"), "landscape"),
-    ("landscape", (8, "422"), "8-bit 4:2:0"),
-    ("landscape", (10, "420"), "8-bit 4:2:0"),
-    ("landscape", (10, "422"), "8-bit 4:2:0"),
+    ("landscape", (10, "420"), "8-bit SDR"),
+    ("landscape", (10, "422"), "8-bit SDR"),
 ])
 def test_the_pack_is_refused_with_the_reason_on_a_canvas_it_does_not_go_on(orientation, mode, reason):
     settings = {**demo_setup.alpha_dsk_preset(GEFORCE), "orientation": orientation, "bit_depth": mode[0], "chroma": mode[1]}
@@ -352,6 +351,7 @@ def test_the_pack_is_refused_with_the_reason_on_a_canvas_it_does_not_go_on(orien
     width, height = (1080, 1920) if orientation == "portrait" else (1920, 1080)
     assert graphics_pack.supports({"width": width, "height": height, "working_format": demo_setup.working_format(*mode)})
     assert demo_setup.pack_status()["refused"]["landscape 8:420"] is None
+    assert demo_setup.pack_status()["refused"]["landscape 8:422"] is None
 
 
 def test_a_pack_that_leaves_no_room_for_a_source_is_refused_naming_the_pack():

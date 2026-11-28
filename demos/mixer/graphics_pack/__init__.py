@@ -26,7 +26,7 @@ from .catalog import CARD, GALLERY, GPU_FORMATS, MEDIA_PREFIX, SHOW_FORMATS, SPE
 
 PACK_VERSION = 3   # 1: the files of the former alpha DSK demo, at 25 fps only; 2: 29.97 and 59.94 fps files at 19001/317 fps
 # The canvases the pack's 8-bit SDR graphics, laid out for 16:9, are offered on.
-PACK_WORKING_FORMATS = ("nv12",)
+PACK_WORKING_FORMATS = ("nv12", "nv16")   # SDR 8-bit canvases: alpha keys work on 4:2:0 and 4:2:2 alike
 # What one Setup "Alpha clip" unit (instance_profiles alpha_clips) decodes: 1080p at 25 fps.
 ALPHA_CLIP_PIXELS_PER_SECOND = 1920 * 1080 * 25
 # The former demo's media, before the pack's versioned folders: removed like an old version.
@@ -38,7 +38,7 @@ def supports(canvas: dict[str, Any]) -> str | None:
     if canvas["width"] < canvas["height"]:
         return "The graphics pack is laid out for a landscape (16:9) canvas"
     if canvas.get("working_format", "nv12") not in PACK_WORKING_FORMATS:
-        return f"The graphics pack's SDR graphics play on an 8-bit 4:2:0 canvas ({', '.join(PACK_WORKING_FORMATS)})"
+        return f"The graphics pack's SDR graphics play on an 8-bit SDR canvas, 4:2:0 or 4:2:2 ({', '.join(PACK_WORKING_FORMATS)})"
     return None
 
 
