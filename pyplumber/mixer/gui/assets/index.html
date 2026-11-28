@@ -168,18 +168,20 @@
   #next-keys { min-width: 0; padding: 2px; overflow-x: auto; scrollbar-width: none; }
   #next-keys::-webkit-scrollbar { display: none; }
   #next-keys.more { mask-image: linear-gradient(90deg, #000 calc(100% - 20px), transparent); }
-  #next-keys button { flex: none; padding: 2px 7px; }
+  #next-keys button { flex: none; padding: 2px 5px; gap: 3px; }
   .next .seg button[aria-pressed="true"] { background: var(--accent); color: #1c1305; }
   .next .seg button.air::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--pgm); }
 
-  /* Keys and slots: a fixed room, whatever the show has. The two cards are as tall as --room-rows rows of 30 px
-     (fewer in a short window, more in a tall one), so the transition panel, the scenes and the outputs stay where they are with 0 keys or
-     32; each card shows the keys or slots its room holds and pages the rest (panelPages in the script). */
-  .row2 { --room-rows: 4; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 10px; }
-  @media (height < 860px) { .row2 { --room-rows: 3; } }
-  @media (height >= 1300px) { .row2 { --room-rows: 6; } }   /* a tall window: the scenes have room to spare */
+  /* Keys and slots: a fixed room, whatever the show has. The two cards hold --room px of rows (3 rows of keys, 2 in a
+     window under 800 px high), so the transition panel, the scenes and the outputs stay where they are with 0 keys or
+     32; each card shows the keys or slots its room holds and pages the rest (panelPages in the script). The Slots card
+     is as wide as its columns of 100 px, the Keys card has the rest. */
+  .row2 { --room: 138px; display: grid; grid-template-columns: minmax(0, 1fr) min-content; gap: 10px; }
+  @media (height < 800px) { .row2 { --room: 90px; } }
   #row2.single { grid-template-columns: minmax(0, 1fr); }
-  .row2 > .panel { height: calc(var(--room-rows) * 36px + 50px); box-sizing: border-box; display: flex; flex-direction: column; }
+  .row2 > .panel { height: calc(var(--room) + 56px); box-sizing: border-box; display: flex; flex-direction: column; }
+  /* The header's note gives way: the card is as wide as its slots, not as their note. */
+  #slots-card > header { contain: inline-size; }
   /* The header keeps its height with or without a pager: the pages never change the room they share. */
   .row2 > .panel > header { height: 26px; flex: none; }
   .row2 > .panel > header .note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -191,16 +193,21 @@
   /* A red dot on a page arrow: a key on air on a page that way. */
   .pg.air { position: relative; }
   .pg.air::after { content: ""; position: absolute; top: 2px; right: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--pgm); }
-  .keys, .slots { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr)); grid-auto-rows: 30px;
-                  gap: 6px; padding: 8px 12px 10px; align-content: start; }
+  .keys, .slots { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr)); grid-auto-rows: 42px;
+                  gap: 6px; padding: 8px 10px 10px; align-content: start; }
+  .slots { grid-template-columns: repeat(var(--cols, 1), minmax(100px, 1fr)); grid-auto-rows: 26px; }
   #slot-note.warn { color: var(--accent); }
-  /* A key in one line: its number and short name (the take button), its source, its rate. A hover or the focus on the
-     name shows the rest: the whole label, the source, its format, the rate and the state. */
-  .key { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; border-radius: 8px; background: var(--cap); }
-  .key .take { flex: 1 1 auto; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 7px; border: 0; background: none; cursor: pointer;
-               padding: 0 2px 0 7px; text-align: left; font-size: 12.5px; border-radius: 8px; }
+  /* A key in two short lines, as tall as a scene tile: its number, short name and rate over its source and a combo's
+     item count. The take button is the card's left column, under the source. A hover or the focus on it shows the
+     rest: the whole label, the source, its format, the rate and the state. */
+  .key { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 22px 1fr; min-width: 0;
+         border-radius: 8px; background: var(--cap); }
+  .key .take { grid-area: 1 / 1 / 3 / 2; min-width: 0; display: flex; align-items: flex-start; gap: 7px; border: 0; background: none; cursor: pointer;
+               padding: 3px 2px 0 7px; text-align: left; font-size: 12.5px; line-height: 16px; border-radius: 8px; }
   .key .take span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .key > .rt { order: 1; }   /* after the source, at the card's end */
+  .key > .rt { grid-area: 1 / 2; align-self: center; margin-right: 3px; padding-inline: 4px; position: relative; }
+  .key > .ksrc { grid-area: 2 / 1 / 3 / 3; position: relative; padding: 0 4px 2px 25px; pointer-events: none; }   /* between its controls, the take */
+  .key > .ksrc > * { pointer-events: auto; }
   .key > .tip { pointer-events: none; }   /* read only: a click through it would take the key */
   .key:has(> .take:hover) > .tip, .key:has(> .take:focus-visible) > .tip { display: block; }
   /* The key's number: red while on air, amber while armed for the next transition. */
@@ -211,20 +218,23 @@
   @keyframes key-fade { to { box-shadow: inset 2px 0 0 rgb(229 72 77 / .3); } }
   .key.on .kn { background: var(--pgm); color: #fff; }
   /* The key's source: a picker of the keyer's sources, its state badges, and a combo's items to take in and out. */
-  .ksrc { flex: 0 2 auto; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 60%; }   /* gives way before the name */
+  .ksrc { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .ksrc > :first-child { min-width: 0; }
-  .ksrc .picker { padding: 3px 8px; font-size: 12px; gap: 6px; }
+  .ksrc .picker { padding: 1px 5px; font: 500 11.5px var(--mono); gap: 5px; background: none; color: var(--muted); }
+  .ksrc .picker:hover, .ksrc .picker[aria-expanded="true"] { background: var(--cap-hi); color: var(--text); }
+  .ksrc .src { display: block; padding: 1px 5px; font: 500 11.5px var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .kb { flex: none; font: 700 9px var(--mono); font-style: normal; padding: 1px 4px; border-radius: 3px; background: var(--accent); color: #1c1305; }
   .kb.swap { background: var(--well); color: var(--text); }
   .kit { border: 0; border-radius: 4px; background: var(--well); color: var(--faint); cursor: pointer; font: 600 10px var(--mono); padding: 2px 5px; }
   .kit[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--pgm); }
   /* A combo's items: a count of those in (in/all) that opens, on a hover or the focus, a panel of their toggles. */
-  .kitems { position: relative; flex: none; }
+  .kitems { position: relative; flex: none; margin-left: auto; }   /* under the rate, at the card's end */
   .kitems > .kit { color: var(--muted); }
-  .kitems > .tip { min-width: 0; width: max-content; max-width: 320px; padding: 10px 12px; }
+  .kitems > .tip { min-width: 0; width: max-content; max-width: 320px; padding: 10px 12px; overflow: visible; }
   .kitems > .tip > div { display: flex; flex-wrap: wrap; gap: 4px; }
   .kitems:hover > .tip, .kitems:focus-within > .tip { display: block; }
-  .kitems:hover::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 8px; }
+  /* The pointer crosses the gap to the toggles over this bridge, as wide as the panel, so a slant towards one keeps it open. */
+  .kitems > .tip::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 10px; }
   .key.armed .kn { background: var(--accent); color: #1c1305; }
   /* A rate tag: a click steps its presets, the wheel a frame, F2 types it in place. */
   .rt { flex: none; margin-right: 6px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; font: 600 10px var(--mono); padding: 2px 5px; }
@@ -237,13 +247,15 @@
   .rt.own { color: var(--text); }   /* a key's own rate; a faint tag follows All */
   .rt.edit { display: inline-flex; align-items: center; background: var(--bg); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); cursor: auto; }
   .rt.edit input { width: 3em; border: 0; background: none; color: inherit; font: inherit; padding: 0; outline: none; }
-  .slotc { display: flex; min-width: 0; border-radius: 8px; background: var(--cap); overflow: hidden; }
-  .slotc .clear { flex: none; border: 0; background: none; color: var(--faint); cursor: pointer; padding: 0 8px; font-size: 14px; }
-  .slotc .clear:hover { color: var(--text); background: var(--cap-hi); }
-  /* A slot in one line: its number, the scene's id and, where there is room, its label. */
-  .slot { flex: 1; display: flex; align-items: center; gap: 7px; min-width: 0; border: 0; background: none; padding: 0 4px 0 9px; text-align: left; cursor: pointer; white-space: nowrap; }
+  /* A slot in one line: its number, the scene's id and, where there is room, its label; its clear button over the
+     line's end on a hover or the focus. */
+  .slotc { position: relative; display: flex; min-width: 0; border-radius: 7px; background: var(--cap); overflow: hidden; }
+  .slotc .clear { position: absolute; top: 0; right: 0; bottom: 0; border: 0; background: var(--cap-hi); color: var(--muted); cursor: pointer; padding: 0 8px; font-size: 14px; opacity: 0; }
+  .slotc:hover .clear, .slotc .clear:focus-visible { opacity: 1; }
+  .slotc .clear:hover { color: var(--text); }
+  .slot { flex: 1; display: flex; align-items: center; gap: 5px; min-width: 0; border: 0; background: none; padding: 0 5px 0 7px; text-align: left; cursor: pointer; white-space: nowrap; }
   .slot b { flex: none; font: 700 10px var(--mono); color: var(--faint); }
-  .slot > span { font: 500 12px var(--mono); }
+  .slot > span { font: 500 11.5px var(--mono); }
   .slot > .nm { flex: 0 1 auto; }
   .slot > .slab { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 400 11.5px var(--ui); color: var(--faint); }
   /* A scene id too long for its box gives way in its stem, never in the number that tells it from its neighbours. */
@@ -354,8 +366,8 @@
     .upright #lever::-webkit-slider-thumb { width: 80px; height: 36px; }
     .upright #lever::-moz-range-thumb { width: 80px; height: 36px; }
   }
-  /* A short window: the upright panel tightens before the page scrolls. */
-  @media (width > 1150px) and (660px <= height <= 800px) {
+  /* A short window (under 860 px): the upright panel tightens before the page scrolls. */
+  @media (width > 1150px) and (660px <= height < 860px) {
     .upright .tp { row-gap: 6px; } .upright .side { gap: 5px; } .upright .types button { padding-block: 3px; }
     .upright .takes { grid-template-columns: 1fr 1fr; grid-template-rows: auto; }
   }
@@ -1547,10 +1559,10 @@ rateTag(allTag, "The All rate",
         {target: null, current: () => allRate(state?.dsk || [])});
 allTag.title = "The rate of every key without its own · click: next preset (cut, ¼ s, ½ s, 1 s) · wheel: a frame, with Shift: a second";
 $("all-take").onclick = toggleAllKeys;
-// The Keys and Slots cards page in their fixed room (.row2): a page is as many 30 px rows as the room holds, in
-// columns of at least `min` px, no more columns than fill the rows; the rest stay in the card, hidden, a page away on
-// its pager (pagerControls, as a viewer's). `marks` dresses the pager for what the other pages hold.
-function panelPages(grid, {unit, noun, min, marks}) {
+// The Keys and Slots cards page in their fixed room (.row2): a page is as many rows as the room holds, in the
+// columns `columns(items, rows, width, gap)` gives; the rest stay in the card, hidden, a page away on its pager
+// (pagerControls, as a viewer's). `marks` dresses the pager for what the other pages hold.
+function panelPages(grid, {unit, noun, columns, marks}) {
   const panel = {pager: pagerControls(false), page: 0, size: Infinity};
   const [prev, pg, next] = panel.pager.children;
   panel.pg = pg;
@@ -1563,17 +1575,18 @@ function panelPages(grid, {unit, noun, min, marks}) {
   };
   prev.onclick = () => panel.turn(-1);
   next.onclick = () => panel.turn(1);
-  // Whether item i is on the page shown.
+  // Whether item i is on the page shown; the page that shows it.
   panel.shows = (i) => Math.floor(i / panel.size) === panel.page;
+  panel.reveal = (i) => { if (i >= 0 && !panel.shows(i)) panel.turn(Math.floor(i / panel.size) - panel.page); };
   panel.show = () => {
     const items = [...grid.children], cs = getComputedStyle(grid), gap = parseFloat(cs.columnGap) || 0;
     const w = grid.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     const h = grid.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
     if (w <= 0 || h <= 0) return;   // hidden: measured when shown
     const rows = Math.max(1, Math.floor((h + gap) / (parseFloat(cs.gridAutoRows) + gap)));
-    const fit = Math.max(1, Math.floor((w + gap) / (min + gap)));
-    grid.style.setProperty("--cols", String(Math.min(fit, Math.max(1, Math.ceil(items.length / rows)))));
-    panel.size = fit * rows;
+    const cols = Math.max(1, columns(items.length, rows, w, gap));
+    grid.style.setProperty("--cols", String(cols));
+    panel.size = cols * rows;
     const pages = Math.max(1, Math.ceil(items.length / panel.size));
     panel.page = Math.min(Math.max(panel.page, 0), pages - 1);
     items.forEach((item, i) => (item.hidden = !panel.shows(i)));
@@ -1584,11 +1597,18 @@ function panelPages(grid, {unit, noun, min, marks}) {
     renderPager(panel);
     marks?.(panel, prev, next);
   };
-  new ResizeObserver(() => { const size = panel.size; panel.show(); if (state && size !== panel.size) renderNext(); }).observe(grid);
+  // The row too: the Slots card's columns follow its width, not their own.
+  const resized = new ResizeObserver(() => { const size = panel.size; panel.show(); if (state && size !== panel.size) renderNext(); });
+  resized.observe(grid);
+  resized.observe($("row2"));
   return panel;
 }
-// A key on air on another page: a red dot on the arrow towards it, its number and name in the arrow's title.
-const keysPanel = panelPages($("keys"), {unit: "Keys", noun: "keys", min: 230, marks: (panel, prev, next) => {
+// How many columns of `min` px fit in `width`.
+const fitColumns = (width, min, gap) => Math.max(1, Math.floor((width + gap) / (min + gap)));
+// Keys: as many columns of compact cards as fit, the keys after them on further pages. A key on air on another page:
+// a red dot on the arrow towards it, its number and name in the arrow's title.
+const keysPanel = panelPages($("keys"), {unit: "Keys", noun: "keys", columns: (n, rows, width, gap) => fitColumns(width, 165, gap),
+                                         marks: (panel, prev, next) => {
   const keys = state?.dsk || [], first = panel.page * panel.size, last = first + panel.size;
   const air = (from, to) => keys.slice(from, to).map((key, n) => key.on_air ? `${from + n + 1} ${keyShortLabel(key)}` : "").filter(Boolean);
   for (const [button, list, name] of [[prev, air(0, first), "Previous page"], [next, air(last, keys.length), "Next page"]]) {
@@ -1596,7 +1616,13 @@ const keysPanel = panelPages($("keys"), {unit: "Keys", noun: "keys", min: 230, m
     button.title = list.length ? `${name} · on air there: ${list.join(", ")}` : name;
   }
 }});
-const slotsPanel = panelPages($("slots"), {unit: "Slots", noun: "slots", min: 110});
+// Slots: as many columns as show them all in the room's rows, in at most half the row beside the keys (less the gap
+// and the card's padding and borders; the whole row alone); the card is as wide as these columns (.row2), so it never
+// stretches across room the keys could use.
+const slotsPanel = panelPages($("slots"), {unit: "Slots", noun: "slots", columns: (n, rows, width, gap) => {
+  const row = $("row2"), room = row.classList.contains("single") ? width : (row.clientWidth - 10) / 2 - 22;
+  return Math.min(fitColumns(room, 100, gap), Math.ceil(n / rows));
+}});
 function renderKeys() {
   const keys = state.dsk || [];
   settleRates(keys);
@@ -1671,10 +1697,12 @@ function keyTip(box, take, key, i, rate) {
 // NO SRC while it is on with nothing to draw, SWAP while a switch waits, and a combo's items as toggles.
 function keySource(key) {
   const line = el("div", "ksrc"), pool = new Set((settings().dsk_sources || []).map((source) => source.id));
-  const anchor = el("span");
+  const anchor = el("span"), filter = (source) => !pool.size || pool.has(source.id);
   line.append(anchor);
-  pickAlphaSource(anchor, {current: key.source, filter: (source) => !pool.size || pool.has(source.id),
-                           onPick: (id) => { if (id !== key.source) command({command: "dsk", key: key.id, source: id}); }});
+  // A show without alpha sources to pick from: the source's id, read only.
+  if (!alphaSources().some(filter)) anchor.append(el("span", "src", key.source || ""));
+  else pickAlphaSource(anchor, {current: key.source, filter,
+                                onPick: (id) => { if (id !== key.source) command({command: "dsk", key: key.id, source: id}); }});
   const badge = (text, kind, title) => { const b = el("i", kind ? `kb ${kind}` : "kb", text); b.title = title; line.append(b); };
   if (key.on && key.available === false) badge("NO SRC", "", `${keyLabel(key)} is on, but ${key.source} has no frame to draw`);
   if (key.pending_source) badge("SWAP", "swap", `Switching to ${key.pending_source} when it has a frame`);
@@ -1776,7 +1804,7 @@ function renderSlots() {
     assign.setAttribute("aria-pressed", String(armedSlot === i));
     assign.append(el("b", "", `M${i + 1}`), scene ? sceneName(scene) : el("span", "", "empty"));
     if (scene && sceneInfo(scene).label) assign.append(el("span", "slab", sceneInfo(scene).label));
-    assign.title = scene ? `${scene} · click, then a scene to replace` : "Click, then a scene";
+    assign.title = scene ? `${[scene, sceneInfo(scene).label].filter(Boolean).join(" · ")} · click, then a scene to replace` : "Click, then a scene";
     assign.onclick = () => { armedSlot = armedSlot === i ? null : i; renderSlots(); };
     const clear = el("button", "clear", "×");
     clear.type = "button";
@@ -1793,6 +1821,7 @@ function assignSlot(slot, scene) {
   if (!aux) return;
   const assignments = [...aux.scenes];
   assignments[slot] = scene;
+  slotsPanel.reveal(slotsOf(aux).indexOf(slot));   // a slot assigned from the keyboard on another page comes into view
   // A stale expected_revision comes back as an error; the refresh then loads the current assignments.
   return command({command: "aux", bus: aux.id, expected_revision: aux.revision, scenes: assignments},
                  () => { armedSlot = null; });
