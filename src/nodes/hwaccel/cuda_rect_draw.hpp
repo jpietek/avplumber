@@ -101,7 +101,8 @@ public:
     /// Composes a canvas that is an alpha layer (Canvas::alpha_out; `canvas` from a YuvaPool): the
     /// layers premultiplied over video black in the colour planes and their coverage in A and Ac.
     /// One launch over the canvas writes only the tiles a layer reaches, so a graphics scene that
-    /// spans the frame costs what its graphics cover. `held` names where this same buffer holds
+    /// spans the frame costs what its graphics cover; a member of half the canvas or more is culled
+    /// by the occupancy of its own alpha, and the launch then writes every tile. `held` names where this same buffer holds
     /// something from its last use (the whole canvas for a new one), a rectangle per layer: those no
     /// layer covers now are cleared first, the rest of the buffer is transparent already; it is
     /// set to this draw's. Returns the rectangles drawn, merged so that none overlap; outside them

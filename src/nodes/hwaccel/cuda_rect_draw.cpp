@@ -941,10 +941,33 @@ std::vector<RectViewport> CudaRectDraw::drawFlatten(CUstream stream, const std::
     std::vector<DrawOp> split;
     const std::vector<DrawOp> &ops = splitAlphaLayers(whole_ops, split) ? split : whole_ops;
     const RectViewport whole{0, 0, canvas_.width, canvas_.height};
+    // A blended member that spans half the canvas or more (a full-frame clip or page that shows a
+    // lower third) is culled by the occupancy of its alpha, reduced here on every draw; a tick whose
+    // members stand is not drawn at all. A smaller member gains less than its reduction and the
+    // writing of every tile below cost.
+    std::vector<std::pair<const AVFrame *, AlphaOccupancy>> culling;
+    for (size_t i = 0; i < ops.size(); ++i) {
+        const DrawOp &op = ops[i];
+        const LayerSpec &L = op.layer;
+        const AVFrame *src = op.src ? op.src->raw() : nullptr;
+        const int64_t w = L.dst_w > 0 ? L.dst_w : L.crop_w, h = L.dst_w > 0 ? L.dst_h : L.crop_h;
+        if (!src || !L.blend || op.transform || 2 * w * h < int64_t(canvas_.width) * canvas_.height ||
+            std::any_of(culling.begin(), culling.end(), [&](const auto &held_map) { return held_map.first == src; }))
+            continue;
+        if (const AlphaOccupancy occ = occupancy(stream, i, src); occ.map) culling.emplace_back(src, occ);
+    }
     TableKinds kinds;
     kinds.alpha_out = true;
     std::vector<size_t> drawn;
-    const int n = fillTable(stream, ops, canvas, kinds, &drawn);
+    std::swap(occupancy_, culling);
+    int n = 0;
+    try {
+        n = fillTable(stream, ops, canvas, kinds, &drawn);
+    } catch (...) {
+        std::swap(occupancy_, culling);
+        throw;
+    }
+    std::swap(occupancy_, culling);
     // Where each layer the table holds may write: outside these the buffer is clear once this draw
     // is done. Only those: a layer fillTable left out (a frame it cannot draw) writes nothing, so its
     // place must be cleared like any other this draw leaves, or the pool buffer's older picture
@@ -957,9 +980,11 @@ std::vector<RectViewport> CudaRectDraw::drawFlatten(CUstream stream, const std::
                                                 canvas_.width, canvas_.height);
         if (!view.empty()) rects.push_back(view);
     }
-    // No occupancy here: a tile it culled would keep what the buffer's last use left there, which
-    // the clearing below takes for redrawn.
-    for (int i = 0; i < n; ++i) table_host_[i].occ = 0;
+    // A tile whose layers the occupancy culled counts as not reached, and would keep what the
+    // buffer's last use left there, which the clearing below takes for redrawn: a draw with culled
+    // members writes every tile instead.
+    bool culled = false;
+    for (int i = 0; i < n; ++i) culled = culled || table_host_[i].occ;
     const AVPixFmtDescriptor *cd = av_pix_fmt_desc_get(canvas_.sw_fmt);
     const int sub_x = cd->log2_chroma_w, sub_y = cd->log2_chroma_h, bytes = sampleBytes(canvas_.sw_fmt);
     // Where the flatten entry writes A and Ac for a launch over `view`: at its origin, like the colour planes.
@@ -985,8 +1010,8 @@ std::vector<RectViewport> CudaRectDraw::drawFlatten(CUstream stream, const std::
     // One launch over the canvas draws every layer; the tiles no layer reaches it leaves, clear as
     // they are (AvpRectAlphaOut::keep). A launch per rectangle cost more: the device runs them
     // one after another, each as long as its slowest tile (tests/cuda/bench_combo.cu). With more
-    // to clear than a few rectangles, the one launch writes every tile instead.
-    const bool write_all = stale.size() > max_viewports_;
+    // to clear than a few rectangles, or with culled members, the one launch writes every tile instead.
+    const bool write_all = culled || stale.size() > max_viewports_;
     if (write_all) stale.clear();
     const size_t clear_slots = tableStride() * (1 + max_viewports_);
     // Every table is staged before the first upload is queued: an upload reads the staging when the
