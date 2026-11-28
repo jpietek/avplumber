@@ -122,6 +122,17 @@ class FakeMixer:
     def add_scene(self, name, sources, *, routes=None):
         self.scenes[name] = {"sources": sources, "routes": routes}
 
+    def add_flatten_slot(self, names, inputs, fed):
+        self.flatten_slots = getattr(self, "flatten_slots", [])
+        self.flatten_slots.append({"names": names, "inputs": inputs, "fed": set(fed), "scene": None})
+        return len(self.flatten_slots) - 1
+
+    def set_flatten_scene(self, k, name, layers, **parameters):
+        self.flatten_slots[k]["scene"] = (name, layers, parameters)
+
+    def flattened_on_demand(self, source):
+        return True
+
     def set_initial_scene(self, name, slot):
         self.initial_scene = (name, slot)
 
@@ -1411,6 +1422,7 @@ def test_config_builds_one_chain_per_source_with_alias_fanout(tmp_path, monkeypa
         "alpha_sources": [{"id": "page", "kind": "browser", "alpha_label": "web", "layout": "native", "label": "page",
                            "width": 1920, "height": 1080, "on_demand": False}],
         "inputs": [["cam", "video"], ["cam", "video"], ["page", "browser"]],
+        "live_scenes": {"revision": 0, "slots": 0, "free": 0},
         "audio_sources": [],
         "direct": False, "fade_seconds": 0.8, "fade_curve": "linear", "fade_color": None, "move_unmatched": "fade", "transition": "cut",
         "wipe_file": "/media/swoosh.mov",

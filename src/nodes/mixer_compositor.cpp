@@ -270,6 +270,13 @@ class MixerCompositor : public CudaRectCompositor,
         prewarm_inputs_ = applied_prewarm_mask_ = preparing;
     }
 
+    /// How long a staged composition waits for its new inputs: its own `stage_timeout_ms`, else
+    /// two playout latencies and at least 250 ms.
+    int64_t stageTimeoutNs(const Parameters &value) const {
+        if (value.contains("stage_timeout_ms")) return int64_t(value.at("stage_timeout_ms").get<double>() * 1e6);
+        return std::max<int64_t>(250000000, 2 * playout_->latencyNs());
+    }
+
     void applyAuxComposition(const Parameters &value, avp::mixer::SourceMask mask) {
         auxInputs(mask);
         std::lock_guard<std::mutex> lock(layers_mutex_);
@@ -509,7 +516,8 @@ public:
             if (!zoom_status_.is_null()) result["zoom"] = zoom_status_;
             if (!move_status_.is_null()) result["move"] = move_status_;
         }
-        if (aux_) {
+        {
+            // A scene slot's too: a live edit of the scene on air stages like an AUX layout.
             std::lock_guard<std::mutex> lock(layers_mutex_);
             result["composition_pending"] = pending_composition_.has_value() || composition_preparing_.load();
             result["composition_error"] = composition_error_;
@@ -541,8 +549,7 @@ public:
                 // slot, and a transition reading it, without frames for the warm-up.
                 staged_mask_ = avp::mixer::parseSourceMask(update->at("active_inputs"));
                 staging_inputs_ = staged_mask_ & ~applied_active_mask_;
-                staged_deadline_ns_ = avp::mixer::monotonicNs() +
-                    std::max<int64_t>(250000000, 2 * playout_->latencyNs());
+                staged_deadline_ns_ = avp::mixer::monotonicNs() + stageTimeoutNs(*update);
                 staged_composition_ = std::move(update);
                 composition_preparing_ = true;
             } else if (update && !aux_) {
@@ -559,8 +566,7 @@ public:
                     warmup_started_pts_ = wallclock.pts();
                 } else {
                     staged_mask_ = mask;
-                    staged_deadline_ns_ = avp::mixer::monotonicNs() +
-                        std::max<int64_t>(250000000, 2 * playout_->latencyNs());
+                    staged_deadline_ns_ = avp::mixer::monotonicNs() + stageTimeoutNs(*update);
                     staged_composition_ = std::move(update);
                     composition_preparing_ = true;
                     auxInputs(applied_active_mask_, mask);
@@ -655,7 +661,19 @@ public:
             bool ready = true;
             for (size_t i = 0; i < source_edges_.size(); ++i)
                 if (staged_mask_.test(i) && !playout_->readyAtNextTick(i, now_ns)) ready = false;
-            if (!aux_ && (ready || now_ns >= staged_deadline_ns_)) {
+            if (!aux_ && !ready && now_ns >= staged_deadline_ns_ && staged_composition_->value("keep_on_timeout", false)) {
+                // A live edit of the scene on air (MixerOrchestrator::recomposeScenes): the slot
+                // keeps drawing what it drew, as an AUX bus does, rather than restart its inputs.
+                staging_inputs_.reset();
+                {
+                    std::lock_guard<std::mutex> lock(layers_mutex_);
+                    if (!pending_composition_)
+                        composition_error_ = "Scene inputs not ready; keeping the previous layout";
+                }
+                avp::timeline::mark("scene kept, inputs not warm");
+                staged_composition_.reset();
+                composition_preparing_ = false;
+            } else if (!aux_ && (ready || now_ns >= staged_deadline_ns_)) {
                 // Inputs that never warmed restart like a load into an idle slot.
                 staging_inputs_.reset();
                 applySlotComposition(*staged_composition_, ready);
@@ -801,6 +819,9 @@ public:
             if (layers.size() > size_t(draw_.maxLayers())) throw Error("aux: too many layers");
             const auto mask = avp::mixer::parseSourceMask(value.at("active_inputs"));
             if (value.contains("revision") && !value.at("revision").is_string()) throw Error("aux: revision must be a string");
+            if (value.contains("stage_timeout_ms") &&
+                    (!value.at("stage_timeout_ms").is_number() || value.at("stage_timeout_ms").get<double>() < 0))
+                throw Error("mixer_compositor: stage_timeout_ms must be a number of milliseconds");
             for (size_t i = 0; i < layers.size(); ++i)
                 if ((aux_ && layers[i].input < 0) || layers[i].sourceIndex(i) >= source_edges_.size())
                     throw Error("mixer_compositor: invalid input index");
@@ -999,7 +1020,9 @@ std::shared_ptr<MixerCompositor> MixerCompositor::create(NodeCreationInfo &nci) 
         if (params.contains("mixer")) {
             const auto state = InstanceSharedObjects<avp::mixer::MixerState>::get(nci.instance, params.at("mixer"));
             std::lock_guard<std::mutex> lock(state->mutex);
-            state->scene_definitions_frozen = true;
+            // Its scenes' preview layers come from whoever built it, who must resend them after a
+            // scene changes; the mixer's own Python says it does (mixer_selector "scene_definitions").
+            if (!state->scene_definitions_owned) state->scene_definitions_frozen = true;
         }
         if (!params.contains("subscriptions")) throw Error("aux: subscriptions are required");
     }

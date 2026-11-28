@@ -164,18 +164,53 @@ class _Runtime(SetupRuntime):
         return prepare_demo.plan(recipe, self.media_dir, ffmpeg=NO_FFMPEG)
 
 
-def test_setup_stores_a_scene_edit_for_the_next_reload_and_refuses_a_cycle(tmp_path):
+class _LiveMixer:
+    """The bridge as Setup's scene edits meet it: mixer.scene_edit refused with the mixer's words,
+    or applied (mixer.scene_edit_status)."""
+    def __init__(self):
+        self.requests, self.refuse, self.changed = [], None, 0
+
+    def scene_edit(self, request):
+        from pyplumber.mixer.control import AvpProtocolError
+        if self.refuse:
+            raise AvpProtocolError(f"500 ERROR: ConfigError: {self.refuse}")
+        self.requests.append(request)
+        return {"edit": len(self.requests), "state": "applying"}
+
+    def scene_edit_status(self):
+        return {"revision": len(self.requests), "last": {"edit": len(self.requests), "state": "applied", "warnings": []}}
+
+    def show_changed(self):
+        self.changed += 1
+
+
+def test_setup_applies_a_scene_edit_live_then_keeps_it_and_keeps_nothing_refused(tmp_path):
     (tmp_path / "recipe.json").write_text(json.dumps(recipe()))
-    runtime = _Runtime(tmp_path / "media", tmp_path / "recipe.json", bridge=None, profile={})
-    assert runtime.edit_scene("gfx_studio_wide", flatten=True) == {"flatten": True}
-    assert runtime.edit_scene("gfx_cam_full", add={"source": "gfx_studio_wide", "place": "pip_bottom_left"}) == {
-        "nested": [{"id": "scene_gfx_studio_wide", "source": "gfx_studio_wide", "place": "pip_bottom_left"}]}
-    before = (tmp_path / "recipe.json").read_text()
+    mixer = _LiveMixer()
+    runtime = _Runtime(tmp_path / "media", tmp_path / "recipe.json", bridge=mixer, profile={})
+    runtime.config_path.parent.mkdir(parents=True, exist_ok=True)
+    runtime.config_path.write_text(json.dumps(runtime.plan(recipe())[0]))   # the running show
+    assert runtime.edit_scene("gfx_studio_wide", flatten=True)["edits"] == {"flatten": True}
+    reply = runtime.edit_scene("gfx_cam_full", add={"source": "gfx_studio_wide", "place": "pip_bottom_left"})
+    assert reply["applied"] and reply["edits"] == {
+        "added": [{"id": "scene_gfx_studio_wide", "source": "gfx_studio_wide", "place": "pip_bottom_left"}]}
+    # The mixer got the stored id, so a restart names the item as the running show does.
+    assert mixer.requests[-1] == {"scene": "gfx_cam_full", "add": {"source": "gfx_studio_wide", "place": "pip_bottom_left",
+                                                                   "id": "scene_gfx_studio_wide"}}
+    show = json.loads(runtime.config_path.read_text())
+    assert scene(show, "gfx_cam_full")["items"][-1]["id"] == "scene_gfx_studio_wide" and scene(show, "gfx_studio_wide")["flatten"]
+    before = (tmp_path / "recipe.json").read_text(), runtime.config_path.read_text()
+    # The planner refuses a cycle before the mixer is asked; the mixer refuses what it cannot do live.
     with pytest.raises(mixer_config.ConfigError, match="cannot contain itself"):
         runtime.edit_scene("gfx_studio_wide", add={"source": "gfx_pip_inline", "place": "full"})
-    assert (tmp_path / "recipe.json").read_text() == before
-    assert runtime.edit_scene("gfx_cam_full", remove="scene_gfx_studio_wide") == {}
+    mixer.refuse = "a scene would draw 'cam_1' 2 times; the show was built with 1 pad for it"
+    with pytest.raises(ValueError, match="2 times; the show was built with 1 pad"):
+        runtime.edit_scene("gfx_cam_full", remove="scene_gfx_studio_wide")
+    assert ((tmp_path / "recipe.json").read_text(), runtime.config_path.read_text()) == before
+    mixer.refuse = None
+    assert runtime.edit_scene("gfx_cam_full", remove="scene_gfx_studio_wide")["edits"] == {}
     assert runtime.status()["scene_edits"] == {"gfx_studio_wide": {"flatten": True}, "gfx_cam_full": {}}
+    assert mixer.changed == 3
 
 
 # ---------- pictures at every rate ----------

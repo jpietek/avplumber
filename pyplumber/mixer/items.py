@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import threading
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .config import ConfigError, fade_curve, key_fade_seconds, scene_keys
 
@@ -30,19 +30,34 @@ class ItemStates:
         self.described = {f"{scene.id}/{item.id}": item for scene in cfg.scenes for item in scene.items if item.id}
         self.state: Dict[str, Dict[str, Any]] = {}   # commanded: {"on": bool, "opacity": float}
         self.lock = threading.Lock()
+        self.revision = 0   # scene edits applied while the show runs (live_scenes.py)
+
+    def rebind(self, cfg) -> None:
+        """The show as a live scene edit left it (live_scenes.py): an item it no longer has loses its
+        commanded state, on every compositor too, so one added later under its key starts as described."""
+        with self.lock:
+            described = {f"{scene.id}/{item.id}": item for scene in cfg.scenes for item in scene.items if item.id}
+            for key in [key for key in self.state if key not in described]:
+                del self.state[key]
+                self._send({"key": key, "reset": True})
+            self.cfg, self.described = cfg, described
+            self.revision += 1
 
     def _on(self, key: str) -> bool:
         return self.state.get(key, {}).get("on", self.described[key].on)
 
-    def _send(self, command: Dict[str, Any]) -> List[str]:
-        """*command* to every compositor; the names of those that took it."""
+    def _send(self, command: Dict[str, Any], nodes: Optional[List[str]] = None) -> List[str]:
+        """*command* to every compositor, or to *nodes* only; the names of those that took it. A
+        compositor of all that refuses it is skipped (resync brings it up to date); one of *nodes*
+        that refuses it raises, as the caller named it because it must have the state."""
         took = []
-        for node in self.mixer.compositors:
+        for node in self.mixer.compositors if nodes is None else nodes:
             try:
                 self.avp.executeCommandsFromString(f"node.object.set {node} layer_fades {json.dumps(command)}")
                 took.append(node)
-            except Exception:   # a bus not built yet, or stopped: resync() brings it up to date
-                pass
+            except Exception:   # a bus not built yet, or stopped: resync brings it up to date
+                if nodes is not None:
+                    raise
         return took
 
     def on_air(self) -> Dict[str, str]:
@@ -69,14 +84,15 @@ class ItemStates:
         `on` fades the item in or out over `fade_seconds` (the show's key fade unless given; 0
         cuts); `opacity` (0..1) applies at once, a slider sends steps; `reset` returns the item to
         what the show describes. {"resync": true} sends every compositor the whole state again,
-        without fades, for one that started after a command."""
+        without fades, for one that started after a command; with {"nodes": [...]} only those
+        (compositors just started: one drawing a fade already must not have it cut)."""
         bus = request.get("bus")
         request = self._bus_scene(request)
         if request.get("resync"):
             with self.lock:
                 nodes: List[str] = []
                 for key, state in self.state.items():
-                    nodes = self._send({"key": key, "seconds": 0, **state})
+                    nodes = self._send({"key": key, "seconds": 0, **state}, request.get("nodes"))
                 return {"resync": True, "keys": len(self.state), "nodes": len(nodes)}
         key = f"{request.get('scene')}/{request.get('item')}"
         if key not in self.described:
@@ -131,7 +147,7 @@ class ItemStates:
     def scene_keys_status(self) -> Dict[str, Any]:
         """``mixer.scene_keys_status`` (polled): every scene's upstream keys (config.scene_keys)
         with their state now: on, opacity and level, the same on every bus that draws the scene.
-        `revision` counts scene redefinitions, none in this version."""
+        `revision` counts the scene edits applied while the show runs (live_scenes.py)."""
         try:   # one read of the map for every key: each compositor holds all of it
             levels = {row["key"]: row.get("level") for node in self.mixer.compositors[:1]
                       for row in self.avp.node(node).getObject("layer_fades")}
@@ -148,7 +164,7 @@ class ItemStates:
                         row = {**row, "on": on, "opacity": row["opacity"] * self.state.get(key, {}).get("opacity", 1.0),
                                "level": levels.get(key) if levels.get(key) is not None else (1.0 if on else 0.0)}
                     scenes[scene].append(row)
-        return {"revision": 0, "scenes": scenes}
+        return {"revision": self.revision, "scenes": scenes}
 
 
 def register_item_commands(avp, mixer, cfg) -> ItemStates:

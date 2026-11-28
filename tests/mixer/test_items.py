@@ -83,6 +83,17 @@ def test_reset_returns_an_item_to_the_show_and_resync_repeats_the_state_without_
     assert engine.sent[0][1] == {"key": "x/lt", "reset": True}
 
 
+def test_a_resync_of_named_nodes_goes_to_them_only_and_a_refusal_raises():
+    items, engine = states(missing={"mixer_flat_gone"})
+    items.set({"scene": "x", "item": "lt", "on": False})
+    engine.sent.clear()
+    # A fade running on the other compositors is not retargeted to a cut.
+    assert items.set({"resync": True, "nodes": ["mixer_flat_gfx"]})["nodes"] == 1
+    assert engine.sent == [("mixer_flat_gfx", {"key": "x/lt", "seconds": 0, "on": False})]
+    with pytest.raises(RuntimeError, match="no such node"):
+        items.set({"resync": True, "nodes": ["mixer_flat_gone"]})
+
+
 def test_the_same_item_id_in_another_scene_is_another_key():
     items, engine = states()
     items.set({"scene": "y", "item": "lt", "on": False})

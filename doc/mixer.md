@@ -1171,10 +1171,54 @@ keys; P010 PQ 0.056, 0.028 and 0.078 ms against 0.096 ms.
 
 **Not yet.** A flattened scene that a scene of the show draws as an item is drawn every tick (see
 On demand); its members stay subscribed while it is idle (`pin` `off` and `warm` are kept for a
-state that lets them go). Flattened scenes nest one deep. A
-scene's flattening is applied when the show starts; `mixer.flatten` answers the setting and refuses
-a change. A raw `mixer.scene` that redefines a flattened scene reaches the slots, not the flatten
-node (`MixerGraphBuilder.set_flattened_layers` is the path, members fixed at build).
+state that lets them go). Occupancy is not used inside the flatten pass, so a full-frame clip left
+uncropped in a combo is blended over its whole frame there. Flattened scenes nest one deep. A raw
+`mixer.scene` that redefines a flattened scene reaches the slots, not the flatten node
+(`MixerGraphBuilder.set_flattened_layers` is the path; `mixer.scene_edit` does both).
+
+## Live scene edits
+
+`mixer.scene_edit` (`pyplumber/mixer/live_scenes.py`; the command, what it refuses and the
+Scene card are in `demos/mixer/docs/config.md`, "Live scene edits") changes a scene of the
+running show: Flatten on or off, an item added or removed. Nothing on air is interrupted; what the
+running graph cannot take is refused with the reason before anything is sent.
+
+**Flatten slots.** Pads cannot be added to running compositors or fan-outs (`one_to_many` has its
+destinations fixed at creation, at most 32), so a flattened scene arrives on a flatten slot built at
+start (`config.FlattenSlot`): a source `~flat<k>` with its fan-out, a pad on both scene slots, an
+input on every AUX bus and the keyer, and one subscribed input on its flatten node per declared
+source. The scenes flattened at start take slots 0..n-1 in show order; `canvas.flatten_spare` adds
+free ones. Only the flatten node comes and goes with its scene (`MixerGraphBuilder.set_flatten_scene`,
+`release_flatten_slot`); its members are its active inputs, so a member added to a flattened scene is
+a staged composition, like an AUX bus's. Every source with alpha feeds every slot; other sources feed
+only the slots of the scenes flattened at start that draw them, so the NVDEC YUV path's fan-outs gain
+nothing from spare slots. A spare slot costs each alpha source one disabled subscription check per
+frame (one relaxed atomic load), and no thread and no GPU memory until a scene is flattened into it.
+
+**The program scene.** `mixer.scene` keeps a redefined program scene on air until it is next taken.
+`mixer_selector`'s `recompose` object (`MixerOrchestrator::recomposeScenes`) hands the program slot
+the new composition instead, staged as a drawing slot stages one: it switches at the first tick its
+new inputs are warm, with `keep_on_timeout` (it keeps its layout, no input reset, when they are not
+warm in time). The program's routes carry both definitions meanwhile, so a layer the edit removes
+keeps moving until the switch; the selector completes the recompose on the first program frame of
+the new revision and prunes the routes, or fails it at its deadline and routes the old definition
+again. A take that lands meanwhile supersedes it. A PVW slot a redefinition left cold is loaded
+again, so the next take stays warm. With AUX buses, `mixer.scene` was refused (their preview
+layers are computed in Python); `scene_definitions {"owned": true}` keeps it open for the mixer's
+own Python, which resends every bus's layouts after an edit.
+
+**Order and undo.** A worker thread applies an edit so nothing waits on node creation: a newly
+flattened scene's node starts first, flatten nodes take their new layers, the changed scenes are
+redefined and recomposed, the AUX buses get their layouts again, and the scene items, keys and
+settings follow (`mixer.scene_keys_status` `revision` counts the edits). Program decides whether it
+landed; AUX buses only warn. A slot freed by Flatten off is released once Program draws the edit.
+A failure undoes every step in reverse.
+
+**Creating a compositor while the show runs.** Each compositor loaded its own copy of the rect
+kernels' PTX module on its first draw, under the driver's context lock, which holds back every
+launch in the context: a flatten node started live cost the program compositor 4 missed deadlines.
+The module is now loaded once per CUDA context (`CudaRectDraw::SharedModule`); a live flatten start
+misses nothing, and a cut fired during it lands as quickly as one without.
 
 ## Downstream keyer
 

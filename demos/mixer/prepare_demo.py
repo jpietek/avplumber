@@ -29,6 +29,7 @@ from demos.mixer import graphics_pack, ndi_senders
 from demos.mixer.sdr_patterns import GENERATORS, GOP_SHAPES, input_kbps, encoding_options, render
 from demos.mixer.demo_recipe import COMBO_PAGES, DSK_WINDOWS, allocate, dsk_ref_source, scenes, validate_dsk, write_atomic
 from demos.mixer.hdr_patterns import write_hlg
+from pyplumber.mixer import scene_edits
 from pyplumber.mixer.application import MixerOptions
 from pyplumber.mixer.config import (MAX_SOURCES, default_browser_frame_queue, earlier_browser_ring_size, paint_rate, parse,
                                     parse_rate, rate_number)
@@ -536,7 +537,8 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg", *, vpx_ffmp
         doc["dsk"] = {"keys": keys}
     if "max_compositor_layers" in recipe:
         doc["max_compositor_layers"] = recipe["max_compositor_layers"]
-    apply_scene_edits(doc, recipe.get("scene_edits", {}))
+    scene_edits.apply(doc, recipe.get("scene_edits", {}))   # the operator's Scene card edits
+    doc["canvas"] = {**doc["canvas"], "flatten_spare": spare_flatten_slots(doc)}
     parse(doc)   # the whole show, distinct Janus RTP/RTCP port pairs included
     return doc, jobs, allocation
 
@@ -555,38 +557,25 @@ def with_clean_feed(recipe):
     return renditions
 
 
-# Where the web UI's "add scene as source" puts a scene inside another, as fractions of the canvas.
-NESTED_PLACES = {"full": (0, 0, 1, 1), "pip_top_right": (0.64, 0.05, 0.32, 0.32), "pip_bottom_left": (0.04, 0.6, 0.32, 0.32)}
+# Free flatten slots a Setup show has, so the Scene card can flatten a scene while it runs (config.md,
+# canvas.flatten_spare); fewer where every source with alpha would hand its frames to too many places.
+FLATTEN_SPARE = 2
 
 
-def apply_scene_edits(doc, edits):
-    """The operator's scene edits (web UI, SetupRuntime.edit_scene) on the planned show *doc*, before
-    it is parsed: per scene id, `flatten` (a boolean), `nested` (scenes added as items:
-    {"id", "source", "place": NESTED_PLACES}) and `removed` (item ids). An edit of a scene the show no
-    longer has is dropped; a cycle or a nesting the mixer refuses is parse()'s error, naming the path."""
-    if not isinstance(edits, dict):
-        raise ValueError("scene_edits must map scene ids to edits")
-    scenes = {sc["id"]: sc for sc in doc["scenes"]}
-    width, height = doc["canvas"]["width"], doc["canvas"]["height"]
-    even = lambda v: max(2, round(v / 2) * 2)
-    for scene_id, edit in edits.items():
-        scene = scenes.get(scene_id)
-        if scene is None:
-            continue
-        if not isinstance(edit, dict) or set(edit) - {"flatten", "nested", "removed"}:
-            raise ValueError(f"scene_edits.{scene_id}: only flatten, nested and removed")
-        if "flatten" in edit:
-            if not isinstance(edit["flatten"], bool):
-                raise ValueError(f"scene_edits.{scene_id}.flatten must be true or false")
-            scene["flatten"] = edit["flatten"]
-        removed = set(edit.get("removed", []))
-        scene["items"] = [item for item in scene["items"] if item.get("id") not in removed]
-        for nested in edit.get("nested", []):
-            if not isinstance(nested, dict) or nested.get("place") not in NESTED_PLACES or nested.get("source") not in scenes:
-                raise ValueError(f"scene_edits.{scene_id}.nested: a scene of this show and a place of {', '.join(NESTED_PLACES)}")
-            x, y, w, h = NESTED_PLACES[nested["place"]]
-            scene["items"].append({"id": nested["id"], "source": nested["source"],
-                                   "dst": {"x": even(x * width), "y": even(y * height), "w": even(w * width), "h": even(h * height)}})
+def spare_flatten_slots(doc) -> int:
+    """canvas.flatten_spare for *doc*: the recipe's (FLATTEN_SPARE unless it says), lowered to what the
+    fan-out of every source with alpha has room for (config.MAX_FAN_OUT)."""
+    from pyplumber.mixer.config import ConfigError, MAX_FAN_OUT
+    spare = doc["canvas"].get("flatten_spare", FLATTEN_SPARE)
+    while spare > 0:
+        try:
+            parse({**doc, "canvas": {**doc["canvas"], "flatten_spare": spare}})
+            return spare
+        except ConfigError as exc:
+            if f"at most {MAX_FAN_OUT}" not in str(exc):
+                return spare   # another error: parse(doc) names it
+            spare -= 1
+    return 0
 
 
 def prepare(recipe, media_dir: Path, *, runtime_media_dir=None, ffmpeg="ffmpeg", vpx_ffmpeg=None, progress=None) -> Path:

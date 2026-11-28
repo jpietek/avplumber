@@ -105,12 +105,27 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
         items: Array.from({length: 24}, (_, n) => ({id: `item_${n}`, source: n % 3 ? `a_source_with_a_long_name_${n}` : ids[(i + 1) % ids.length]})),
         ...(i % 2 ? {flatten: true, keyed_by: ['package'], used_by: ids.slice(0, 6)} : {uses: [{scene: ids[(i + 1) % ids.length], flattened: false}]}),
       }]));
-      const {page, context, errors} = await openPage(browser, {...show, viewport: {width: size[0], height: size[1]},
+      // Editable through Setup: the Add row with every scene and key, long reasons on those that cannot be live.
+      const api = {
+        '/api/setup': (route) => route.fulfill({json: {phase: 'running', message: 'Mixer ready.', scene_edits: {}}}),
+        '/api/scene_options': (route) => {
+          const scene = new URL(route.request().url()).searchParams.get('scene');
+          return route.fulfill({json: {scene, busy: false, flatten: {on: false, ok: false, why: `no free flatten slot: ${'all are taken '.repeat(4)}`},
+            items: show.state.settings.scene_info[scene].items.map((item, n) => ({...item, ok: n % 2 === 0, why: n % 2 ? 'a reason' : ''})),
+            candidates: ids.filter((id) => id !== scene).slice(0, 60).map((id, n) => ({source: id, group: n % 4 ? 'scene' : 'alpha',
+              ok: n % 3 !== 0, why: n % 3 ? '' : `scene '${id}' would draw 'a_source_with_a_long_name' 2 times; the show has 1 pad for it while it runs`}))}});
+        },
+      };
+      const {page, context, errors} = await openPage(browser, {...show, api, viewport: {width: size[0], height: size[1]},
                                                             storage: {...show.storage, ...(deck && {deck})}});
       await page.waitForFunction(() => state && $('scenes').children.length);
       const at = `${size.join('x')} deck ${deck || 'default'}`;
       const check = async (what) => {
-        await page.waitForFunction(() => !$('scene-card').hidden && $('scene-card').querySelector('.sc-body'));
+        await page.waitForFunction(() => !$('scene-card').hidden && $('scene-card').querySelector('.sc-body') && $('scene-add-source')?.options.length);
+        if (what.startsWith('tile 1')) {   // the custom box's four fields too
+          await page.locator('#scene-add-place').selectOption('custom');
+          await page.waitForFunction(() => $('scene-add-box'));
+        }
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         const m = await page.evaluate(() => {
           const card = $('scene-card'), r = card.getBoundingClientRect(), body = card.querySelector('.sc-body');

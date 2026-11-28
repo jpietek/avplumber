@@ -64,13 +64,14 @@ def test_an_inline_child_and_the_same_child_flattened_put_the_picture_in_the_sam
     pack = flat.flattened[0]
     assert pack.id == "pack" and pack.members == ("lt", "bug") and pack.built
     flat_layers = scene_layers(flat, "studio")
-    assert list(flat_layers) == ["cam", "cam#2", "cam2", "pack"]
+    # The flattened pack is read from its flatten slot's pad.
+    assert list(flat_layers) == ["cam", "cam#2", "cam2", "~flat0"] and flat.pad_of("pack") == "~flat0"
     # The flattened pack sits on its content bounds, 1:1, which is where its items sit inline.
     origin, size = pack.origin, (pack.width, pack.height)
-    placed = flat_layers["pack"]
+    placed = flat_layers["~flat0"]
     assert (placed["dst_x"], placed["dst_y"], placed["dst_w"], placed["dst_h"]) == (*origin, *size)
     for name in ("lt", "bug"):
-        on_its_canvas = next(l for l in flatten.flat_layers(flat, pack) if l["input"] == pack.members.index(name))
+        on_its_canvas = next(l for l in flatten.flat_layers(flat, pack) if l["input"] == flat.pad_index(name))
         assert (on_its_canvas["dst_x"] + origin[0], on_its_canvas["dst_y"] + origin[1]) == (layers[name]["dst_x"], layers[name]["dst_y"])
     # The group's item answers to mixer.item in both forms: per layer inline, on the one layer flattened.
     assert layers["lt"]["fade_keys"] == [{"key": "studio/pack"}, {"key": "pack/lt"}] and placed["fade_key"] == "studio/pack"
@@ -83,7 +84,7 @@ def test_a_flattened_scene_draws_scenes_inline_and_its_members_are_their_sources
     gfx_flat = cfg.flattened[0]
     assert gfx_flat.members == ("lt", "bug", "ticker")
     layers = flatten.flat_layers(cfg, gfx_flat)
-    assert [l["input"] for l in layers] == [0, 1, 2] and [l["z"] for l in layers] == [0, 1, 2]
+    assert [l["input"] for l in layers] == [cfg.pad_index(m) for m in ("lt", "bug", "ticker")] and [l["z"] for l in layers] == [0, 1, 2]
     assert layers[0]["fade_keys"] == [{"key": "gfx/pk"}, {"key": "pack/lt"}]
     assert (layers[0]["dst_x"], layers[0]["dst_y"]) == (32 - gfx_flat.origin[0], 764 - gfx_flat.origin[1])
 
@@ -92,7 +93,7 @@ def test_an_inline_child_may_hold_a_flattened_scene():
     corner = {"id": "corner", "items": [{"source": "pack", "dst": box(0, 0, 960, 540)}, FULL]}
     cfg = mixer_config.parse(doc({"id": "pgm", "items": [{"source": "corner"}]}, corner, {**PACK, "flatten": True}))
     layers = scene_layers(cfg, "pgm")
-    assert list(layers) == ["pack", "cam"] and layers["pack"]["blend"] is True
+    assert list(layers) == ["~flat0", "cam"] and layers["~flat0"]["blend"] is True
 
 
 @pytest.mark.parametrize("scenes,message", [
@@ -203,7 +204,7 @@ def _old_scene_layers(cfg, scene):
     seen, layers = {}, {}
     for z, it in enumerate(scene.items):
         seen[it.source] = seen.get(it.source, 0) + 1
-        layers[mixer_config.alias_name(it.source, seen[it.source])] = item_layer(cfg, it, z, scene_id=scene.id)
+        layers[mixer_config.alias_name(cfg.pad_of(it.source), seen[it.source])] = item_layer(cfg, it, z, scene_id=scene.id)
     return layers
 
 
@@ -214,7 +215,7 @@ def test_shows_without_scenes_in_scenes_are_byte_identical(path):
         assert json.dumps(mixer_config.scene_layers(cfg, scene)) == json.dumps(_old_scene_layers(cfg, scene))
     for flat in cfg.flattened:
         scene = next(s for s in cfg.scenes if s.id == flat.id)
-        old = [{**item_layer(cfg, it, z, scene_id=scene.id, origin=flat.origin), "input": flat.members.index(it.source)}
+        old = [{**item_layer(cfg, it, z, scene_id=scene.id, origin=flat.origin), "input": cfg.pad_index(it.source)}
                for z, it in enumerate(scene.items)]
         assert json.dumps(flatten.flat_layers(cfg, flat)) == json.dumps(old)
     old_counts = {s.id: max([1] + [sum(it.source == s.id for it in sc.items) for sc in cfg.scenes]) for s in cfg.sources}
@@ -227,11 +228,12 @@ def test_the_graph_draws_a_parent_with_an_inline_and_a_flattened_child(native_bo
     document = doc(STUDIO, {**PACK, "flatten": True}, TWO)
     app = build_application(mixer_config.parse(document), MixerOptions(), api=_api(nodes, builder))
     scene = next(json.loads(e.split(" ", 3)[3]) for e in app.avp.events if e.startswith("mixer.scene mixer studio "))
-    assert list(scene["sources"]) == ["cam", "cam#2", "cam2", "pack"]
+    assert list(scene["sources"]) == ["cam", "cam#2", "cam2", "~flat0"]
     # cam is drawn twice in one scene: two pads on each slot, as for any scene showing a source twice.
     assert "mixer_cam#2_a" in app.avp.nodes["mixer_comp_a"]["src"]
-    flat = app.avp.nodes["mixer_flat_pack"]
-    assert [layer["input"] for layer in flat["layers"]] == [0, 1]
+    flat = app.avp.nodes["mixer_flat0"]
+    cfg = mixer_config.parse(document)
+    assert [layer["input"] for layer in flat["layers"]] == [cfg.pad_index("lt"), cfg.pad_index("bug")]
 
 
 def test_a_flattened_scene_reached_through_an_inline_child_is_drawn_every_tick(native_boundary):
@@ -247,8 +249,8 @@ def test_a_flattened_scene_reached_through_an_inline_child_is_drawn_every_tick(n
         document = doc(top, mid, {**PACK, "flatten": True}, **extra)
         app = build_application(mixer_config.parse(document), MixerOptions(), api=_api(nodes, builder))
         scene = next(json.loads(e.split(" ", 3)[3]) for e in app.avp.events if e.startswith("mixer.scene mixer top "))
-        assert "pack" in scene["sources"]
-        assert "consumers" not in app.avp.nodes["mixer_flat_pack"]
+        assert "~flat0" in scene["sources"]
+        assert "consumers" not in app.avp.nodes["mixer_flat0"]
         if extra:
             assert app.avp.nodes["dsk_comp"]["demand_inputs"] == []
 

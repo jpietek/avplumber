@@ -795,14 +795,16 @@ def _decoder_params(source: "mixer_config.Source", cfg: "mixer_config.MixerConfi
     return params
 
 
-def _add_flattened_scene(mixer, cfg, source, aliases: int) -> None:
-    """Registers flattened scene *source* with the builder, after its members (flattened scenes come
-    last among the sources)."""
-    from .flatten import POOL_FRAMES, flat_layers
-    flat = next(f for f in cfg.flattened if f.id == source.id)
-    mixer.add_flattened_scene([mixer_config.alias_name(source.id, k) for k in range(1, aliases + 1)], list(flat.members),
-                              flat_layers(cfg, flat), size=(flat.width, flat.height), latency_ms=flat.latency_ms,
-                              pool_frames=POOL_FRAMES, on_demand=flat.pin != "hot")
+def _add_flatten_slots(mixer, cfg) -> None:
+    """Registers the show's flatten slots with the builder, after the declared sources, and the
+    flattened scene each draws at start."""
+    from .flatten import start_flatten
+    inputs = [s.id for s in cfg.declared_sources]
+    for k, slot in enumerate(cfg.flatten_slots):
+        mixer.add_flatten_slot([mixer_config.alias_name(mixer_config.slot_pad(k), a) for a in range(1, slot.aliases + 1)],
+                               inputs, slot.inputs)
+        if slot.scene:
+            start_flatten(mixer, cfg, k)
 
 
 def _flatten_nodes(mixer) -> tuple:
@@ -810,9 +812,9 @@ def _flatten_nodes(mixer) -> tuple:
     return tuple(getattr(mixer, "flatten_nodes", tuple)())
 
 
-def _register_flatten_commands(avp, mixer, cfg) -> None:
+def _register_flatten_commands(avp, mixer, cfg):
     from .flatten import register_flatten_commands
-    register_flatten_commands(avp, mixer, cfg)
+    return register_flatten_commands(avp, mixer, cfg)
 
 
 def _input_group(index: int) -> str:
@@ -1090,8 +1092,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     audio_edges: list[tuple[str, str]] = []  # (source.id, audio edge), only sources with has_audio
     live_inputs: list[str] = []
     for index, source in enumerate(cfg.sources):
-        if source.kind == "scene":   # a flattened scene: the mixer renders it, it has no input chain
-            _add_flattened_scene(mixer, cfg, source, aliases[source.id])
+        if source.kind == "scene":   # a flattened scene: the mixer renders it on its flatten slot (below)
             continue
         group = _input_group(index)
         raw_storage = mixer_config.RAW_STORAGE.get(source.kind)   # what a raw source's frames arrive as
@@ -1270,6 +1271,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                              (source.transform.sw_format if source.transform
                               else source.decoded_format or ("nv12" if source.id in external else raw_storage)))
     alpha_inputs.register_alpha_commands(avp, alpha_inputs.AlphaInputs(avp, cfg, alpha_nodes, alpha_threads, alpha_fallbacks))
+    _add_flatten_slots(mixer, cfg)
     for scene in cfg.scenes:
         mixer.add_scene(scene.id, mixer_config.scene_layers(cfg, scene))
     mixer.set_initial_scene(cfg.initial_scene, slot="A")
@@ -1319,7 +1321,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     if keyer:
         feeds = {**feeds, **keyer.build(program, clean=any(r.feed == "clean" for r in renditions))}
         register_dsk_commands(avp, keyer)
-    _register_flatten_commands(avp, mixer, cfg)
+    items = _register_flatten_commands(avp, mixer, cfg)
     monitored = "program_measured"
     # Count the holds that output rate normalization inserts, too. Keeping that
     # normalization before the observer also gives matching-rate renditions the
@@ -1360,21 +1362,42 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
             bus.build(options)
         aux.register_commands()
     # The show's settings and what the GPU decodes and encodes for it: the page's DEC and ENC figures.
-    settings = {**cfg.settings(), "encode_by_codec": mixer_config.encode_by_codec(
+    extra = {"encode_by_codec": mixer_config.encode_by_codec(
         [*renditions, *(r for bus in cfg.aux_buses for r in bus.renditions)], cfg.working_format)}
-    if gain_controller is None and settings.get("audio_sources"):
-        # audio_sources is what makes a page poll mixer.audio_gain_status, and that command only
-        # exists alongside the controller: a show whose audio goes to someone else's router has
-        # the sources but not the command, and the failed poll costs every page the whole state.
-        del settings["audio_sources"]
-    if processor_controller is None:
-        settings.pop("audio_processors", None)   # likewise for mixer.audio_processor_status
     try:
-        settings["decode"] = mixer_config.decode_load([s for s in cfg.sources if s.id not in external])
+        extra["decode"] = mixer_config.decode_load([s for s in cfg.sources if s.id not in external])
     except Exception as exc:   # a missing ffprobe or an unreadable header must not stop the show
         log.warning("Decode load unknown: %s", exc)
-    settings = json.dumps(settings, separators=(",", ":")) + "\n"
-    avp.registerControlCommand("mixer.settings", lambda _arg: settings, True, True)   # polled: not logged
+
+    def render_settings(show) -> str:
+        settings = {**show.settings(), **extra}
+        if gain_controller is None and settings.get("audio_sources"):
+            # audio_sources is what makes a page poll mixer.audio_gain_status, and that command only
+            # exists alongside the controller: a show whose audio goes to someone else's router has
+            # the sources but not the command, and the failed poll costs every page the whole state.
+            del settings["audio_sources"]
+        if processor_controller is None:
+            settings.pop("audio_processors", None)   # likewise for mixer.audio_processor_status
+        # What the Scene card may edit while the show runs (live_scenes.py): the flatten slots, the places.
+        settings["live_scenes"] = {"revision": items.revision, "slots": len(show.flatten_slots),
+                                   "free": sum(not slot.scene for slot in show.flatten_slots)}
+        return json.dumps(settings, separators=(",", ":")) + "\n"
+
+    settings = [render_settings(cfg)]   # what a live scene edit last left the show as
+    avp.registerControlCommand("mixer.settings", lambda _arg: settings[0], True, True)   # polled: not logged
+
+    def committed(show) -> None:
+        settings[0] = render_settings(show)
+        if options.prewarm_cut_scenes:   # an edited scene leaves the prewarm set when it draws new sources
+            scenes = [s.id for s in show.scenes] if options.prewarm_cut_scenes == ("*",) else list(options.prewarm_cut_scenes)
+            try:
+                avp.executeCommandsFromString("mixer.prewarm " + json.dumps({"mixer": MIXER_NAME, "scenes": scenes}))
+            except Exception as exc:
+                log.warning("mixer.prewarm after a scene edit: %s", exc)
+
+    from .live_scenes import LiveScenes, register_live_scene_commands
+    live = LiveScenes(avp, mixer, cfg, items=items, aux=list(aux or ()), keyer=keyer, on_commit=committed)
+    register_live_scene_commands(avp, live)
     # The debug overlay of scene items with "debug": true, switched while the show runs:
     # mixer.debug_overlay {"enabled": bool, "output": "program" | <aux bus id>} (every output when
     # none is named); without "enabled" it only reports. Off, a compositor reads one flag a frame.

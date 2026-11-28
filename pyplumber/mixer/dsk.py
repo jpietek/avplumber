@@ -15,6 +15,8 @@ scene item) that names one source of the keyer's pool. The keyer subscribes once
 (``dsk_src_<n>``, as an AUX bus subscribes once per source), so keys may share a source, a
 flattened scene used by several keys renders once, and ``mixer.dsk {"key", "source"}`` switches a
 key to another source without a new graph. Keys that no key names cost their source nothing.
+The pool is the show's (dsk.sources, or every source with alpha) without its flattened scenes, then
+every flatten slot's pad: a key may draw any scene flattened, at start or while the show runs.
 Inputs: 0 the program, 1..P the pool, P+1 the fade to black. Layers and mask bits: 0 the program,
 1..K the keys in show order, K+1 the fade to black.
 """
@@ -25,7 +27,7 @@ import logging
 import threading
 from typing import Dict, Optional
 
-from .config import ConfigError, fade_curve, key_fade_seconds, parse_item
+from .config import ConfigError, fade_curve, key_fade_seconds, parse_item, slot_pad
 from .control import source_mask_param
 from .janus import keyframe_command
 from .layer_model import item_layer
@@ -75,8 +77,10 @@ class DownstreamKeyer:
         self.items = {k.id: k.item for k in self.keys}   # what each key draws now, under self.lock
         self.labels = {k.id: k.label for k in self.keys}
         self.layer = {k.id: i + 1 for i, k in enumerate(self.keys)}
-        self.pool = list(cfg.dsk_sources)
-        self.inputs = {source: p + 1 for p, source in enumerate(self.pool)}
+        # Pads (config.MixerConfig.pad_of), not ids: a flattened scene arrives on its slot's.
+        self.pool = [*(s for s in cfg.dsk_sources if cfg.source(s).kind != "scene"),
+                     *(slot_pad(k) for k in range(len(cfg.flatten_slots)))]
+        self.inputs = {pad: p + 1 for p, pad in enumerate(self.pool)}
         self.edges = [f"dsk_src_{p}" for p in range(len(self.pool))]   # by index: source ids are not edge-safe
         self.on = {k.id: k.on for k in self.keys}
         # Shared by every controller: a key change without fade_seconds takes the key's own fade, or,
@@ -92,13 +96,35 @@ class DownstreamKeyer:
             # next program frame; a pool source no key names is not subscribed.
             mixer.add_aux_destination(source, edge)
 
+    def rebind(self, cfg) -> None:
+        """The show as a live scene edit left it (live_scenes.py): its keys and pool are the same,
+        what a flattened scene draws and which slot it is in may not be."""
+        with self.lock:
+            self.cfg = cfg
+
     def _mask(self, on: dict):
         return source_mask_param(1 | sum(1 << self.layer[k.id] for k in self.keys if on[k.id])
                                  | (1 << self.ftb_layer if self.ftb_on else 0))
 
+    def _input(self, source: str) -> Optional[int]:
+        """The keyer's input of *source* (an id), None when no key may draw it: a source of the
+        show's pool, or a flattened scene in a flatten slot."""
+        if self.cfg.source_or_none(source) is None:
+            return None
+        pad = self.cfg.pad_of(source)
+        return self.inputs.get(pad) if pad != source or source in self.cfg.dsk_sources else None
+
+    def _source(self, input: int) -> Optional[str]:
+        """The source id drawn on keyer input *input* now."""
+        pad = self.pool[input - 1] if 0 < input <= len(self.pool) else None
+        if pad is None:
+            return None
+        k = next((k for k in range(len(self.cfg.flatten_slots)) if slot_pad(k) == pad), None)
+        return pad if k is None else self.cfg.flatten_slots[k].scene or None
+
     def _key_row(self, key: str, item) -> dict:
         """The keyer's layer row for *key* drawing *item*."""
-        return {"input": self.inputs[item.source], **item_layer(self.cfg, item, self.layer[key], scene_id="dsk"), "blend": True}
+        return {"input": self._input(item.source), **item_layer(self.cfg, item, self.layer[key], scene_id="dsk"), "blend": True}
 
     def _layers(self) -> list:
         w, h = self.cfg.canvas_w, self.cfg.canvas_h
@@ -124,7 +150,8 @@ class DownstreamKeyer:
             # Retain both until the keyer drains them and selects the newest.
             self.avp.edges.planCapacity(edge, 2)
         layers = self._layers()
-        flattened = [self.cfg.source(s).kind == "scene" for s in self.pool]
+        slots = {slot_pad(k) for k in range(len(self.cfg.flatten_slots))}
+        flattened = [pad in slots for pad in self.pool]
         self.avp.addNode(self.mixer.canvas_compositor({
             "name": self.node_name, "src": [keyed, *self.edges, self.ftb_edge], "dst": feeds["dirty"],
             "mixer": self.mixer.name, "ftb_input": self.ftb_input, "ftb_layer": self.ftb_layer,
@@ -134,7 +161,7 @@ class DownstreamKeyer:
             # any key may be switched to one.
             "max_layers": len(layers) + (16 * len(self.keys) if any(flattened) else 0),
             "layers": layers, "active_inputs": self._mask(self.on),
-            "key_sources": [self.inputs[k.source] for k in self.keys],
+            "key_sources": [self._input(k.source) for k in self.keys],
             "key_queue": [KEY_QUEUE, *(FLATTENED_KEY_QUEUE if f else KEY_QUEUE for f in flattened), KEY_QUEUE],
             # A flattened scene on demand is rendered for whoever takes its frames: the keyer takes
             # them only while a key of it shows, fades or waits for the next take. One drawn every
@@ -243,7 +270,7 @@ class DownstreamKeyer:
         with self.lock:
             item = previous = self.items[key]
             source = request.get("source", item.source)
-            if source not in self.inputs:
+            if self._input(source) is None:
                 raise ConfigError(self._not_in_pool(source))
             geometry = {f: request[f] for f in GEOMETRY if f in request}
             if geometry or source != item.source:
@@ -271,7 +298,7 @@ class DownstreamKeyer:
                     # The row goes with the swap: the keyer draws it from the frame it draws the new
                     # source, so an on-air key never shows the old source in the new one's place.
                     self.avp.executeCommandsFromString(f"node.object.set {self.node_name} key_sources " + json.dumps(
-                        {"slot": self.layer[key], "input": self.inputs[source], "swap": swap, "timeout_ms": timeout_ms,
+                        {"slot": self.layer[key], "input": self._input(source), "swap": swap, "timeout_ms": timeout_ms,
                          **({"layer": row} if relaid else {})}))
                 elif relaid:
                     self.avp.executeCommandsFromString(f"node.object.set {self.node_name} layers " + json.dumps(self._layers()))
@@ -284,10 +311,10 @@ class DownstreamKeyer:
     def _not_in_pool(self, source) -> str:
         """Why *source* cannot be a key's source, naming what would make it one."""
         if any(scene.id == source for scene in self.cfg.scenes):
-            return (f"dsk: scene '{source}' is not built as a key source: set \"flatten\": true on it and name it in "
-                    "dsk.sources (or give a key that source) in the show; flattening a scene while the show runs is not "
-                    "in this version")
-        return f"dsk: '{source}' is not one of the keyer's sources ({', '.join(self.pool)})"
+            return (f"dsk: scene '{source}' is not flattened and used: turn its Flatten on and use it in a scene (Scene card), "
+                    "or name it in dsk.sources in the show")
+        offered = [s for s in self.cfg.dsk_sources if self._input(s) is not None]
+        return f"dsk: '{source}' is not one of the keyer's sources ({', '.join(offered)})"
 
     def ftb(self, request) -> dict:
         """Fade the keyed program to black or back: on, or toggle=True; fade_seconds (0 cuts)
@@ -349,7 +376,6 @@ class DownstreamKeyer:
         `items`, for a key that draws a combo (a flattened scene), its named items and whether each
         is in (mixer.item takes one in or out without touching the key)."""
         rendered = self._rendered()
-        sources = {p: s for s, p in self.inputs.items()}
         rows = []
         for k in self.keys:
             native = dict(rendered.get(self.layer[k.id], {}))
@@ -359,12 +385,12 @@ class DownstreamKeyer:
             if "on" in native:
                 self.on[k.id] = native["on"]
             item = self.items[k.id]
-            source = sources.get(shown, item.source) if pending is not None else item.source
+            source = (self._source(shown) or item.source) if pending is not None and shown is not None else item.source
             combo = self.cfg.source(source).kind == "scene"
             rows.append({"id": k.id, "source": source, "on": self.on[k.id], "rate": self.rates[k.id],
                          "all_rate": self.all_rate, **native,
                          **({"label": self.labels[k.id]} if self.labels[k.id] else {}),
-                         **({"pending_source": sources.get(pending)} if pending is not None else {}),
+                         **({"pending_source": self._source(pending)} if pending is not None else {}),
                          **({"items": self._combo_items(source)} if combo else {})})
         return rows
 

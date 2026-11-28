@@ -85,7 +85,7 @@ def test_a_flattened_scene_used_in_a_scene_is_a_key_of_it():
                {"id": "a", "items": [{"source": "cam", "dst": FULL}, {"id": "gfx", "source": "graphics"}]})
     assert cfg.settings()["scene_keys"]["a"] == [{"id": "gfx", "source": "graphics", "alpha_label": "scene", "on": True,
                                                   "opacity": 1.0, "z": 1}]
-    assert layers(cfg)["graphics"]["blend"] is True
+    assert layers(cfg)[cfg.pad_of("graphics")]["blend"] is True
 
 
 # ---------- mixer.item by bus, mixer.scene_keys_status ----------

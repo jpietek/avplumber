@@ -1,4 +1,6 @@
 #include "cuda_rect_draw.hpp"
+#include <map>
+#include <mutex>
 #include "cuda_rect_texture.h"
 #include "../../mixer/primitives/compositor_color.hpp"
 #ifdef HAVE_CUDA_RECT_SCALE
@@ -66,6 +68,37 @@ int tableFilter(const LayerSpec &layer) {
 
 } // namespace
 
+/// The kernels' module, loaded once per CUDA context and shared by every CudaRectDraw on it until
+/// the last one goes. Loading it JIT-compiles (or reads back) the PTX under the driver's context
+/// lock, which holds back every launch in the context meanwhile: a compositor created while the
+/// show runs (a scene flattened live) cost the compositors on air several deadlines doing it alone.
+struct CudaRectDraw::SharedModule {
+    CUcontext context = nullptr;
+    CUmodule module = nullptr;
+    ~SharedModule() {
+        if (!module) return;
+        cuCtxPushCurrent(context);
+        AVP_CHECK_CU(cuModuleUnload(module));
+        CUcontext popped;
+        cuCtxPopCurrent(&popped);
+    }
+
+    static std::shared_ptr<SharedModule> get(CUcontext context, const std::string &image) {
+        static std::mutex mutex;
+        static std::map<CUcontext, std::weak_ptr<SharedModule>> loaded;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (auto shared = loaded[context].lock()) return shared;
+        auto shared = std::make_shared<SharedModule>();
+        shared->context = context;
+        if (AVP_CHECK_CU(cuModuleLoadDataEx(&shared->module, image.c_str(), 0, nullptr, nullptr))) {
+            shared->module = nullptr;
+            return nullptr;
+        }
+        loaded[context] = shared;
+        return shared;
+    }
+};
+
 CudaRectDraw::CudaRectDraw(std::shared_ptr<HWAccelDevice> hw, Canvas canvas, int max_layers,
                            TableCompletion table_completion, size_t max_viewports)
     : hwaccel_(std::move(hw)), canvas_(canvas), max_layers_(max_layers), max_viewports_(std::max<size_t>(max_viewports, 1)),
@@ -115,7 +148,9 @@ void CudaRectDraw::ensureKernels() {
     if (composite_kernel_) return;
     ensureDevice();
     const std::string image(avpl_rect_scale_ptx, avpl_rect_scale_ptx + avpl_rect_scale_ptx_len);
-    if (AVP_CHECK_CU(cuModuleLoadDataEx(&module_, image.c_str(), 0, nullptr, nullptr)) ||
+    shared_module_ = SharedModule::get(cuda_dev_->cuda_ctx, image);
+    module_ = shared_module_ ? shared_module_->module : nullptr;
+    if (!module_ ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_kernel_, module_, "composite_planes")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_yuv_kernel_, module_, "composite_planes_yuv")) ||
         AVP_CHECK_CU(cuModuleGetFunction(&composite_packed_kernel_, module_, "composite_planes_packed4")) ||
@@ -170,7 +205,7 @@ void CudaRectDraw::unload() {
         occupancy_.clear();
         if (table_device_) { AVP_CHECK_CU(cuMemFree(table_device_)); table_device_ = 0; }
         if (table_host_) { AVP_CHECK_CU(cuMemFreeHost(table_host_)); table_host_ = nullptr; }
-        AVP_CHECK_CU(cuModuleUnload(module_));
+        shared_module_.reset();   // the last one unloads it
         module_ = nullptr;
         composite_kernel_ = composite_yuv_kernel_ = composite_packed_kernel_ = composite_opacity_kernel_ = nullptr;
         composite_array_kernel_ = composite_yuv_array_kernel_ = composite_opacity_array_kernel_ = nullptr;

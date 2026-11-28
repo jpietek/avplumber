@@ -552,8 +552,19 @@
   .scard select:focus-visible { outline: 2px solid var(--muted); outline-offset: 1px; }
   .scard .act { display: inline-flex; align-items: center; gap: 6px; }
   .scard .act:disabled { opacity: .5; cursor: not-allowed; }
-  .scard .reload { display: flex; align-items: center; gap: 8px; }
-  .scard .reload p { flex: 1; }
+  .scard .add input.ident { flex: 1 1 90px; min-width: 0; border: 0; border-radius: 6px; background: var(--cap); color: var(--text);
+                            font: 500 11px var(--mono); padding: 5px 6px; }
+  .scard .add .mini-switch { gap: 5px; font-size: 11.5px; color: var(--muted); }
+  .scard .add .mini-switch input { width: 26px; height: 15px; }
+  .scard .add .mini-switch input::before { width: 11px; height: 11px; }
+  .scard .add .mini-switch input:checked::before { left: 13px; }
+  .scard .box { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .scard .box label { display: flex; align-items: center; gap: 4px; font: 600 10px var(--mono); color: var(--muted); }
+  .scard .box input { width: 100%; min-width: 0; box-sizing: border-box; border: 0; border-radius: 6px; background: var(--cap);
+                      color: var(--text); font: 500 11px var(--mono); padding: 4px 5px; }
+  .scard input.ident:focus-visible, .scard .box input:focus-visible { outline: 2px solid var(--muted); outline-offset: 1px; }
+  .scard .items li.applying { box-shadow: inset 0 0 0 1px var(--accent); opacity: .7; }
+  .scard .why.no { color: var(--accent); }
   .scard .pending { color: var(--accent); }
   .scard .warn { color: var(--pgm); }
   .tile.pgm { background: linear-gradient(90deg, rgb(229 72 77 / .32), rgb(229 72 77 / .12)); box-shadow: inset 3px 0 0 var(--pgm); }
@@ -2320,7 +2331,6 @@ const ICONS = {
   browser: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13M3.8 4.2h.1M5.6 4.2h.1"/>',
   add: '<path d="M8 3v10M3 8h10"/>',
   remove: '<circle cx="8" cy="8" r="6.5"/><path d="M5.2 8h5.6"/>',
-  reload: '<path d="M13.5 8A5.5 5.5 0 1 1 11 3.4"/><path d="M11.5 1v3h-3"/>',
 };
 function sceneIcon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -2353,47 +2363,40 @@ function itemKind(source) {
   if (alpha) return ["alpha", `${alphaLabel(alpha)[0].toLowerCase()} α`, `${alphaLabel(alpha)[1].toLowerCase()} with alpha`];
   return ["camera", "", INPUT_KINDS[kind] || "a video input"];
 }
-// The scenes `id` draws, running or added through Setup, and the path by which `from` draws `to` ([from, …, to]):
-// a scene added to `to` that draws it would contain itself.
-const drawnBy = (id) => [...(sceneInfo(id).uses || []).map((u) => u.scene), ...(setupEdits?.[id]?.nested || []).map((n) => n.source)];
-function drawPath(from, to, seen = new Set()) {
-  if (from === to) return [to];
-  if (seen.has(from)) return null;
-  seen.add(from);
-  for (const next of drawnBy(from)) {
-    const rest = drawPath(next, to, seen);
-    if (rest) return [from, ...rest];
-  }
-  return null;
-}
 const keyName = (id) => `“${keyShortLabel([...(state?.dsk || []), ...(settings().dsk_keys || [])].find((k) => k.id === id) || {id})}”`;
-// Setup's stored scene edits (GET /api/setup): what the show has after its next reload; null without Setup.
-let setupEdits = null, editsRevision, sceneError = "", reloading = false, sceneHelp = false;
-let addSource = "", addPlace = "pip_top_right";   // the Add picker's last choice, through the card's redraws
-const NESTED_PLACES = [["pip_top_right", "PiP top right"], ["pip_bottom_left", "PiP bottom left"], ["full", "Whole frame"]];
+// Setup keeps the scene edits for a restart (GET /api/setup); null without Setup: the card shows the scene and edits
+// nothing. Every edit the card offers applies live to the running show (POST /api/scene, mixer.scene_edit).
+let setupEdits = null, editsRevision, sceneError = "", sceneNote = "", sceneApplying = "", sceneHelp = false;
+// GET /api/scene_options for the selected scene: what may be added, flattened and removed now, each with the reason
+// when not; asked again when the scene or the show's edits change (settings.live_scenes.revision).
+let sceneOptions = null, optionsFor = "";
+const addChoice = {source: "", place: "lower_third", box: {x: 0, y: 0, w: 640, h: 360}, id: "", on: null};
+const PLACES = [["full", "Full"], ["lower_third", "Lower third"], ["ticker", "Ticker"], ["top_left", "Top left"],
+                ["top_right", "Top right"], ["bottom_left", "Bottom left"], ["bottom_right", "Bottom right"], ["custom", "Custom box"]];
 async function loadSetupEdits() {
   editsRevision = state?.setup_revision;
   try { setupEdits = (await api("/api/setup")).scene_edits ?? null; } catch { setupEdits = null; }
-  reloading = false;
   renderSceneCard();
 }
-// An edit not in the running show yet: a flatten other than the running one, an added scene it does not draw.
-function pendingEdit(id) {
-  const edit = setupEdits?.[id] || {}, info = sceneInfo(id);
-  return (edit.flatten !== undefined && edit.flatten !== Boolean(info.flatten)) ||
-    (edit.nested || []).some((n) => !(info.uses || []).some((u) => u.scene === n.source));
+async function loadSceneOptions(id) {
+  const key = `${id}@${settings().live_scenes?.revision ?? 0}`;
+  if (optionsFor === key) return;
+  optionsFor = key;
+  try { sceneOptions = await api(`/api/scene_options?scene=${encodeURIComponent(id)}`); }
+  catch (exc) { sceneOptions = {scene: id, error: exc.message}; }
+  renderSceneCard();
 }
-async function editScene(body) {
+// One edit at a time: the row that sent it says "applying", then the mixer's answer (its refusal in its own words).
+async function editScene(body, what) {
   try {
-    sceneError = "";
+    sceneError = ""; sceneNote = ""; sceneApplying = what;
+    renderSceneCard();
     const reply = await api("/api/scene", body);
     setupEdits = {...(setupEdits || {}), [reply.scene]: reply.edits};
-  } catch (exc) { sceneError = exc.message; }   // the parser's words: a cycle names its path
-  renderSceneCard();
-}
-async function reloadShow() {
-  try { sceneError = ""; reloading = true; renderSceneCard(); await api("/api/setup", {reload: true}); }
-  catch (exc) { sceneError = exc.message; reloading = false; }
+    sceneNote = reply.warnings?.length ? `Applied; ${reply.warnings.join("; ")}` : "Applied live, and kept for a restart.";
+  } catch (exc) { sceneError = exc.message; }
+  sceneApplying = ""; optionsFor = "";
+  await refresh();   // scene_info, scene_keys and live_scenes changed with the show
   renderSceneCard();
 }
 function showSceneCard(open) {
@@ -2440,19 +2443,22 @@ function placeSceneCard() {
   for (const t of $("scenes").children) t.classList.toggle("carded", t === tile);
   if (!card.hidden) placePop(card, tile || $("scene-card-open"));
 }
-// The Scene card of the scene last picked: what it is, its flatten (Setup saves a change for the next reload), what
-// uses it, what it contains, and other scenes to add as its sources.
+// The Scene card of the scene last picked: what it is, its flatten, what uses it, what it contains, and what may be
+// added to it: other scenes and the show's sources with alpha (keys). Each edit applies live; what cannot is not offered
+// (disabled, the reason on hover and in the option).
 function renderSceneCard() {
   const id = selected, card = $("scene-card"), open = $("scene-card-open");
   open.hidden = !id;
-  open.title = id ? `Scene card of ${sceneLabel(id)}: its flatten, what uses it and what it contains, scenes as its sources (I)` : "";
+  open.title = id ? `Scene card of ${sceneLabel(id)}: its flatten, what uses it and what it contains, scenes and keys to add (I)` : "";
   if (!id) card.hidden = true;
   open.setAttribute("aria-expanded", String(!card.hidden));
   if (card.hidden) return placeSceneCard();
-  const info = sceneInfo(id), edit = setupEdits?.[id] || {}, others = scenes.map((s) => s.id).filter((other) => other !== id);
-  const keys = (info.keyed_by || []).map(keyName);
-  if (changed(card, [id, settings().scene_info, setupEdits, others, keys, sceneError, reloading, sceneHelp])) {
-    const locked = setupEdits === null || reloading;
+  const editable = setupEdits !== null;
+  if (editable) loadSceneOptions(id);
+  const info = sceneInfo(id), opts = sceneOptions?.scene === id && !sceneOptions.error ? sceneOptions : null;
+  const keys = (info.keyed_by || []).map(keyName), onProgram = state?.status?.pgm_scene === id;
+  if (changed(card, [id, settings().scene_info, editable, opts, keys, sceneError, sceneNote, sceneApplying, sceneHelp, onProgram, addChoice.source, addChoice.place])) {
+    const locked = !editable || !opts || Boolean(sceneApplying) || opts.busy;
     const head = el("header"), titles = el("div"), title = el("h3", "", info.label || id);
     title.id = "scene-card-title";
     titles.append(title, el("div", "sid", `scene id ${id}`));
@@ -2480,7 +2486,8 @@ function renderSceneCard() {
         legend.append(icon, el("span", "", words));
       }
       box.append(el("p", "", "Scene re-entry: a scene can be a source of another scene, a layer like a camera. Drawn inline, its " +
-                             "items become layers of the scene that uses it; flattened, it is rendered once into one transparent picture every use shares."),
+                             "items become layers of the scene that uses it; flattened, it is rendered once into one transparent picture every use shares. " +
+                             "A key added here is an upstream key: Scene keys switches and fades it."),
                  legend);
       body.append(box);
     }
@@ -2491,22 +2498,26 @@ function renderSceneCard() {
     }
 
     // Flatten: a key naming the scene flattens it whatever its setting: shown on, and fixed, with the key.
-    const flat = el("input"), flatLabel = el("label", "switch");
+    const flat = el("input"), flatLabel = el("label", "switch"), flatOption = opts?.flatten;
     flat.type = "checkbox";
     flat.id = "scene-flatten";
     flat.dataset.focus = "flatten";
     flat.setAttribute("role", "switch");
-    const running = Boolean(info.flatten), wanted = edit.flatten ?? running;
-    flat.checked = keys.length > 0 || wanted;
-    flat.disabled = keys.length > 0 || locked;
-    flat.onchange = () => editScene({scene: id, flatten: flat.checked});
+    const running = Boolean(info.flatten);
+    flat.checked = keys.length > 0 || (sceneApplying === "flatten" ? !running : running);   // applying: what was asked
+    flat.disabled = keys.length > 0 || locked || !flatOption?.ok;
+    flat.onchange = () => editScene({scene: id, flatten: flat.checked}, "flatten");
     const flatState = el("span", keys.length ? "state lock" : "state", keys.length
       ? `On · locked: ${keys.length > 1 ? "keys" : "key"} ${keys.join(", ")} ${keys.length > 1 ? "use" : "uses"} it`
-      : `${running ? "On" : "Off"}${wanted !== running ? ` now · ${wanted ? "on" : "off"} after reload` : ""}`);
+      : sceneApplying === "flatten" ? `${running ? "Off" : "On"} · applying…` : running ? "On" : "Off");
     flatState.id = "scene-flatten-state";
     flatLabel.append(flat, el("b", "", "Flatten"), flatState);
-    body.append(section("flat", "Flatten", flatLabel, el("p", "why", "Renders the scene once per frame into one transparent picture: " +
-      "a key needs that, and it saves GPU where the scene is used several times (used once, it costs a pass).")));
+    if (flatOption && !flatOption.ok && !keys.length) flatLabel.title = flat.title = flatOption.why;
+    const flatWhy = flatOption && !flatOption.ok && !keys.length ? el("p", "why no", `Not now: ${flatOption.why}`) : el("p", "why",
+      "Renders the scene once per frame into one transparent picture: a key needs that, and it saves GPU where the scene " +
+      "is used several times (used once, it costs a pass).");
+    if (flatOption && !flatOption.ok) flatWhy.id = "scene-flatten-why";
+    body.append(section("flat", "Flatten", flatLabel, flatWhy));
 
     // Used by: the keys and the scenes that draw it.
     const users = el("ul", "uses");
@@ -2519,78 +2530,120 @@ function renderSceneCard() {
     for (const other of info.used_by || []) users.append(user(running ? "flat" : "nested", sceneLabel(other), running ? "as one picture" : "inline"));
     body.append(section("", "Used by", users.children.length ? users : el("p", "none", "Nothing: no key and no other scene uses it.")));
 
-    // Contains: its items, then the scenes added through Setup for the next reload, which can be taken out again.
-    const items = el("ul", "items");
-    const chip = (source, itemId) => {
-      const [iconName, tag, words] = itemKind(source), li = el("li");
-      const nested = scenes.some((s) => s.id === source);
-      li.title = `${itemId ? `item ${itemId} · ` : ""}${source}: ${words}`;
-      li.append(sceneIcon(iconName), el("span", "", nested ? sceneLabel(source) : source));
+    // Contains: every item in draw order; one with an id may be taken out live.
+    const items = el("ul", "items"), listed = opts?.items || info.items || [];
+    for (const item of listed) {
+      const [iconName, tag, words] = itemKind(item.source), li = el("li");
+      const nested = scenes.some((s) => s.id === item.source);
+      li.title = `${item.id ? `item ${item.id} · ` : ""}${item.source}: ${words}`;
+      li.append(sceneIcon(iconName), el("span", "", nested ? sceneLabel(item.source) : item.source));
       if (tag) li.append(el("small", "", tag));
-      return li;
-    };
-    for (const item of info.items || []) items.append(chip(item.source, item.id));
-    for (const n of edit.nested || []) {
-      const li = chip(n.source, n.id), remove = cardButton("mini", "remove", `Remove ${sceneLabel(n.source)}`, `remove:${n.id}`);
-      li.classList.add("added");
-      li.append(el("small", "", `added · ${NESTED_PLACES.find(([p]) => p === n.place)?.[1] || n.place}`));
-      remove.disabled = locked;
-      remove.onclick = () => editScene({scene: id, remove: n.id});
-      li.append(remove);
+      if (editable && item.id) {
+        const remove = cardButton("mini", "remove", item.ok === false ? `Not removable: ${item.why}` : `Remove ${item.id}`, `remove:${item.id}`);
+        remove.disabled = locked || item.ok === false;
+        remove.onclick = () => editScene({scene: id, remove: item.id}, `remove:${item.id}`);
+        li.append(remove);
+        if (sceneApplying === `remove:${item.id}`) li.classList.add("applying");
+      }
       items.append(li);
     }
-    const count = (info.items?.length || 0) + (edit.nested?.length || 0);
-    body.append(section("nested", `Contains${count ? ` · ${count}` : ""}`, items.children.length ? items
+    body.append(section("nested", `Contains${listed.length ? ` · ${listed.length}` : ""}`, items.children.length ? items
       : el("p", "none", "Not listed: the show gives this scene no label or description.")));
 
-    // Add scene as source: grouped by how the chosen scene is drawn; one that would contain this scene is refused,
-    // with the path (the server checks again, and also refuses a flattened scene inside a flattened one).
-    const source = el("select"), place = el("select"), add = cardButton("chip act", "add", "Add", "add", true);
-    source.id = "scene-add-source";
-    source.dataset.focus = "source";
-    source.setAttribute("aria-label", "Scene to add");
-    const groups = [["Flattened: drawn as one picture", []], ["Inline: its items become layers here", []], ["Refused: it contains this scene", []]];
-    for (const other of others) {
-      const path = drawPath(other, id), option = el("option", "", sceneLabel(other));
-      option.value = other;
-      if (path) { option.disabled = true; option.textContent += ` (${[id, ...path].join(" → ")})`; }
-      groups[path ? 2 : sceneInfo(other).flatten ? 0 : 1][1].push(option);
+    // Add: a scene (inline or flattened as its own Flatten says) or a source with alpha of the show (a key), at a
+    // place, under an id; what the mixer cannot take live is in the list, disabled, with the reason.
+    if (editable) {
+      const source = el("select"), place = el("select"), add = cardButton("chip act", "add", "Add", "add", true);
+      source.id = "scene-add-source";
+      source.dataset.focus = "source";
+      source.setAttribute("aria-label", "Scene or key to add");
+      const groups = [["Scenes", "scene"], ["Keys: sources with alpha", "alpha"]];
+      for (const [label, group] of groups) {
+        const options = (opts?.candidates || []).filter((c) => c.group === group).map((c) => {
+          const option = el("option", "", group === "scene" ? sceneLabel(c.source) : c.source);
+          option.value = c.source;
+          option.disabled = !c.ok;
+          if (!c.ok) { option.textContent += ` — ${c.why}`; option.title = c.why; }
+          return option;
+        });
+        if (!options.length) continue;
+        const optgroup = el("optgroup");
+        optgroup.label = label;
+        optgroup.append(...options);
+        source.append(optgroup);
+      }
+      const choices = [...source.options].filter((o) => !o.disabled).map((o) => o.value);
+      if (!choices.includes(addChoice.source)) addChoice.source = choices[0] ?? "";
+      source.value = addChoice.source;
+      source.onchange = () => { addChoice.source = source.value; addChoice.id = ""; renderSceneCard(); };
+      place.id = "scene-add-place";
+      place.dataset.focus = "place";
+      place.setAttribute("aria-label", "Where");
+      place.append(...PLACES.map(([value, name]) => { const o = el("option", "", name); o.value = value; return o; }));
+      place.value = addChoice.place;
+      place.onchange = () => { addChoice.place = place.value; renderSceneCard(); };
+      const ident = el("input", "ident"), on = el("input"), onLabel = el("label", "switch mini-switch");
+      ident.id = "scene-add-id";
+      ident.dataset.focus = "ident";
+      ident.setAttribute("aria-label", "Item id");
+      ident.placeholder = addChoice.source ? `${scenes.some((s) => s.id === addChoice.source) ? "scene" : "key"}_${addChoice.source}` : "id";
+      ident.value = addChoice.id;
+      ident.title = "The item's id: Scene keys and mixer.item name it so (empty: the one shown)";
+      ident.oninput = () => { addChoice.id = ident.value.trim(); };
+      on.type = "checkbox";
+      on.id = "scene-add-on";
+      on.dataset.focus = "on";
+      on.setAttribute("role", "switch");
+      // Added off on the scene on Program, so nothing pops onto air: Scene keys fades it in.
+      on.checked = addChoice.on ?? !onProgram;
+      on.onchange = () => { addChoice.on = on.checked; };
+      onLabel.title = "On: drawn as soon as it is added. Off: added, then switched or faded in with Scene keys.";
+      onLabel.append(on, el("span", "", "On"));
+      const row = el("div", "add");
+      row.append(source, place, ident, onLabel, add);
+      const parts = [row];
+      if (addChoice.place === "custom") {
+        const box = el("div", "box"), canvas = settings().canvas || {};
+        box.id = "scene-add-box";
+        for (const [key, name] of [["x", "X"], ["y", "Y"], ["w", "W"], ["h", "H"]]) {
+          const field = el("input"), label = el("label", "", name);
+          field.type = "number";
+          field.min = "0";
+          field.step = "2";
+          field.max = String(key === "x" || key === "w" ? canvas.width : canvas.height);
+          field.value = String(addChoice.box[key]);
+          field.dataset.focus = `box:${key}`;
+          field.setAttribute("aria-label", `Box ${name}`);
+          field.oninput = () => { addChoice.box[key] = Math.max(0, Math.round(Number(field.value) / 2) * 2); };
+          label.append(field);
+          box.append(label);
+        }
+        box.title = `Canvas pixels, even, inside ${canvas.width}×${canvas.height}`;
+        parts.push(box);
+      }
+      add.id = "scene-add";
+      add.title = "Add it to this scene now: drawn live, kept for a restart";
+      source.disabled = place.disabled = ident.disabled = on.disabled = add.disabled = locked || !choices.length;
+      if (sceneApplying === "add") add.querySelector("span").textContent = "Adding…";
+      add.onclick = () => editScene({scene: id, add: {source: source.value, place: place.value,
+        ...(place.value === "custom" ? {box: {...addChoice.box}} : {}), ...(addChoice.id ? {id: addChoice.id} : {}), on: on.checked}}, "add");
+      body.append(section("add", "Add scene or key", ...parts));
     }
-    source.append(...groups.filter(([, options]) => options.length).map(([label, options]) => {
-      const group = el("optgroup");
-      group.label = label;
-      group.append(...options);
-      return group;
-    }));
-    const choices = [...source.options].filter((o) => !o.disabled).map((o) => o.value);
-    source.value = choices.includes(addSource) ? addSource : choices[0] ?? "";
-    source.onchange = () => { addSource = source.value; };
-    place.dataset.focus = "place";
-    place.setAttribute("aria-label", "Where");
-    place.append(...NESTED_PLACES.map(([value, name]) => { const o = el("option", "", name); o.value = value; return o; }));
-    place.value = addPlace;
-    place.onchange = () => { addPlace = place.value; };
-    add.id = "scene-add";
-    add.title = "Add the chosen scene as a layer of this one";
-    source.disabled = place.disabled = add.disabled = locked || !choices.length;
-    add.onclick = () => editScene({scene: id, add: {source: source.value, place: place.value}});
-    const addRow = el("div", "add");
-    addRow.append(source, place, add);
-    body.append(section("add", "Add scene as source", el("p", "why", "Adds a scene as a layer of this one, inline or flattened as its own " +
-      "Flatten says; one that would contain this scene is refused, with the path."), addRow));
 
-    // How an edit applies, next to the button that applies it: under the body, never scrolled away.
+    // How an edit applies, next to what was sent: under the body, never scrolled away.
     const applies = el("footer");
-    if (setupEdits === null) applies.append(el("p", "why", "Flatten and scenes as sources are edited through Setup: this show was not made by it."));
-    else if (pendingEdit(id) || reloading) {
-      const row = el("div", "reload"), reload = cardButton("chip act", "reload", reloading ? "Reloading…" : "Reload show", "reload", true);
-      row.id = "scene-pending";
-      reload.id = "scene-reload";
-      reload.disabled = reloading;
-      reload.onclick = reloadShow;
-      row.append(el("p", "pending", "Saved. Reload show applies it: the show restarts, a few seconds without output."), reload);
-      applies.append(row);
-    } else applies.append(el("p", "why", "An edit is saved at once and applies when the show reloads (a restart, a few seconds without output)."));
+    if (!editable) applies.append(el("p", "why", "Scenes are edited through Setup: this show was not made by it."));
+    else if (sceneOptions?.scene === id && sceneOptions.error) applies.append(el("p", "warn", `No live edits: ${sceneOptions.error}`));
+    else if (sceneApplying) {
+      const applying = el("p", "pending", "Applying live: nothing on air is interrupted…");
+      applying.id = "scene-applying";
+      applies.append(applying);
+    } else {
+      const note = el("p", sceneNote ? "pending" : "why", sceneNote || "Edits apply live, nothing on air interrupted, and are kept for a restart.");
+      note.id = "scene-note";
+      note.title = "A restart keeps the scene's items and flatten; a key's on/off is live only, as with Scene keys.";
+      applies.append(note);
+    }
     if (sceneError) {
       const error = el("p", "warn", sceneError);
       error.id = "scene-error";

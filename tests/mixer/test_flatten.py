@@ -9,6 +9,7 @@ import pytest
 from pyplumber.mixer import config as mixer_config
 from pyplumber.mixer import flatten
 from pyplumber.mixer.application import MixerOptions, build_application
+from pyplumber.mixer.control import source_mask_param
 from test_audio_routing import _api
 
 CANVAS = {"width": 1920, "height": 1080, "fps": 50}
@@ -67,7 +68,7 @@ def test_a_declared_size_is_the_canvas_of_the_flattened_scene():
     assert (flat.width, flat.height, flat.origin) == (1280, 200, (0, 0))
     item = cfg.scenes[2].items[1]
     assert item.blend   # a flattened scene is drawn for its alpha unless the item says otherwise
-    layer = mixer_config.scene_layers(cfg, cfg.scenes[2])["third"]
+    layer = mixer_config.scene_layers(cfg, cfg.scenes[2])[cfg.pad_of("third")]
     assert layer["blend"] is True and (layer["dst_w"], layer["dst_h"]) == (1280, 200)
 
 
@@ -97,7 +98,8 @@ def test_a_copy_of_a_flattened_scene_sits_on_the_chroma_grid():
 def test_layers_of_the_flatten_node_are_on_its_own_canvas_and_name_their_members():
     cfg = mixer_config.parse(doc(GRAPHICS, dsk={"keys": [{"id": "GFX", "source": "graphics"}]}))
     layers = flatten.flat_layers(cfg, cfg.flattened[0])
-    assert [layer["input"] for layer in layers] == [0, 1, 2, 2]   # the bug twice: one member
+    # A flatten node has an input per declared source (its slot's): the bug twice is one input.
+    assert [layer["input"] for layer in layers] == [2, 1, 3, 3]
     assert (layers[0]["dst_x"], layers[0]["dst_y"]) == (0, 968 - 20)
     assert [layer["fade_key"] for layer in layers] == ["graphics/ticker", "graphics/lt", "graphics/bug_l", "graphics/bug_r"]
     assert layers[3]["opacity"] == 0.8 and layers[3]["flip_h"] is True and layers[2]["rotation_deg"] == 8
@@ -166,29 +168,36 @@ def test_graph_renders_the_flattened_scene_in_its_own_compositor(native_boundary
     over = {"id": "over", "items": [*FULL["items"], {"source": "graphics", "dst": {"x": 0, "y": 20, "w": 1920, "h": 1028}}]}
     app, nodes = _built(native_boundary, doc(GRAPHICS, over, dsk={"keys": [{"id": "GFX", "source": "graphics"}]}))
     cfg = mixer_config.parse(doc(GRAPHICS, over, dsk={"keys": [{"id": "GFX", "source": "graphics"}]}))
-    flat = nodes["mixer_flat_graphics"]
-    members = ["mixer_flat_graphics_in_ticker", "mixer_flat_graphics_in_lt", "mixer_flat_graphics_in_bug"]
-    assert flat["flatten"] is True and flat["src"] == members and flat["subscriptions"] == members
-    assert (flat["width"], flat["height"]) == (1920, 1028) and flat["dst"] == "mixer_flat_graphics_out"
+    # The scene is flattened at start: it draws on flatten slot 0, whose node has an input per declared
+    # source; every source with alpha and the scene's members feed it, the camera does not.
+    assert cfg.flatten_slots == (mixer_config.FlattenSlot("graphics", ("lt", "ticker", "bug"), 1),)
+    flat = nodes["mixer_flat0"]
+    inputs = [f"mixer_flat0_in_{i}" for i in range(4)]
+    assert flat["flatten"] is True and flat["src"] == inputs and flat["subscriptions"] == inputs
+    assert (flat["width"], flat["height"]) == (1920, 1028) and flat["dst"] == "mixer_flat0_out"
     assert flat["latency_ms"] == pytest.approx(cfg.flattened[0].latency_ms) and flat["pool_frames"] == flatten.POOL_FRAMES
-    assert "mixer" not in flat and "aux_mode" not in flat and flat["group"] == "mixer_flat_graphics"
-    assert [layer["input"] for layer in flat["layers"]] == [0, 1, 2, 2]
-    # Each member's fan-out feeds the flatten node through a subscription, beside the slots.
-    for member, edge in zip(("ticker", "lt", "bug"), members):
-        fan_out = nodes[f"mixer_otm_{member}"]
-        assert edge in fan_out["dst"] and fan_out["subscribed_outputs"][edge] == edge
+    assert "mixer" not in flat and "aux_mode" not in flat and flat["group"] == "mixer_flat0"
+    assert [layer["input"] for layer in flat["layers"]] == [2, 1, 3, 3]
+    assert flat["active_inputs"] == source_mask_param(0b1110)   # its members' inputs
+    # Each fed source's fan-out feeds the flatten node through a subscription, beside the slots.
+    for i, source in enumerate(("cam", "lt", "ticker", "bug")):
+        fan_out = nodes[f"mixer_otm_{source}"]
+        assert (inputs[i] in fan_out["dst"]) == (source != "cam")
+    for source in ("lt", "ticker", "bug"):
+        edge = inputs[[s["id"] for s in SOURCES].index(source)]
+        assert nodes[f"mixer_otm_{source}"]["subscribed_outputs"][edge] == edge
     # The flattened scene's own fan-out: the two slots and the keyer, straight from the flatten
     # node: no colour stage, which would hand on frames without their alpha planes.
-    fan_out = nodes["mixer_otm_graphics"]
-    assert fan_out["src"] == "mixer_flat_graphics_out" and fan_out["group"] == "mixer_flat_graphics"
+    fan_out = nodes["mixer_otm_~flat0"]
+    assert fan_out["src"] == "mixer_flat0_out" and fan_out["group"] == "mixer_flat0"
     keyer = nodes["dsk_comp"]
     pool_edge = keyer["src"][keyer["key_sources"][0]]   # the keyer's input for the key's source
-    assert fan_out["dst"][:2] == ["mixer_graphics_a", "mixer_graphics_b"] and pool_edge in fan_out["dst"]
-    assert not any(n.get("src") == "mixer_flat_graphics_out" and n["name"] != "mixer_otm_graphics" for n in nodes.values())
+    assert fan_out["dst"][:2] == ["mixer_~flat0_a", "mixer_~flat0_b"] and pool_edge in fan_out["dst"]
+    assert not any(n.get("src") == "mixer_flat0_out" and n["name"] != "mixer_otm_~flat0" for n in nodes.values())
     # A pad on both slots, after the declared sources, and a mixer.source like any other.
-    assert nodes["mixer_comp_a"]["src"][-1] == "mixer_graphics_a"
+    assert nodes["mixer_comp_a"]["src"][-1] == "mixer_~flat0_a"
     # (pad 5: the scene shows the bug twice, so that source has two pads, as on any take of the scene)
-    assert any(e.startswith("mixer.source mixer graphics mixer_otm_graphics 5") for e in app.avp.events)
+    assert any(e.startswith("mixer.source mixer ~flat0 mixer_otm_~flat0 5") for e in app.avp.events)
     # The keyer draws it where it was authored and has room for its content rectangles.
     assert keyer["layers"][1] == {"input": keyer["key_sources"][0], "dst_x": 0, "dst_y": 20, "dst_w": 1920, "dst_h": 1028,
                                   "z": 1, "blend": True, "fit": "stretch"}
@@ -197,18 +206,41 @@ def test_graph_renders_the_flattened_scene_in_its_own_compositor(native_boundary
     assert keyer["key_queue"][keyer["key_sources"][0]] == 2
     # The scene that shows it draws one blended layer.
     scene = next(json.loads(e.split(" ", 3)[3]) for e in app.avp.events if e.startswith("mixer.scene mixer over "))
-    assert scene["sources"]["graphics"]["blend"] is True
+    assert scene["sources"]["~flat0"]["blend"] is True
+
+
+def test_spare_flatten_slots_are_pads_without_a_node(native_boundary):
+    """canvas.flatten_spare builds free flatten slots: a pad on every compositor and a fan-out each, fed
+    by the sources with alpha only (one subscription, off until a scene is flattened into it), and no
+    node until a scene is flattened while the show runs."""
+    show = doc(FULL, dsk={"keys": [{"id": "LT", "source": "lt"}]})
+    show["scenes"] = show["scenes"][:1]
+    show["canvas"] = {**CANVAS, "flatten_spare": 2}
+    cfg = mixer_config.parse(show)
+    assert cfg.flatten_slots == (mixer_config.FlattenSlot("", ("lt", "ticker", "bug")),) * 2
+    assert cfg.pad_names() == ["cam", "lt", "ticker", "bug", "~flat0", "~flat1"]
+    assert cfg.settings()["inputs"][-2:] == [["", "scene"], ["", "scene"]]
+    _, nodes = _built(native_boundary, show)
+    assert not any(name.startswith("mixer_flat") and nodes[name].get("flatten") for name in nodes)
+    assert "mixer_flat0_in_0" not in nodes["mixer_otm_cam"]["dst"]
+    assert {"mixer_flat0_in_1", "mixer_flat1_in_1"} <= set(nodes["mixer_otm_lt"]["dst"])
+    assert nodes["mixer_comp_a"]["src"][-2:] == ["mixer_~flat0_a", "mixer_~flat1_a"]
+    # The keyer may draw a scene flattened into either slot later: both pads are in its pool, on demand.
+    keyer = nodes["dsk_comp"]
+    assert keyer["key_queue"][-3:-1] == [2, 2] and keyer["demand_inputs"][-2:] == [len(keyer["src"]) - 3, len(keyer["src"]) - 2]
+    with pytest.raises(mixer_config.ConfigError, match="must not start with '~'"):
+        mixer_config.parse({**show, "scenes": [{**FULL, "id": "~x"}], "initial_scene": "~x"})
 
 
 def test_a_flattened_scene_only_keys_use_is_rendered_on_demand(native_boundary):
     key = {"keys": [{"id": "GFX", "source": "graphics"}]}
     _, nodes = _built(native_boundary, doc(GRAPHICS, dsk=key))
-    flat, keyer = nodes["mixer_flat_graphics"], nodes["dsk_comp"]
+    flat, keyer = nodes["mixer_flat0"], nodes["dsk_comp"]
     # It watches whoever may take its frames: the keyer's subscription and the slots' demand, which
     # the orchestrator switches with the scene routes (a scene defined later may still draw it).
     pool_edge = keyer["src"][keyer["key_sources"][0]]
-    assert flat["consumers"] == [pool_edge, "mixer_otm_graphics_slots"]
-    assert nodes["mixer_otm_graphics"]["subscribed_outputs"][pool_edge] == pool_edge
+    assert flat["consumers"] == [pool_edge, "mixer_otm_~flat0_slots"]
+    assert nodes["mixer_otm_~flat0"]["subscribed_outputs"][pool_edge] == pool_edge
     # The keyer takes its frames only while a key of it shows.
     assert keyer["demand_inputs"] == [keyer["key_sources"][0]]
     assert flat["pool_frames"] == flatten.POOL_FRAMES == 9
@@ -218,12 +250,12 @@ def test_a_flattened_scene_drawn_every_tick_names_no_consumers(native_boundary):
     key = {"keys": [{"id": "GFX", "source": "graphics"}]}
     # Pinned hot: the operator pays for a key that shows from the very next frame.
     _, pinned = _built(native_boundary, doc({**GRAPHICS, "pin": "hot"}, dsk=key))
-    assert "consumers" not in pinned["mixer_flat_graphics"]
+    assert "consumers" not in pinned["mixer_flat0"]
     # An item of a scene of this show: the first program scene's routes are set when the fan-outs
     # are built, before the orchestrator says which slot draws what.
     over = {"id": "over", "items": [*FULL["items"], {"source": "graphics", "dst": {"x": 0, "y": 20, "w": 1920, "h": 1028}}]}
     _, used = _built(native_boundary, doc(GRAPHICS, over, dsk=key))
-    assert "consumers" not in used["mixer_flat_graphics"]
+    assert "consumers" not in used["mixer_flat0"]
     # The keyer keeps the frames of a scene drawn every tick while no key shows: letting go would
     # save no draw, and a key cut on would wait a program frame for the next one.
     assert used["dsk_comp"]["demand_inputs"] == pinned["dsk_comp"]["demand_inputs"] == []
@@ -272,5 +304,10 @@ def test_commands_are_registered_and_flat_status_describes_unbuilt_scenes(native
     assert (row["id"], row["built"], row["state"], row["width"]) == ("graphics", False, "off", 1920)
     assert [item["id"] for item in row["items"]] == ["ticker", "lt", "bug_l", "bug_r"]
     assert json.loads(registered["mixer.flatten"]('{"scene": "graphics"}')) == {"scene": "graphics", "flatten": True}
-    with pytest.raises(mixer_config.ConfigError, match="applied when\\s+it starts"):
-        registered["mixer.flatten"]('{"scene": "graphics", "flatten": false}')
+    # Switched while the show runs, as a scene edit (live_scenes.py): nothing draws it, so it applies at once.
+    reply = json.loads(registered["mixer.flatten"]('{"scene": "graphics", "flatten": false}'))
+    assert reply["flatten"] is False and reply["state"] == "applying"
+    while (status := json.loads(registered["mixer.scene_edit_status"]("")))["busy"]:
+        pass
+    assert status["last"]["state"] == "applied"
+    assert json.loads(registered["mixer.flatten"]('{"scene": "graphics"}')) == {"scene": "graphics", "flatten": False}

@@ -210,7 +210,7 @@ def test_invalid_key_edits_are_refused_before_anything_is_sent(keyer, request_, 
 
 
 def test_a_switch_to_a_scene_that_is_not_built_names_why(keyer):
-    with pytest.raises(mixer_config.ConfigError, match="scene 'full' is not built as a key source"):
+    with pytest.raises(mixer_config.ConfigError, match="scene 'full' is not flattened and used: turn its Flatten on"):
         keyer.set({"key": "ndi", "source": "full"})
 
 

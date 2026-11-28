@@ -63,6 +63,9 @@ public:
             // lock order as MixerOrchestrator::status().
             std::lock_guard<std::mutex> lock(state_->mutex);
             Parameters scenes = {{"pgm_scene", state_->pgm_scene_name}, {"pvw_slot_scene", state_->pvw_slot_scene}};
+            const auto& r = state_->recompose;
+            scenes["recompose"] = {{"id", r.id}, {"scene", r.scene}, {"revision", r.revision},
+                                   {"state", r.name()}, {"error", r.error}};
             std::lock_guard<std::mutex> feed(state_->preview_mutex);
             scenes["pvw_scene"] = state_->preview.pvw;
             return scenes;
@@ -75,6 +78,21 @@ public:
             std::lock_guard<std::mutex> lock(state_->mutex);
             trace_enabled_ = value.get<bool>();
             trace_.clear();
+        } else if (key == "recompose") {
+            // {"scenes": [names], "timeout_ms"}: the scenes the mixer's Python just redefined with
+            // mixer.scene, live on the slots that hold them (MixerOrchestrator::recomposeScenes).
+            if (!state_->graph) throw Error("mixer_selector: recompose before mixer.init");
+            const auto names = jsonToStringList(value.at("scenes"));
+            avp::mixer::MixerOrchestrator(state_->graph, state_)
+                .recomposeScenes({names.begin(), names.end()}, value.value("timeout_ms", int64_t(1500)));
+        } else if (key == "scene_definitions") {
+            // {"owned": true}: the mixer's Python resends every AUX bus's layouts after it redefines
+            // a scene, so mixer.scene stays open with AUX buses (raw-protocol users keep the guard).
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            if (value.value("owned", false)) {
+                state_->scene_definitions_owned = true;
+                state_->scene_definitions_frozen = false;
+            }
         } else {
             MixerSourceSwitcher::setObject(key, value);
         }

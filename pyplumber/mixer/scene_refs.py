@@ -39,9 +39,15 @@ class Leaf:
 class Show:
     """What an expansion reads: scenes and sources by id, and the program canvas (width, height,
     working format). Built from a parsed show (`of`), or while one is parsed, children first."""
-    def __init__(self, scenes: Dict[str, Any], sources: Dict[str, Any], canvas: Tuple[int, int, str]):
+    def __init__(self, scenes: Dict[str, Any], sources: Dict[str, Any], canvas: Tuple[int, int, str],
+                 pads: Optional[Dict[str, str]] = None):
         self.scenes, self.sources, self.canvas = scenes, sources, canvas
+        self._pads = pads or {}   # a built flattened scene's id -> its flatten slot's pad
         self._frames: Dict[str, Any] = {}
+
+    def pad(self, source_id: str) -> str:
+        """The mixer source a layer of *source_id* reads (config.MixerConfig.pad_of)."""
+        return self._pads.get(source_id, source_id)
 
     def source(self, source_id: str):
         """item_layer's lookup, as on MixerConfig."""
@@ -65,7 +71,8 @@ class Show:
 
 def of(cfg) -> Show:
     return Show({s.id: s for s in cfg.scenes}, {s.id: s for s in cfg.sources},
-                (cfg.canvas_w, cfg.canvas_h, cfg.working_format))
+                (cfg.canvas_w, cfg.canvas_h, cfg.working_format),
+                {slot.scene: config.slot_pad(k) for k, slot in enumerate(cfg.flatten_slots) if slot.scene})
 
 
 def uses(docs: Sequence[Dict[str, Any]], names: Sequence[str], source_ids: Iterable[str]) -> Dict[str, List[str]]:
@@ -414,12 +421,13 @@ def expand(show: Show, scene, *, origin: Tuple[int, int] = (0, 0), sized: bool =
 
 def scene_layers(show: Show, scene) -> Dict[str, Dict[str, Any]]:
     """Compositor layers keyed by mixer source name, in z order: the k-th layer of one source in
-    the expanded scene reads its k-th alias (config.alias_name)."""
+    the expanded scene reads its k-th alias (config.alias_name) of its pad (a flattened scene's is
+    its flatten slot's)."""
     seen: Dict[str, int] = {}
     layers: Dict[str, Dict[str, Any]] = {}
     for leaf in expand(show, scene):
         seen[leaf.source] = seen.get(leaf.source, 0) + 1
-        layers[config.alias_name(leaf.source, seen[leaf.source])] = leaf.layer
+        layers[config.alias_name(show.pad(leaf.source), seen[leaf.source])] = leaf.layer
     return layers
 
 
@@ -449,7 +457,8 @@ def check_budgets(cfg) -> None:
                                for item in scene.items if show.is_inline(item.source))
             raise config.ConfigError(f"scene '{scene.id}' draws {layers} layers with the scenes inside it ({inside}); "
                                      f"max_compositor_layers is {cfg.max_compositor_layers}")
-    pads = sum(cfg.alias_counts.values())
+    pads = sum(n for source, n in cfg.alias_counts.items() if cfg.source(source).kind != "scene") + \
+        sum(slot.aliases for slot in cfg.flatten_slots)
     if pads > config.MAX_SOURCES:
         widest = max(nested, key=lambda scene: len(leaf_sources(show, scene)))
         raise config.ConfigError(f"the show needs {pads} compositor pads, one per source and per further use of it in one "
