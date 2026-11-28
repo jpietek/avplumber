@@ -8,7 +8,8 @@ Per scene id an edit holds:
 * ``added``: items added to it, each ``{"id", "source", "place", "box"?, "on"?}``: another scene
   (drawn inline or flattened, as its own ``flatten`` says) or a source with alpha of the show (an
   upstream key); ``place`` is one of PLACES, or ``custom`` with ``box`` ({x, y, w, h} in canvas
-  pixels, even). ``on`` is the item's state when the show starts (mixer.item switches it live).
+  pixels, even). ``full`` puts a scene where it was authored, 1:1, and a source over the whole
+  canvas. ``on`` is the item's state when the show starts (mixer.item switches it live).
 * ``removed``: ids of items the show's document gives the scene.
 
 Earlier recipes stored added scenes as ``nested`` ({"id", "source", "place"}); they are read as
@@ -86,9 +87,12 @@ def normalized(edit: Any, where: str) -> Dict[str, Any]:
     return out
 
 
-def added_item(entry: Dict[str, Any], width: int, height: int) -> Dict[str, Any]:
-    """The show document's item for an ``added`` entry."""
-    item = {"id": entry["id"], "source": entry["source"], "dst": place_box(entry.get("place", ""), width, height, entry.get("box"))}
+def added_item(entry: Dict[str, Any], width: int, height: int, scene: bool = False) -> Dict[str, Any]:
+    """The show document's item for an ``added`` entry; *scene*: it names a scene, which ``full``
+    leaves where it was authored (an item of a scene without a box)."""
+    item = {"id": entry["id"], "source": entry["source"]}
+    if not (scene and entry.get("place") == "full"):
+        item["dst"] = place_box(entry.get("place", ""), width, height, entry.get("box"))
     if entry.get("on", True) is False:
         item["on"] = False
     return item
@@ -114,7 +118,7 @@ def apply(doc: Dict[str, Any], edits: Any) -> Dict[str, Any]:
         items = [item for item in scene["items"] if item.get("id") not in removed]
         for entry in edit.get("added", ()):
             if entry["source"] in names and not any(item.get("id") == entry["id"] for item in items):
-                items.append(added_item(entry, width, height))
+                items.append(added_item(entry, width, height, entry["source"] in scenes))
         scene["items"] = items
     return doc
 

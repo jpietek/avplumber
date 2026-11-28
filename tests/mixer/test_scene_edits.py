@@ -46,6 +46,8 @@ def test_apply_op_adds_with_a_unique_id_and_apply_draws_it():
     assert [e["id"] for e in edits["wide"]["added"]] == ["key_page", "key_page_1"]
     edits = scene_edits.apply_op(edits, "wide", {"add": {"source": "gfx", "place": "full"}}, applied)
     assert edits["wide"]["added"][-1]["id"] == "scene_gfx"
+    # A scene "full" sits where it was authored, 1:1: an item without a box.
+    assert scene_edits.apply(copy.deepcopy(doc), edits)["scenes"][0]["items"][-1] == {"id": "scene_gfx", "source": "gfx"}
 
 
 def test_an_id_must_be_free_and_one_word():
