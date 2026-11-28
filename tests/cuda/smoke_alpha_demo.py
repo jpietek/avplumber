@@ -161,7 +161,8 @@ def main():
         assert not any(f.get("missed_deadlines") for f in flat.values()), flat
         # The stinger as a media wipe, which cuts at its midpoint.
         stinger = next(w for w in doc["wipes"] if w["id"] == "stinger")
-        assert Fraction(stinger["duration_seconds"]).limit_denominator(1001) == \
+        # A loop's length is whole pictures of 1/rate: its denominator divides the rate's numerator (60000 at most).
+        assert Fraction(stinger["duration_seconds"]).limit_denominator(60000) == \
             catalog.SPECS["stinger"].loop_seconds(fps, 1.0 if args.full else catalog.SHORT)
         app.mixer.wipe("gfx_cam_full", stinger["path"], stinger["duration_seconds"])
         time.sleep(2 * stinger["duration_seconds"] + 1)
