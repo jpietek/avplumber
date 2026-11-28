@@ -795,14 +795,16 @@ def _decoder_params(source: "mixer_config.Source", cfg: "mixer_config.MixerConfi
     return params
 
 
-def _add_flattened_scene(mixer, cfg, source, aliases: int) -> None:
-    """Registers flattened scene *source* with the builder, after its members (flattened scenes come
-    last among the sources)."""
-    from .flatten import POOL_FRAMES, flat_layers
-    flat = next(f for f in cfg.flattened if f.id == source.id)
-    mixer.add_flattened_scene([mixer_config.alias_name(source.id, k) for k in range(1, aliases + 1)], list(flat.members),
-                              flat_layers(cfg, flat), size=(flat.width, flat.height), latency_ms=flat.latency_ms,
-                              pool_frames=POOL_FRAMES, on_demand=flat.pin != "hot")
+def _add_flatten_slots(mixer, cfg) -> None:
+    """Registers the show's flatten slots with the builder, after the declared sources, and the
+    flattened scene each draws at start."""
+    from .flatten import start_flatten
+    inputs = [s.id for s in cfg.declared_sources]
+    for k, slot in enumerate(cfg.flatten_slots):
+        mixer.add_flatten_slot([mixer_config.alias_name(mixer_config.slot_pad(k), a) for a in range(1, slot.aliases + 1)],
+                               inputs, slot.inputs)
+        if slot.scene:
+            start_flatten(mixer, cfg, k)
 
 
 def _flatten_nodes(mixer) -> tuple:
@@ -1090,8 +1092,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     audio_edges: list[tuple[str, str]] = []  # (source.id, audio edge), only sources with has_audio
     live_inputs: list[str] = []
     for index, source in enumerate(cfg.sources):
-        if source.kind == "scene":   # a flattened scene: the mixer renders it, it has no input chain
-            _add_flattened_scene(mixer, cfg, source, aliases[source.id])
+        if source.kind == "scene":   # a flattened scene: the mixer renders it on its flatten slot (below)
             continue
         group = _input_group(index)
         raw_storage = mixer_config.RAW_STORAGE.get(source.kind)   # what a raw source's frames arrive as
@@ -1270,6 +1271,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                              (source.transform.sw_format if source.transform
                               else source.decoded_format or ("nv12" if source.id in external else raw_storage)))
     alpha_inputs.register_alpha_commands(avp, alpha_inputs.AlphaInputs(avp, cfg, alpha_nodes, alpha_threads, alpha_fallbacks))
+    _add_flatten_slots(mixer, cfg)
     for scene in cfg.scenes:
         mixer.add_scene(scene.id, mixer_config.scene_layers(cfg, scene))
     mixer.set_initial_scene(cfg.initial_scene, slot="A")

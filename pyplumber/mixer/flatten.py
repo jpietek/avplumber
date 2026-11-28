@@ -146,11 +146,23 @@ def derive(show, scene, *, size, canvas: Tuple[int, int], fps, latency_ms, level
 
 
 def flat_layers(cfg, flat: Flattened) -> List[Dict[str, Any]]:
-    """The flatten node's layers: the scene's items on its own canvas, each reading its member."""
+    """The flatten node's layers: the scene's items on its own canvas, each reading its member.
+    A flatten node has an input per declared source (its slot's, graph.add_flatten_slot), so a
+    member's input is its pad index."""
     from . import scene_refs
     scene = next(s for s in cfg.scenes if s.id == flat.id)
-    return [{**leaf.layer, "input": flat.members.index(leaf.source)}
+    return [{**leaf.layer, "input": cfg.pad_index(leaf.source)}
             for leaf in scene_refs.expand(scene_refs.of(cfg), scene, origin=flat.origin)]
+
+
+def start_flatten(mixer, cfg, k: int) -> None:
+    """Flatten slot *k* of *mixer* draws the scene *cfg* puts in it: before build with the graph,
+    once built a node created and started now (a scene flattened while the show runs)."""
+    flat = next(f for f in cfg.flattened if f.id == cfg.flatten_slots[k].scene)
+    mixer.set_flatten_scene(k, flat.id, flat_layers(cfg, flat), size=(flat.width, flat.height), latency_ms=flat.latency_ms,
+                            pool_frames=POOL_FRAMES, on_demand=flat.pin != "hot",
+                            # Items added while the show runs are more layers of the same node.
+                            max_layers=cfg.max_compositor_layers)
 
 
 def flat_status(avp, mixer, cfg, items) -> List[Dict[str, Any]]:

@@ -156,8 +156,9 @@ class MixerGraphBuilder:
         self._current_pgm: Optional[str] = None
         self._built = False
         self._aux_routes: Dict[str, List[str]] = {}
-        # Flattened scenes by source name: what add_flattened_scene was given.
-        self._flattened: Dict[str, Dict[str, Any]] = {}
+        # Flatten slots by index (add_flatten_slot): the pads a flattened scene's frames arrive on, and
+        # the scene its flatten node draws now (set_flatten_scene), None while free.
+        self._slots: List[Dict[str, Any]] = []
         # Every compositor made here but the keyer, by node name: the nodes that hold the scene
         # items' fade state, which items.py sends each of them.
         self.compositors: List[str] = []
@@ -181,44 +182,81 @@ class MixerGraphBuilder:
     add_subscribed_destination = add_aux_destination
 
     def flatten_node(self, name: str) -> str:
-        """The node that renders flattened scene *name*."""
-        return self._n(f"flat_{name}")
+        """The node that renders flattened scene *name* (the flatten node of its slot)."""
+        k = next((k for k, slot in enumerate(self._slots) if slot["scene"] and slot["scene"]["name"] == name), None)
+        if k is None:
+            raise KeyError(f"scene '{name}' is in no flatten slot")
+        return self.flatten_slot_node(k)
+
+    def flatten_slot_node(self, k: int) -> str:
+        return self._n(f"flat{k}")
 
     def flatten_nodes(self) -> List[str]:
-        """The nodes of every flattened scene this graph renders."""
-        return [self.flatten_node(name) for name in self._flattened]
+        """The nodes of every flattened scene this graph renders now."""
+        return [self.flatten_slot_node(k) for k, slot in enumerate(self._slots) if slot["scene"]]
 
-    def add_flattened_scene(self, names: List[str], members: List[str], layers: List[Dict[str, Any]], *,
-                            size: Tuple[int, int], latency_ms: float, pool_frames: int,
-                            on_demand: bool = False) -> "MixerGraphBuilder":
-        """Register a flattened scene as a source: *names* are its source name and any aliases
-        (``id#2``...), which share its frames. A compositor in flatten mode renders *layers*, each
-        with the index of its member in *members* as ``input``, into an alpha layer of *size* once
-        per tick, *latency_ms* after the tick's time: ahead of the slots, which draw the same tick
-        at the mixer's latency. The members are registered sources; the node subscribes to them
-        like an AUX bus, so it never holds a source back. *on_demand*: it draws only while a
-        consumer takes its frames (_flatten_consumers); otherwise every tick."""
+    def flatten_slot_nodes(self) -> List[str]:
+        """Every flatten slot's node name, drawing or not: the compositors a scene item's state goes to."""
+        return [self.flatten_slot_node(k) for k in range(len(self._slots))]
+
+    def add_flatten_slot(self, names: List[str], inputs: List[str], fed) -> int:
+        """Register a flatten slot: a source whose frames a flatten node draws, under *names* (its pad
+        and its aliases, ``id#2``..., which share its frames), with its fan-out, whatever scene it
+        draws, now or later (set_flatten_scene). Its flatten node has an input per name of *inputs*
+        (registered sources, in order); those in *fed* subscribe it, like an AUX bus, so it never
+        holds a source back and a source it does not draw sends it nothing. Returns its index."""
         if self._built:
             raise RuntimeError("Cannot add sources after build()")
-        name = names[0]
-        unknown = [m for m in members if m not in self._source_index]
-        if unknown or any(self._sources[self._source_index[m]].route_router for m in members if m in self._source_index):
-            raise ValueError(f"Flattened scene '{name}' needs registered, unrouted members (not {unknown or 'a routed source'})")
-        group = self._n(f"flat_{name}")
+        k = len(self._slots)
+        fed = set(fed)
+        unknown = [m for m in fed if m not in self._source_index]
+        if unknown or any(self._sources[self._source_index[m]].route_router for m in fed):
+            raise ValueError(f"Flatten slot {k} needs registered, unrouted sources (not {unknown or 'a routed source'})")
+        group = self._n(f"flat{k}")
         for alias in names:
             protocol_name(alias, "source name")
             if alias in self._source_index:
                 raise ValueError(f"Source '{alias}' already registered")
             self._source_index[alias] = len(self._sources)
-            self._sources.append(MixerSource(alias, self._e(f"flat_{name}_out"), group, color=self.color, color_tagged=True,
+            self._sources.append(MixerSource(alias, self._e(f"flat{k}_out"), group, color=self.color, color_tagged=True,
                                              pixel_format=self.working_format, alpha_layer=True))
-        edges = [self._e(f"flat_{name}_in_{member}") for member in members]
-        for member, edge in zip(members, edges):
-            self.add_subscribed_destination(member, edge)
-        self._flattened[name] = {"edges": edges, "layers": layers, "size": size, "latency_ms": latency_ms,
-                                 "pool_frames": pool_frames, "group": group, "members": list(members),
-                                 "names": list(names), "on_demand": on_demand}
-        return self
+        edges = [self._e(f"flat{k}_in_{i}") for i in range(len(inputs))]
+        for source, edge in zip(inputs, edges):
+            if source in fed:
+                self.add_subscribed_destination(source, edge)
+        self._slots.append({"edges": edges, "inputs": list(inputs), "fed": fed, "group": group, "names": list(names),
+                            "scene": None})
+        return k
+
+    def set_flatten_scene(self, k: int, name: str, layers: List[Dict[str, Any]], *, size: Tuple[int, int],
+                          latency_ms: float, pool_frames: int, on_demand: bool = False, max_layers: int = 0) -> None:
+        """Flatten slot *k* draws scene *name*: a compositor in flatten mode renders *layers*, each
+        with the index of its input (add_flatten_slot's *inputs*) as ``input``, into an alpha layer
+        of *size* once per tick, *latency_ms* after the tick's time: ahead of the slots, which draw
+        the same tick at the mixer's latency. *on_demand*: it draws only while a consumer takes its
+        frames (_flatten_consumers); otherwise every tick. Before build the node is built with the
+        graph; after, it is created and started now (a scene flattened while the show runs)."""
+        slot = self._slots[k]
+        if slot["scene"] is not None:
+            raise ValueError(f"Flatten slot {k} draws '{slot['scene']['name']}' already")
+        self._check_slot_layers(k, layers)
+        slot["scene"] = {"name": name, "layers": layers, "size": size, "latency_ms": latency_ms, "pool_frames": pool_frames,
+                         "on_demand": on_demand, "max_layers": max(max_layers, len(layers), 1)}
+        if self._built:
+            self.avp.addNode(self._flatten_node(k), start=True)
+
+    def release_flatten_slot(self, k: int) -> None:
+        """Stop and delete slot *k*'s flatten node: nothing draws its pad any more."""
+        slot = self._slots[k]
+        if slot["scene"] is None:
+            return
+        slot["scene"] = None
+        if self._built:
+            node = self.flatten_slot_node(k)
+            if node in self.compositors:   # a scene item's state goes to compositors that exist
+                self.compositors.remove(node)
+            self.avp.executeCommandsFromString(f"node.delete {node}")
+
     # ------------------------------------------------------------------
     # Graph construction API
     # ------------------------------------------------------------------
@@ -540,8 +578,8 @@ class MixerGraphBuilder:
             raise RuntimeError(
                 "initial mixer routes must be initialized before starting groups"
             )
-        # Flattened scenes first: the slots that draw them wait for every active input.
-        groups = [*(flat["group"] for flat in self._flattened.values()), f"{self.name}_a", f"{self.name}_b", self.name]
+        # Flatten slots first: the scene slots that draw them wait for every active input.
+        groups = [*(slot["group"] for slot in self._slots), f"{self.name}_a", f"{self.name}_b", self.name]
         if self.enable_wipe and self.cache_wipes_mb is not None:
             # The resident clip player and wipe compositor, parked until a take arms them.
             groups.append(f"{self.name}_wipe")
@@ -729,56 +767,80 @@ class MixerGraphBuilder:
                 src.pre_filter_edge_b = prepared_edges[(src.name, "b")]
 
     def flattened_on_demand(self, source: str) -> bool:
-        """Whether the flatten node behind *source* (a flattened scene's name or an alias) draws
-        only while a consumer takes its frames, once every scene is added. False, so it draws
-        every tick, when the scene is not on demand or a scene of this build already draws it: the
-        routes of the first program scene are set when the fan-outs are built, before the
-        orchestrator publishes any. A consumer that lets go of the frames of a scene drawn every
-        tick saves no draw and only loses the frame it held."""
-        flat = next(flat for flat in self._flattened.values() if source in flat["names"])
-        return flat["on_demand"] and not any(alias in scene.sources for scene in self._scenes.values() for alias in flat["names"])
+        """Whether the flatten node behind *source* (a flatten slot's pad or an alias of it) draws
+        only while a consumer takes its frames. A slot free at build is on demand whatever comes to
+        draw on it. Otherwise False, so it draws every tick, when its scene is not on demand or a
+        scene of this build already draws it: the routes of the first program scene are set when
+        the fan-outs are built, before the orchestrator publishes any. A consumer that lets go of
+        the frames of a scene drawn every tick saves no draw and only loses the frame it held."""
+        slot = next(slot for slot in self._slots if source in slot["names"])
+        if slot["scene"] is None:
+            return True
+        return slot["scene"]["on_demand"] and not any(alias in scene.sources for scene in self._scenes.values()
+                                                       for alias in slot["names"])
 
-    def _flatten_consumers(self, flat: Dict[str, Any]) -> List[str]:
+    def _flatten_consumers(self, k: int) -> List[str]:
         """The subscriptions a flatten node watches to draw only while something takes its frames:
-        every subscribed destination of the scene's source names (the keyer, AUX and thumbnail
-        buses, other flattened scenes) and the slots' demand, which the orchestrator switches with
-        the scene routes (slotDemandName in frame_subscription.hpp). Empty when it draws every
-        tick (flattened_on_demand)."""
-        names = flat["names"]
-        if not self.flattened_on_demand(names[0]):
+        every subscribed destination of its slot's pads (the keyer, AUX and thumbnail buses) and the
+        scene slots' demand, which the orchestrator switches with the scene routes (slotDemandName
+        in frame_subscription.hpp). Empty when it draws every tick (flattened_on_demand)."""
+        names = self._slots[k]["names"]
+        # A node started while the show runs follows its consumers from the start: the routes are
+        # published already, so nothing waits for its first frame before asking for it.
+        if not (self._slots[k]["scene"]["on_demand"] if self._built else self.flattened_on_demand(names[0])):
             return []
         return [*(edge for alias in names for edge in self._aux_routes.get(alias, [])),
                 *(self._n(f"otm_{alias}") + "_slots" for alias in names)]
 
+    def _flatten_node(self, k: int):
+        slot = self._slots[k]
+        flat = slot["scene"]
+        return self.canvas_compositor({
+            "name": self.flatten_slot_node(k), "src": slot["edges"], "subscriptions": slot["edges"],
+            "dst": self._e(f"flat{k}_out"), "flatten": True,
+            "width": flat["size"][0], "height": flat["size"][1],
+            "fps": self._fps_str(), "latency_ms": flat["latency_ms"], "warmup_timeout_ms": 250,
+            "output_hwaccel": self._n(f"flat{k}_gpu"), "pool_frames": flat["pool_frames"],
+            "max_layers": flat["max_layers"], "layers": flat["layers"],
+            "active_inputs": source_mask_param(self._members_mask(flat["layers"])),
+            **({"consumers": consumers} if (consumers := self._flatten_consumers(k)) else {}),
+            "group": slot["group"],
+        })
+
+    @staticmethod
+    def _members_mask(layers: List[Dict[str, Any]]) -> int:
+        return sum(1 << i for i in {layer["input"] for layer in layers})
+
+    def _check_slot_layers(self, k: int, layers: List[Dict[str, Any]]) -> None:
+        slot = self._slots[k]
+        fed = {i for i, source in enumerate(slot["inputs"]) if source in slot["fed"]}
+        if any(layer.get("input", -1) not in fed for layer in layers):
+            raise ValueError(f"Flatten slot {k}: a layer reads a source the slot does not subscribe")
+
     def _build_flatten_nodes(self) -> None:
-        """One compositor in flatten mode per flattened scene, in a group of its own with the
-        scene's fan-out."""
-        for name, flat in self._flattened.items():
-            for edge in flat["edges"]:
-                # As an AUX bus's inputs: the playout picks each tick by time, so the depth takes
-                # bunched frames without adding latency.
-                self.avp.edges.planCapacity(edge, 3)
-            self.avp.addNode(self.canvas_compositor({
-                "name": self.flatten_node(name), "src": flat["edges"], "subscriptions": flat["edges"],
-                "dst": self._e(f"flat_{name}_out"), "flatten": True,
-                "width": flat["size"][0], "height": flat["size"][1],
-                "fps": self._fps_str(), "latency_ms": flat["latency_ms"], "warmup_timeout_ms": 250,
-                "output_hwaccel": self._n(f"flat_{name}_gpu"), "pool_frames": flat["pool_frames"],
-                "max_layers": max(len(flat["layers"]), 1), "layers": flat["layers"],
-                "active_inputs": source_mask_param((1 << len(flat["edges"])) - 1),
-                **({"consumers": consumers} if (consumers := self._flatten_consumers(flat)) else {}),
-                "group": flat["group"],
-            }))
+        """Every flatten slot's input edges, and the node of each that draws a scene, in the slot's
+        group with its fan-out."""
+        for k, slot in enumerate(self._slots):
+            for edge, source in zip(slot["edges"], slot["inputs"]):
+                if source in slot["fed"]:
+                    # As an AUX bus's inputs: the playout picks each tick by time, so the depth takes
+                    # bunched frames without adding latency.
+                    self.avp.edges.planCapacity(edge, 3)
+            if slot["scene"] is not None:
+                self.avp.addNode(self._flatten_node(k))
 
     def set_flattened_layers(self, name: str, layers: List[Dict[str, Any]], revision: str = "") -> None:
-        """New layers for flattened scene *name* while the show runs. Its members are fixed when
-        the graph is built: the layers may rearrange them, not add one."""
-        flat = self._flattened[name]
-        if any(not 0 <= layer.get("input", -1) < len(flat["edges"]) for layer in layers):
-            raise ValueError(f"Flattened scene '{name}': its members are fixed when the show starts")
+        """New layers for flattened scene *name* while the show runs: what its node draws switches
+        at the first tick the inputs it adds have frames (an AUX bus's staged composition); it may
+        draw any source its slot subscribes."""
+        k = next(k for k, slot in enumerate(self._slots) if slot["scene"] and slot["scene"]["name"] == name)
+        self._check_slot_layers(k, layers)
+        flat = self._slots[k]["scene"]
+        if len(layers) > flat["max_layers"]:
+            raise ValueError(f"Flattened scene '{name}': {len(layers)} layers, its node was built for {flat['max_layers']}")
         flat["layers"] = layers
         self.avp.executeCommandsFromString(f"node.object.set {self.flatten_node(name)} composition " + json.dumps(
-            {"layers": layers, "active_inputs": source_mask_param((1 << len(flat["edges"])) - 1), "revision": revision}))
+            {"layers": layers, "active_inputs": source_mask_param(self._members_mask(layers)), "revision": revision}))
 
     def _source_slot_edge(self, source: MixerSource, slot: str) -> str:
         if source.route_router is not None:

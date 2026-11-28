@@ -135,7 +135,8 @@ PROGRAM_SENTINEL = "program"  # AUX pgm cell → one id meaning the program mix,
 
 
 def _scene_source_ids(cfg, scene):
-    """Logical Source.id values drawn by *scene* (aliases stripped to the physical source id)."""
+    """Logical Source.id values drawn by *scene* (aliases stripped to the physical source id; a
+    flattened scene by its slot's pad)."""
     return list(dict.fromkeys(name.split("#", 1)[0] for name in scene_layers(cfg, scene)))
 
 
@@ -165,7 +166,7 @@ def _layout(layers):
 
 
 def _tile(index, rect, z, cfg=None):
-    """Input *index* contained in *rect*: a face sheet's camera picture (the reference its source
+    """Input (pad) *index* contained in *rect*: a face sheet's camera picture (the reference its source
     declares), else its whole frame. Bilinear unless the cell asks for a filter: thumbnail banks
     do (thumbnail.cells), and for its average in linear light when they are set to. An area or
     multisample layer moves the whole bus to the compositor's filter entry, which made 18 extra
@@ -173,7 +174,7 @@ def _tile(index, rect, z, cfg=None):
     layer = {"input": index, "dst_x": rect["x"], "dst_y": rect["y"], "dst_w": rect["w"], "dst_h": rect["h"],
              "fit": "contain", "z": z, **layer_filter(rect.get("filter", "")),
              **({"linear_light": True} if rect.get("linear_light") else {})}
-    source = cfg.sources[index] if cfg is not None and index < len(cfg.sources) else None
+    source = cfg.pad_source(index) if cfg is not None and index < cfg.pad_count else None
     reference = (source.picture or {}).get("reference") if source is not None else None
     if reference:
         layer["crop"] = {k: reference[k] for k in ("x", "y", "w", "h")}
@@ -183,10 +184,9 @@ def _tile(index, rect, z, cfg=None):
 def _cell_layers(cfg, scene, cell, first_z):
     """One layer per scene item, drawn into *cell*, z from *first_z* in item order. Bilinear
     whatever filter the item asks of program and preview, for the reason _tile gives."""
-    indices = {s.id: i for i, s in enumerate(cfg.sources)}
     filter_keys = layer_filter("auto").keys()
     return [{**{k: v for k, v in layer.items() if k not in filter_keys},
-             "input": indices[name.split("#", 1)[0]], "z": first_z + z,
+             "input": cfg.pad_index(name), "z": first_z + z,
              "tile": {k: cell[k] for k in RECT},
              "scene_canvas": {"w": cfg.canvas_w, "h": cfg.canvas_h}}
             for z, (name, layer) in enumerate(scene_layers(cfg, scene).items())]
@@ -225,7 +225,8 @@ def base_composition(cfg, cells, scenes):
     layers = []
     for cell in [c for c in cells if c["role"] in ("slot", "source")] + [c for c in cells if c["role"] == "pgm"]:
         if cell["role"] != "slot":
-            layers.append(_tile(len(cfg.sources) if cell["role"] == "pgm" else cell["source"], cell, first + len(layers), cfg))
+            layers.append(_tile(cfg.pad_count if cell["role"] == "pgm" else cfg.pad_index(cfg.sources[cell["source"]].id),
+                                cell, first + len(layers), cfg))
         elif scenes[cell["slot"]]:
             layers.extend(_cell_layers(cfg, definitions[scenes[cell["slot"]]], cell, first + len(layers)))
     return _layout(layers)

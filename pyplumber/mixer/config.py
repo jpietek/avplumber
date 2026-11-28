@@ -16,7 +16,9 @@ import math
 import re
 import shutil
 import subprocess
-from dataclasses import asdict, dataclass, fields, replace
+import copy
+from dataclasses import asdict, dataclass, field, fields, replace
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
@@ -578,6 +580,30 @@ class AuxBusConfig:
     label: str = ""                      # the control page's name for it; "" names it by its preset or id
 
 
+# A flattened scene's frames reach the scene slots, the AUX buses and the keyer on a flatten slot's
+# pad (FlattenSlot), named slot_pad(k). Source and scene ids never start with the prefix.
+RESERVED_PREFIX = "~"
+DEFAULT_FLATTEN_SPARE = 0   # canvas.flatten_spare: slots built free, for scenes flattened while the show runs
+MAX_FAN_OUT = 32            # one_to_many: destinations of one source's fan-out
+
+
+def slot_pad(k: int) -> str:
+    return f"{RESERVED_PREFIX}flat{k}"
+
+
+@dataclass(frozen=True)
+class FlattenSlot:
+    """Where a flattened scene's frames come from: a pad on both scene slots, every AUX bus and the
+    keyer, with its fan-out, built at start whether or not a scene is flattened into it, so a scene
+    flattened while the show runs has somewhere to arrive. Only its flatten node (flatten.py) comes
+    and goes with the scene. Every source with alpha feeds every slot (one subscription each, off
+    while nothing draws it); other sources feed only the slots of scenes flattened at start that
+    draw them, so a camera's fan-out gains nothing from slots it is not in."""
+    scene: str = ""                 # the flattened scene it draws; "" while free
+    inputs: Tuple[str, ...] = ()    # the declared sources its flatten node can draw
+    aliases: int = 1                # its pads per scene slot: uses of its scene in one scene, at start
+
+
 @dataclass(frozen=True)
 class MixerConfig:
     canvas_w: int
@@ -623,6 +649,11 @@ class MixerConfig:
     # One per flattened scene; a built one is also a source of kind "scene" in `sources`.
     flattened: Tuple[Flattened, ...] = ()
     scene_max_depth: int = DEFAULT_SCENE_MAX_DEPTH   # canvas.scene_max_depth (scene_refs.py)
+    # The flatten slots built at start: the built flattened scenes in show order, then
+    # canvas.flatten_spare free ones. A live edit keeps a scene in its slot (parse's `slots`).
+    flatten_slots: Tuple[FlattenSlot, ...] = ()
+    # The document parsed, which a live scene edit (live_scenes.py) edits and parses again.
+    document: Optional[Dict[str, Any]] = field(default=None, compare=False, hash=False, repr=False)
 
     def __post_init__(self):
         if type(self.max_compositor_layers) is not int or not 1 <= self.max_compositor_layers <= 2_147_483_647:
@@ -634,6 +665,54 @@ class MixerConfig:
 
     def source(self, id: str) -> Source:
         return next(s for s in self.sources if s.id == id)
+
+    def source_or_none(self, id: str) -> Optional[Source]:
+        return next((s for s in self.sources if s.id == id), None)
+
+    # --- pads: what the compositors' inputs are ------------------------------------------------
+    # The scene slots, AUX buses and the keyer have one pad (input) per declared source, then one
+    # per flatten slot; a built flattened scene arrives on its slot's pad, named slot_pad(k).
+
+    @cached_property
+    def declared_sources(self) -> Tuple[Source, ...]:
+        """The sources of the document, without the flattened scenes."""
+        return tuple(s for s in self.sources if s.kind != "scene")
+
+    @cached_property
+    def _pads(self) -> Dict[str, Tuple[str, int]]:
+        pads = {s.id: (s.id, i) for i, s in enumerate(self.declared_sources)}
+        n = len(pads)
+        pads.update({slot.scene: (slot_pad(k), n + k) for k, slot in enumerate(self.flatten_slots) if slot.scene})
+        pads.update({slot_pad(k): (slot_pad(k), n + k) for k in range(len(self.flatten_slots))})
+        return pads
+
+    def slot_of(self, scene_id: str) -> Optional[int]:
+        """The flatten slot of built flattened scene *scene_id*, None for anything else."""
+        return next((k for k, slot in enumerate(self.flatten_slots) if slot.scene == scene_id), None)
+
+    def pad_of(self, source_id: str) -> str:
+        """The mixer source (pad) name *source_id* is drawn from: its own id, or a flattened scene's slot pad."""
+        return self._pads[source_id][0]
+
+    def pad_index(self, source_id: str) -> int:
+        """The input of an AUX bus (and of a flatten node, for a declared source) that *source_id* is:
+        a source id, a built flattened scene's id, a pad name or an alias of one ("id#2")."""
+        return self._pads[source_id.split("#", 1)[0]][1]
+
+    @property
+    def pad_count(self) -> int:
+        return len(self.declared_sources) + len(self.flatten_slots)
+
+    def pad_names(self) -> List[str]:
+        return [*(s.id for s in self.declared_sources), *(slot_pad(k) for k in range(len(self.flatten_slots)))]
+
+    def pad_source(self, index: int) -> Optional[Source]:
+        """The source drawn on pad *index*: a declared source, the flattened scene in a slot, or None for a free slot."""
+        declared = self.declared_sources
+        if index < len(declared):
+            return declared[index]
+        scene = self.flatten_slots[index - len(declared)].scene
+        return self.source(scene) if scene else None
 
     @property
     def audio_rendition(self) -> Optional[str]:
@@ -696,9 +775,11 @@ class MixerConfig:
                 "alpha_sources": [{"id": s.id, "kind": s.kind, "alpha_label": s.alpha_label, "layout": s.alpha_layout,
                                    "label": s.id, "width": s.width, "height": s.height, "on_demand": False}
                                   for s in self.sources if s.has_alpha],
-                # [source id, kind] per compositor input, in the order of the inputs: each source once
-                # per alias (application.py builds them so); telemetry deduplicates physical source IDs.
-                "inputs": [[s.id, s.kind] for s in self.sources for _ in range(aliases[s.id])],
+                # [source id, kind] per compositor input, in the order of the inputs: each declared source
+                # once per alias, then each flatten slot's pads with the scene in it ("" while free;
+                # application.py builds them so); telemetry deduplicates physical source IDs.
+                "inputs": [*([s.id, s.kind] for s in self.declared_sources for _ in range(aliases[s.id])),
+                           *([slot.scene, "scene"] for slot in self.flatten_slots for _ in range(slot.aliases))],
                 "audio_sources": [s.id for s in self.sources if s.has_audio],
                 **({"audio_processors": processors_settings(self.audio.channels)}
                    if self.audio and any(ch.processors for ch in self.audio.channels) else {}),
@@ -1070,7 +1151,9 @@ def _optional_canvas_count(canvas: dict, key: str, minimum: int, unit: str) -> O
     return value
 
 
-def parse(doc: Dict[str, Any]) -> MixerConfig:
+def parse(doc: Dict[str, Any], *, slots: Optional[Tuple[FlattenSlot, ...]] = None) -> MixerConfig:
+    """The show *doc*, validated. *slots*: the flatten slots of the running show it edits
+    (live_scenes.py), which keep their scenes; a show that starts builds its own."""
     for key in ("canvas", "sources", "scenes"):
         if key not in doc:
             raise ConfigError(f"missing '{key}'")
@@ -1098,6 +1181,9 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
     input_routing = canvas.get("input_routing", "input")
     if input_routing not in INPUT_ROUTINGS:
         raise ConfigError(f"canvas.input_routing must be one of {', '.join(INPUT_ROUTINGS)}")
+    flatten_spare = canvas.get("flatten_spare", DEFAULT_FLATTEN_SPARE)
+    if type(flatten_spare) is not int or not 0 <= flatten_spare <= 8:
+        raise ConfigError("canvas.flatten_spare must be a whole number from 0 to 8")
     scene_max_depth = canvas.get("scene_max_depth", DEFAULT_SCENE_MAX_DEPTH)
     if type(scene_max_depth) is not int or not 1 <= scene_max_depth <= SCENE_MAX_DEPTH_LIMIT:
         raise ConfigError(f"canvas.scene_max_depth must be a whole number from 1 to {SCENE_MAX_DEPTH_LIMIT}")
@@ -1131,6 +1217,8 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
         where = f"sources[{i}]"
         sources.append(_parse_source(s, where, fps))
         _unique(sources, where)
+        if sources[-1].id.startswith(RESERVED_PREFIX):
+            raise ConfigError(f"{where}: an id must not start with '{RESERVED_PREFIX}' (the mixer names its own pads so)")
         key = (sources[-1].kind, sources[-1].location)
         independent = s.get("independent", False)
         if not isinstance(independent, bool):
@@ -1172,10 +1260,13 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
         keyed |= {s for s in dsk_doc["sources"] if isinstance(s, str)}
     scenes, flattened = _parse_scenes(doc["scenes"], ids, keyed, (canvas_w, canvas_h, working_format), fps, latency_ms,
                                       scene_max_depth)
-    sources = list(ids.values())   # with the flattened scenes that are built, after the declared sources
-    if len(sources) > MAX_SOURCES:
-        raise ConfigError(f"at most {MAX_SOURCES} sources per show, flattened scenes included: each is a compositor pad "
-                          f"and the pad mask is {MAX_SOURCES} bits")
+    declared = [s for s in ids.values() if s.kind != "scene"]
+    flatten_slots = _flatten_slots(flattened, declared, flatten_spare, slots)
+    # The flattened scenes that are built, after the declared sources, in the order of their slots.
+    sources = [*declared, *(ids[slot.scene] for slot in flatten_slots if slot.scene)]
+    if len(declared) + len(flatten_slots) > MAX_SOURCES:
+        raise ConfigError(f"at most {MAX_SOURCES} sources per show, flatten slots included (canvas.flatten_spare and "
+                          f"the flattened scenes): each is a compositor pad and the pad mask is {MAX_SOURCES} bits")
     if not scenes:
         raise ConfigError("scenes must not be empty")
 
@@ -1194,14 +1285,71 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
                        source_fan_out=source_fan_out, decoded_frames_ahead=decoded_frames_ahead,
                        raw_pool_frames=raw_pool_frames, decoder_pool_budget_mib=decoder_pool_budget_mib,
                        decoder_park_limit=decoder_park_limit, out_color=out_color, flattened=flattened,
-                       scene_max_depth=scene_max_depth, wipe_color=wipe_color, **_parse_control(doc.get("control", {}), wipes))
+                       scene_max_depth=scene_max_depth, wipe_color=wipe_color, flatten_slots=flatten_slots,
+                       document=copy.deepcopy(doc),
+                       **_parse_control(doc.get("control", {}), wipes))
+    if slots is None:   # a slot's pads: the uses of its scene in one scene
+        aliases = cfg.alias_counts
+        cfg = replace(cfg, flatten_slots=tuple(replace(slot, aliases=aliases[slot.scene] if slot.scene else 1)
+                                               for slot in flatten_slots))
     from . import scene_refs
     scene_refs.check_budgets(cfg)
     from .audio_processors import parse_audio   # it raises this module's ConfigError
-    return replace(cfg, aux_buses=parse_aux_buses(doc.get("aux_buses", []), cfg),
-                   audio=parse_audio(doc.get("audio")),
-                   **_parse_dsk(doc.get("dsk", {}), ids, (canvas_w, canvas_h, working_format), fps,
-                                {f.id: f for f in flattened if f.built}, {sc.id: sc for sc in scenes}, alpha_layer))
+    cfg = replace(cfg, aux_buses=parse_aux_buses(doc.get("aux_buses", []), cfg),
+                  audio=parse_audio(doc.get("audio")),
+                  **_parse_dsk(doc.get("dsk", {}), ids, (canvas_w, canvas_h, working_format), fps,
+                               {f.id: f for f in flattened if f.built}, {sc.id: sc for sc in scenes}, alpha_layer))
+    _check_fan_out(cfg)
+    return cfg
+
+
+def _flatten_slots(flattened, declared, spare: int, given: Optional[Tuple[FlattenSlot, ...]]) -> Tuple[FlattenSlot, ...]:
+    """The flatten slots (FlattenSlot) for the built flattened scenes. A show that starts (*given*
+    None) gets one per built scene, in show order, each fed every source with alpha and the
+    scene's members, then *spare* free ones fed the sources with alpha. A live edit keeps *given*:
+    a scene stays in its slot, one no longer built frees its slot, and one newly built takes the
+    first free slot that is fed all it draws."""
+    built = [f for f in flattened if f.built]
+    alpha = tuple(s.id for s in declared if s.has_alpha)
+    if given is None:
+        return (*(FlattenSlot(f.id, tuple(dict.fromkeys([*alpha, *f.members]))) for f in built),
+                *(FlattenSlot("", alpha) for _ in range(spare)))
+    keep = {f.id for f in built}
+    slots = [slot if slot.scene in keep else replace(slot, scene="") for slot in given]
+    for f in built:
+        k = next((k for k, slot in enumerate(slots) if slot.scene == f.id), None)
+        if k is not None:
+            missing = [m for m in f.members if m not in slots[k].inputs]
+            if missing:
+                raise ConfigError(f"flattened scene '{f.id}' would draw '{missing[0]}', which its flatten slot does not take "
+                                  "while the show runs: a slot takes every source with alpha, and other sources only "
+                                  "when the scene is flattened at start")
+            continue
+        free = [k for k, slot in enumerate(slots) if not slot.scene]
+        fed = [k for k in free if set(f.members) <= set(slots[k].inputs)]
+        if not fed:
+            if not free:
+                raise ConfigError(f"flattened scene '{f.id}' needs a flatten slot and all {len(slots)} are taken "
+                                  "(canvas.flatten_spare builds free ones at start)")
+            missing = next(m for m in f.members if m not in slots[free[0]].inputs)
+            raise ConfigError(f"flattened scene '{f.id}' draws '{missing}', which no free flatten slot takes while the show "
+                              "runs: a slot takes every source with alpha, and other sources only when the scene is "
+                              "flattened at start")
+        slots[fed[0]] = replace(slots[fed[0]], scene=f.id)
+    return tuple(slots)
+
+
+def _check_fan_out(cfg: MixerConfig) -> None:
+    """Every source's fan-out has its two scene slots, one subscription per AUX bus, the keyer's
+    when the keyer may draw it, and one per flatten slot it feeds: at most MAX_FAN_OUT."""
+    pool = set(cfg.dsk_sources)
+    for source in cfg.declared_sources:
+        slots = sum(source.id in slot.inputs for slot in cfg.flatten_slots)
+        n = 2 + len(cfg.aux_buses) + (source.id in pool) + slots
+        if n > MAX_FAN_OUT:
+            raise ConfigError(f"source '{source.id}' would hand its frames to {n} places (two scene slots, "
+                              f"{len(cfg.aux_buses)} AUX buses, {slots} flatten slots{', the keyer' if source.id in pool else ''}); "
+                              f"a fan-out has at most {MAX_FAN_OUT}: lower canvas.flatten_spare or the AUX buses")
 
 
 def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, int, str], fps, latency_ms,
@@ -1220,6 +1368,8 @@ def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, i
         if not isinstance(sc, dict) or "id" not in sc or not isinstance(sc.get("items"), list) or not sc["items"]:
             raise ConfigError(f"scenes[{i}]: id and a non-empty items list required")
         names.append(protocol_name(str(sc["id"]), f"scenes[{i}]: id"))
+        if names[-1].startswith(RESERVED_PREFIX):
+            raise ConfigError(f"scenes[{i}]: an id must not start with '{RESERVED_PREFIX}' (the mixer names its own pads so)")
         if names[-1] in names[:-1]:
             raise ConfigError(f"scenes[{i}]: duplicate scene id '{names[-1]}'")
         if not isinstance(sc.get("flatten", False), bool):
@@ -1421,9 +1571,9 @@ def parse_aux_buses(values, cfg):
         for spec in (parse_layout(cfg, spec) for spec in offered):
             if not any(same_kind(spec, known) for known in layouts):
                 layouts.append(spec)
-        if len(cfg.sources) + draws_program(cfg, layouts) > MAX_SOURCES:
-            raise ConfigError("an aux bus needs one pad per unique source, plus PGM when a layout draws it; "
-                              f"limit is {MAX_SOURCES}")
+        if cfg.pad_count + draws_program(cfg, layouts) > MAX_SOURCES:
+            raise ConfigError("an aux bus needs one pad per unique source and flatten slot, plus PGM when a layout "
+                              f"draws it; limit is {MAX_SOURCES}")
         max_layers = obj.get("max_layers", cfg.max_compositor_layers)
         if type(max_layers) is not int or not 1 <= max_layers <= 2_147_483_647:
             raise ConfigError(f"aux {bid}: max_layers must be a positive 32-bit integer")

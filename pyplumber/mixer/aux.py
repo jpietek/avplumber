@@ -52,7 +52,8 @@ class AuxBus:
         self.node_name = f"{self.prefix}_comp"
         self.follower = f"{self.prefix}_pvw"
         self.hwaccel = f"{self.prefix}_gpu"
-        self.edges = [f"{self.prefix}_source_{i}" for i in range(len(cfg.sources))]
+        # One input per pad: per declared source, then per flatten slot (config.MixerConfig.pad_names).
+        self.edges = [f"{self.prefix}_source_{i}" for i in range(cfg.pad_count)]
         # The finished program reaches the bus a frame after the sources it is made of. Matching it
         # back (default_pgm_delay_frames) keeps every other input at the normal latency.
         self.pgm_edge = f"{self.prefix}_pgm" if draws_program(cfg, bus.layouts) else None
@@ -64,8 +65,8 @@ class AuxBus:
         self.layout, self.scenes = bus.layout, list(bus.scenes)
         self.checked_at = time.monotonic()
         self.revision = uuid.uuid4().hex
-        for source, edge in zip(cfg.sources, self.edges):
-            mixer.add_aux_destination(source.id, edge)
+        for pad, edge in zip(cfg.pad_names(), self.edges):
+            mixer.add_aux_destination(pad, edge)
 
     def inputs(self):
         return [*self.edges, self.pgm_edge] if self.pgm_edge else self.edges
