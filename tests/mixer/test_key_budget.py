@@ -96,7 +96,7 @@ def test_invalid_budget_settings(dsk, message):
 
 def test_check_is_one_rule_for_parse_and_setup():
     over = key_budget.Estimate(3.0, 2.0, 3.0, ())
-    assert "allowed" in key_budget.check(over, 4)
+    assert "allowed" in (key_budget.check(over, 4) or "")
     with pytest.raises(mixer_config.ConfigError, match="estimated at 3.00 ms"):
         key_budget.check(over, 5)
     assert key_budget.check(key_budget.Estimate(1.0, 2.0, 3.0, ()), 50) is None

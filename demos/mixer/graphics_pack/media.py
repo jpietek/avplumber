@@ -72,7 +72,7 @@ def plan(media_dir: Path, runtime_path, version: int, *, fps, short: bool, galle
     def add(source_id: str, graphic_name: str, graphic: graphics.Graphic, fmt: str, *, wipe: bool = False):
         label = FORMAT_LABELS[fmt]
         spec = graphic.spec
-        encoder = ffmpeg if fmt in main else vpx_ffmpeg
+        encoder = vpx_ffmpeg if fmt not in main and vpx_ffmpeg else ffmpeg   # pick: not in main, it is in extra
         stem = f"{graphic_name}{f'_r{REVISIONS[graphic_name]}' if graphic_name in REVISIONS else ''}_{fmt}"
         path = media_dir / "media_wipes" / f"{name}_{stem}" if wipe else media_dir / "assets" / name / stem
         fields, more = alpha_source(path, fmt, suffix(fmt), runtime_path,

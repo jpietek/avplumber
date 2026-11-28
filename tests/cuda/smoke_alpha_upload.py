@@ -29,6 +29,8 @@ from pathlib import Path
 import numpy as np
 
 from _harness import drain, finish, make_avp
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # the repository, for demos.mixer
+from demos.mixer import alpha_test_media   # noqa: E402
 from pyplumber import node as api
 from pyplumber.mixer import alpha as alpha_inputs
 from pyplumber.mixer.application import ALPHA_UPLOAD
@@ -71,7 +73,9 @@ def native_frames(ffmpeg, path, stream, count, extra=()):
 
 
 def depth_of(fmt):
-    return int(PLANAR.fullmatch(fmt)[2] or 8)
+    match = PLANAR.fullmatch(fmt)
+    assert match, fmt
+    return int(match[2] or 8)
 
 
 def premultiplied_rgba(stream, planes, premultiplied=False):
@@ -323,21 +327,18 @@ def refused(name, path, pix_fmt):
         finish(avp, nodes)
 
 
-def pattern_frames(repo, pattern, seconds_frames):
-    sys.path.insert(0, str(repo / "demos" / "mixer"))
-    import alpha_test_media
-    pattern_frames.module = alpha_test_media
+def pattern_frames(pattern, seconds_frames):
     return [alpha_test_media.frame(pattern, n, seconds_frames) for n in range(FRAMES)]
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("media", type=Path, help="alpha_test_media.py's output directory")
     ap.add_argument("--ffmpeg", default="ffmpeg", help="of the same build as avplumber's libraries: the reference decoder")
     ap.add_argument("--frames", type=int, default=25, help="frames of the media's loops (--seconds times 25)")
     args = ap.parse_args()
     repo = Path(__file__).resolve().parents[2]
-    trap = pattern_frames(repo, "trap", args.frames)
+    trap = pattern_frames("trap", args.frames)
     # FFmpeg's ProRes decoder yields 12 bits for both 4444 profiles; FFV1 is the 10-bit file here.
     for name, relative, pattern in (("ProRes 4444", "prores4444/trap.mov", None), ("ProRes 4444 XQ", "prores4444xq/trap.mov", None),
                                     ("ProRes 4444 XQ (ramp)", "prores4444xq/ramp.mov", None), ("FFV1", "ffv1/trap.mkv", None),
@@ -358,7 +359,7 @@ if __name__ == "__main__":
     fallback("a 16-bit PNG", deep, args.ffmpeg, "rgba64be")
     fallback("CineForm", args.media / "cineform/trap.mov", args.ffmpeg, "gbrap12le")
     fallback("UT Video", args.media / "utvideo/trap.avi", args.ffmpeg, "gbrap")
-    all_frames = [pattern_frames.module.frame("trap", n, args.frames) for n in range(args.frames)]
+    all_frames = [alpha_test_media.frame("trap", n, args.frames) for n in range(args.frames)]
     for name, relative in (("PNG sequence", "png_seq/trap_seq/%04d.png"), ("TGA sequence", "tga_seq/trap_seq/%04d.tga")):
         sequence(name, args.media / relative, all_frames, args.frames, args.ffmpeg)
     # Animated pictures decode to layouts of the same families: nothing of their own is needed.
@@ -369,11 +370,11 @@ if __name__ == "__main__":
         clip(name, args.media / relative, args.ffmpeg)
     # WebM with alpha: FFmpeg's own VP9 decoder drops the alpha stream, libvpx keeps it (a show's
     # alpha.decoder "libvpx-vp9"). Rendered here, where the ffmpeg at hand has libvpx.
-    if "libvpx-vp9" in pattern_frames.module.encoders(args.ffmpeg) and "libvpx-vp9" in subprocess.run(
+    if "libvpx-vp9" in alpha_test_media.encoders(args.ffmpeg) and "libvpx-vp9" in subprocess.run(
             [args.ffmpeg, "-hide_banner", "-decoders"], capture_output=True, text=True).stdout:
         with tempfile.TemporaryDirectory() as directory:
             webm = Path(directory) / "trap.webm"
-            pattern_frames.module.render_one(args.ffmpeg, webm, "vp9_alpha", "trap", 1)
+            alpha_test_media.render_one(args.ffmpeg, webm, "vp9_alpha", "trap", 1)
             clip("WebM VP9 with alpha (libvpx)", webm, args.ffmpeg, decoder="libvpx-vp9")
     else:
         print("SKIP: WebM VP9 with alpha: this ffmpeg has no libvpx-vp9", flush=True)

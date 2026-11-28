@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import math
-from typing import Any, Dict, Iterable, List, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 from . import config
 from .layer_model import item_bounds
@@ -61,7 +61,7 @@ def lead_ms(fps, latency_ms=None) -> float:
     return max(least, min(max(period / 2, 4.0), 20.0, latency - period))
 
 
-def check_nesting(uses: Dict[str, Sequence[str]], flattened: Iterable[str], max_depth: int = MAX_DEPTH) -> Dict[str, int]:
+def check_nesting(uses: Mapping[str, Sequence[str]], flattened: Iterable[str], max_depth: int = MAX_DEPTH) -> Dict[str, int]:
     """*uses* maps every scene to the scenes its items draw. Refuses a scene that contains itself,
     naming the path, and flattened scenes nested deeper than *max_depth*; returns each flattened
     scene's level (1 for one that only unflattened scenes or keys use). Every path that edits a

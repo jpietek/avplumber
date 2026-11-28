@@ -502,6 +502,7 @@ def test_a_graphic_has_its_rates_exact_timestamps_and_moves_evenly_and_a_slow_on
 def test_generated_files_exist_and_decode_with_alpha(tmp_path, nvenc):
     vpx = os.environ.get("ALPHA_DEMO_VPX_FFMPEG")
     ffmpeg = shutil.which("ffmpeg")
+    assert ffmpeg   # the nvenc fixture found it
     doc, jobs, _ = prepare_demo.plan(recipe(generation={"seconds": 2, "short": True}), tmp_path, ffmpeg=ffmpeg,
                                      vpx_ffmpeg=vpx)
     for path, writer in jobs.items():

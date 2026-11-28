@@ -72,7 +72,7 @@ def graphic() -> np.ndarray:
     return rgba
 
 
-def ffmpeg(*args, raw: np.ndarray = None, pix_fmt="rgba", frames=FPS):
+def ffmpeg(*args, raw: np.ndarray | None = None, pix_fmt="rgba", frames=FPS):
     """ffmpeg reading *raw* (one picture, repeated *frames* times) from its stdin, when given."""
     source = ["-f", "rawvideo", "-pix_fmt", pix_fmt, "-s", f"{raw.shape[1]}x{raw.shape[0]}", "-r", str(FPS), "-i", "-"] if raw is not None else []
     subprocess.run(["ffmpeg", "-v", "error", "-y", *source, *args], check=True,

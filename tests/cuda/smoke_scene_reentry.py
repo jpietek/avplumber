@@ -186,6 +186,7 @@ def main():
             print("mixer.item on the flattened form: the layer and one of its items out and back", flush=True)
 
             # The AUX bus draws the parent's cell as it draws the direct one.
+            assert app.aux_buses is not None
             bus, = app.aux_buses
             cells = dict(zip(AUX_CELLS, (c for c in bus.cells() if c["role"] == "slot")))
             aux = aux_probe.frame()

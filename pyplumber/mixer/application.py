@@ -1114,7 +1114,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                 avp.addNode(node)
         else:
             fps_num, fps_den = mixer_config.rate_pair(cfg.fps)
-            file_params = dict(group=group, fps=fps_num, fps_den=fps_den, hwaccel=HWACCEL, loop=source.loop,
+            file_params: dict[str, Any] = dict(group=group, fps=fps_num, fps_den=fps_den, hwaccel=HWACCEL, loop=source.loop,
                                event_loop=_pacing_loop(index), native_rate=True,
                                frame_metadata=SOURCE_FRAME_METADATA, demux=demux)
             if source.kind in ("v210", "mxl"):
@@ -1141,7 +1141,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                 if ndi:
                     live_inputs.append(f"input_{index}")
                 alpha_decoder = alpha_inputs.decoder_params(source, cfg) if source.cpu_decoded else {}
-                still = source.alpha and source.alpha_spec.still
+                still = source.alpha and source.alpha_params.still
                 key_fill = alpha_inputs.is_key_fill(source)
                 # One realtime team a source: its audio's, or a key and fill pair's two chains.
                 sync_team = (f"input_{index}_av_sync" if source.has_audio or ndi else
@@ -1184,7 +1184,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                     # The key is a second file, decoded and paced like the fill and on its clock; the
                     # pair leaves as one alpha layer (alpha.py).
                     key_edge, _ = build_input(
-                        avp, api, alpha_inputs.key_tag(index), source.alpha_spec.key, continuous_loop=True,
+                        avp, api, alpha_inputs.key_tag(index), source.alpha_params.key, continuous_loop=True,
                         decoded_ahead=cfg.decoded_frames_ahead, sync_team=sync_team,
                         realtime_params=alpha_inputs.KEY_REALTIME, **file_params)
                     edge = alpha_inputs.add_key_fill(avp, api, index, source, cfg, edge, key_edge, group=group, hwaccel=HWACCEL,
@@ -1265,7 +1265,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                              # browser's as Chromium paints it, an alpha input's by its conversion.
                              # The fallback chain multiplies nothing: its frames are as declared.
                              premultiplied_alpha=(source.kind == "browser" or source.alpha and not alpha_layer) and
-                                                 (not fallback or source.alpha_spec.mode == "premultiplied"),
+                                                 (not fallback or source.alpha_params.mode == "premultiplied"),
                              pixel_format=(alpha_inputs.storage(cfg, fallback) if source.alpha else None) or source.filter_output_format or
                              (source.transform.sw_format if source.transform
                               else source.decoded_format or ("nv12" if source.id in external else raw_storage)))

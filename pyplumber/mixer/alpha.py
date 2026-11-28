@@ -103,7 +103,7 @@ def key_tag(index: int) -> str:
 
 
 def is_key_fill(source) -> bool:
-    return bool(source.alpha) and source.alpha_spec.layout == "key_fill"
+    return bool(source.alpha) and source.alpha_params.layout == "key_fill"
 
 
 def pair_team(index: int) -> str:
@@ -250,7 +250,7 @@ class AlphaInputs:
         if source.id in self.fallbacks:
             # Converted by swscale and uploaded by a filter graph, which counts nothing.
             return {**row, "layout": "fallback", "format": self.fallbacks[source.id], "storage": FALLBACK_STORAGE,
-                    "mode": source.alpha_spec.mode, "mode_override": None, **threads}
+                    "mode": source.alpha_params.mode, "mode_override": None, **threads}
         try:
             node = self.avp.node(name)
             stats = (node.getObject("stats") if node is not None else None) or {}
@@ -259,7 +259,7 @@ class AlphaInputs:
             # A still's upload ends with its file, after its one picture: what it last said stands.
             stats = self.last.get(source.id, {})
         return {**row, "format": stats.get("pixel_format", ""), "storage": stats.get("storage", ""),
-                "mode": source.alpha_spec.mode, "mode_override": self.overrides.get(source.id),
+                "mode": source.alpha_params.mode, "mode_override": self.overrides.get(source.id),
                 "premultiplied_source": stats.get("premultiplied_source"),
                 **{key: stats.get(key, 0) for key in ("frames", "copy_us", "upload_us", "convert_us")}, **threads,
                 # A key and fill pair: how its frames were matched (cuda_alpha_layer's counters).

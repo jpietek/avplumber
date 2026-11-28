@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import math
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .layer_model import cover_crop, item_box, item_layer
 
@@ -72,12 +72,12 @@ def uses(docs: Sequence[Dict[str, Any]], names: Sequence[str], source_ids: Itera
     """Scene -> the scenes its items name, from the show document. A name that is a source is
     that source."""
     names_set, source_ids = set(names), set(source_ids)
-    return {name: [it.get("source") for it in sc["items"]
+    return {name: [it["source"] for it in sc["items"]
                    if isinstance(it, dict) and it.get("source") in names_set and it.get("source") not in source_ids]
             for name, sc in zip(names, docs)}
 
 
-def children_first(names: Sequence[str], uses_: Dict[str, Sequence[str]]) -> List[str]:
+def children_first(names: Sequence[str], uses_: Mapping[str, Sequence[str]]) -> List[str]:
     """*names* with every scene after the scenes it uses, otherwise in document order (stable
     error messages; a show without scenes in scenes keeps its order). *uses_* has no cycle."""
     order: List[str] = []
@@ -89,7 +89,7 @@ def children_first(names: Sequence[str], uses_: Dict[str, Sequence[str]]) -> Lis
     return order
 
 
-def check(uses_: Dict[str, Sequence[str]], flattened: Iterable[str], *, max_depth: int) -> Dict[str, int]:
+def check(uses_: Mapping[str, Sequence[str]], flattened: Iterable[str], *, max_depth: int) -> Dict[str, int]:
     """Refuses a scene that contains itself, scenes nested deeper than *max_depth*, and a flattened
     scene drawn inside another flattened scene through scenes drawn inline; returns each flattened
     scene's level (flatten.check_nesting). Every path that changes what a scene contains calls it."""
@@ -218,7 +218,7 @@ class _Placement:
         placed = place(frame.w, frame.h, crop, box, fit == "contain", ax, ay)
         self.where, self.show, self.align = where, show, (ax, ay)
         self.empty = placed is None
-        if self.empty:
+        if placed is None:
             return
         self.crop, d = placed
         self.dst = config.Rect(d.x - origin[0], d.y - origin[1], d.w, d.h)

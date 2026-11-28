@@ -120,7 +120,7 @@ def pair(fill_path, key_path, fills, keys, storage, full, wraps):
     avp, errors = make_avp(GPU, capacity=4)
     team = alpha_inputs.pair_team(0)
     # As application.py builds the pair: two looped chains the GPU decodes, on one clock offset.
-    chain = dict(group="probe", fps=FPS, hwaccel=GPU, loop=True, continuous_loop=True, native_rate=True, sync_team=team,
+    chain: dict = dict(group="probe", fps=FPS, hwaccel=GPU, loop=True, continuous_loop=True, native_rate=True, sync_team=team,
                  auto_restart="off")
     fill_edge, _ = build_input(avp, api, "0", str(fill_path), **chain)
     key_edge, _ = build_input(avp, api, alpha_inputs.key_tag(0), str(key_path), realtime_params=alpha_inputs.KEY_REALTIME, **chain)
@@ -169,7 +169,7 @@ def pair(fill_path, key_path, fills, keys, storage, full, wraps):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--ffmpeg", default="ffmpeg", help="of the same build as avplumber's libraries: the encoder and the reference decoder")
     args = ap.parse_args()
     with tempfile.TemporaryDirectory() as directory:

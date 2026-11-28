@@ -12,11 +12,11 @@ PAIR = {"path": "/media/lower_fill.mp4", "alpha": {"layout": "key_fill", "key": 
 
 def test_a_key_and_fill_pair_is_two_video_files_a_gpu_decodes():
     source = show(PAIR).source("alpha0")
-    spec = source.alpha_spec
+    spec = source.alpha_params
     assert (spec.layout, spec.key, spec.key_range, spec.pairing, spec.still) == ("key_fill", "/media/lower_key.mp4", "auto", "auto", False)
     assert (source.has_alpha, source.alpha_label, source.alpha_layout, source.cpu_decoded) == (True, "k+f", "key_fill", False)
     declared = show({**PAIR, "alpha": {**PAIR["alpha"], "key_range": "full", "pairing": "latest", "mode": "premultiplied"}})
-    spec = declared.source("alpha0").alpha_spec
+    spec = declared.source("alpha0").alpha_params
     assert (spec.key_range, spec.pairing, spec.mode) == ("full", "latest", "premultiplied")
     for bad, message in (
             ({"alpha": {"layout": "key_fill"}}, "alpha.key"),

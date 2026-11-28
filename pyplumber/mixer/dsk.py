@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from typing import Dict, Optional
 
 from .config import ConfigError, fade_curve, key_fade_seconds, parse_item
 from .control import source_mask_param
@@ -81,7 +82,7 @@ class DownstreamKeyer:
         # Shared by every controller: a key change without fade_seconds takes the key's own fade, or,
         # while that is None (the key follows All), all_rate, which starts at the config's.
         self.all_rate = cfg.dsk_fade_seconds
-        self.rates = {k.id: None for k in self.keys}
+        self.rates: Dict[str, Optional[float]] = {k.id: None for k in self.keys}
         self.ftb_input, self.ftb_edge, self.ftb_on = len(self.pool) + 1, "dsk_ftb", False   # nothing feeds the edge
         self.ftb_layer = len(self.keys) + 1
         self.lock = threading.Lock()
@@ -151,7 +152,7 @@ class DownstreamKeyer:
         }, keyer=True, api=self.api))
         return feeds
 
-    def set(self, request) -> dict:
+    def set(self, request) -> dict | list:
         """Put *key* on or off air. fade_seconds defaults to the key's own rate or else all_rate, curve
         to the config's; 0 seconds cuts. {"key", "rate"} sets that key's own rate (0: the key cuts; None:
         it follows all_rate again) and {"all_rate"} the rate of every key without its own; neither
@@ -186,7 +187,7 @@ class DownstreamKeyer:
                 or len(set(keys)) != len(keys) or (not prepare and not keys)
                 or (not prepare and not toggle and not isinstance(on, bool))):
             raise ConfigError("dsk needs a known key and a boolean on")
-        own = self.rates.get(key)   # None for the group form too
+        own = self.rates.get(key) if isinstance(key, str) else None   # None for the group form too
         seconds = key_fade_seconds(request.get("fade_seconds", self.all_rate if own is None else own), "dsk fade_seconds")
         curve = fade_curve(request.get("curve", self.cfg.dsk_fade_curve), "dsk curve")
         duration_ms = round(seconds * 1000)
@@ -219,7 +220,7 @@ class DownstreamKeyer:
             self.on[key] = on
             return self.state()
 
-    def edit(self, request) -> dict:
+    def edit(self, request) -> dict | list:
         """Change what *key* draws, on air or not, without a new graph:
         {"key", "source": <pool source>, "swap"?: "ready" | "cut", "timeout_ms"?: 0..5000} switches its
         source (an on-air key keeps the old one until the new one has a frame, at most timeout_ms);

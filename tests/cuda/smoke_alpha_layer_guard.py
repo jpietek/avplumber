@@ -88,6 +88,7 @@ def check(canvas_format: str, outcome: str) -> None:
                       f"it in ({error})", flush=True)
                 return
             assert outcome != "refuses", f"{canvas_format}: the bus took a YUV frame for a packed canvas"
+            assert app.aux_buses is not None
             bus, = app.aux_buses
             cells = dict(zip(SCENE_CELLS, (c for c in bus.cells() if c["role"] == "slot")))
             probe = Probe(app, "guard", PLANES[canvas_format])

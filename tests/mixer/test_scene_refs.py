@@ -170,7 +170,9 @@ def test_every_corner_lands_where_the_flattened_child_puts_it(seed):
                 item[flip] = True
         cfg = show({"id": "pgm", "items": [FULL, item]}, {"id": "child", "size": [800, 400], "items": children})
         frame = mixer_config.Rect(0, 0, 800, 400)
-        crop, dst = scene_refs.place(800, 400, None, mixer_config.Rect(**item["dst"]), item["fit"] == "contain", 2, 2)
+        placed = scene_refs.place(800, 400, None, mixer_config.Rect(**item["dst"]), item["fit"] == "contain", 2, 2)
+        assert placed is not None
+        crop, dst = placed
         parent = _parent_map(item, frame, crop, dst)
         emitted = list(layers(cfg, "pgm").values())[1:]
         assert len(emitted) == 3
@@ -192,7 +194,9 @@ def test_abutting_layers_still_abut_when_scaled(scale):
     halves = [{"source": "a", "fit": "stretch", "dst": box(0, 0, 400, 400)}, {"source": "b", "fit": "stretch", "dst": box(400, 0, 400, 400)}]
     item = {"source": "split", "fit": "stretch", "dst": box(101, 33, round(800 * scale), round(400 * scale))}
     cfg = show({"id": "pgm", "items": [FULL, item]}, {"id": "split", "size": [800, 400], "items": halves})
-    _, dst = scene_refs.place(800, 400, None, mixer_config.Rect(**item["dst"]), False, 2, 2)
+    placed = scene_refs.place(800, 400, None, mixer_config.Rect(**item["dst"]), False, 2, 2)
+    assert placed is not None
+    _, dst = placed
     left, right = list(layers(cfg, "pgm").values())[1:]
     assert left["dst_x"] + left["dst_w"] == right["dst_x"]
     assert (left["dst_x"], right["dst_x"] + right["dst_w"]) == (dst.x, dst.x + dst.w)

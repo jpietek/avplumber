@@ -28,7 +28,10 @@ A decoder's alpha against the master, in dB (about 50 for libvpx-vp9 on ramp, un
     ffmpeg -c:v libvpx-vp9 -i <out_dir>/vp9_alpha/ramp.webm -i <out_dir>/master/ramp.nut -lavfi \\
         "[0:v]format=rgba,alphaextract[a];[1:v]format=rgba,alphaextract[b];[a][b]psnr" -f null -
 """
+from __future__ import annotations
+
 import argparse
+from fractions import Fraction
 import math
 import shutil
 import subprocess
@@ -115,7 +118,7 @@ def _run(cmd, **kw):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **kw)
 
 
-def master(ffmpeg, out, pattern, frames, *, size=(W, H), fps=FPS, draw=None):
+def master(ffmpeg, out, pattern, frames, *, size=(W, H), fps: int | Fraction = FPS, draw=None):
     """The lossless straight-RGBA source every format is encoded from: `frames` pictures of `size`
     from `draw(n)` (an HxWx4 uint8 array; by default this module's `pattern`), at `fps`. In NUT, whose
     time base is the rate's own: Matroska's millisecond timestamps would give the encodes of a 29.97 or

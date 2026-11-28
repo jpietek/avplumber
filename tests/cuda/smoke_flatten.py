@@ -49,7 +49,7 @@ LOGO = (160, 160)
 STILL_ITEMS = [{"id": "logo", "source": "logo", "position": [560, 300], "scale": 0.75, "rotation": 10}]
 
 
-def make_media(root: Path, fps: int, ffmpeg: str = "ffmpeg") -> dict:
+def make_media(root: Path, fps: int, ffmpeg: str = "ffmpeg") -> list:
     """A still camera picture (every frame coded alone, so each decodes alike) and soft-edged
     alpha clips whose frames differ only in their timestamps. Returns the show's sources."""
     camera = root / "camera.mp4"
@@ -98,7 +98,7 @@ def control(command: str):
     return asyncio.run(read())
 
 
-def build(document: dict, root: Path, *, taps: dict = None, api=None):
+def build(document: dict, root: Path, *, taps: dict | None = None, api=None):
     """The show's application, not started. *taps* maps an edge to the name of a probe: the frames
     on that edge (the keyed program by default; a show without keys has `mixer_final_out`, an AUX
     bus `aux_<id>_out`) are also downloaded to the edge `<name>_cpu`, which never holds the edge's

@@ -156,7 +156,7 @@ def put(canvas: Image.Image, img: Image.Image, x: float, y: float) -> None:
         # A clear pixel all around, so the picture's own edge pixels are resampled against it.
         padded = Image.new("RGBa", (img.width + 2, img.height + 2))
         padded.paste(img.convert("RGBa"), (1, 1))
-        img = padded.transform(padded.size, Image.AFFINE, (1, 0, left - x, 0, 1, top - y), Image.BILINEAR).convert("RGBA")
+        img = padded.transform(padded.size, Image.Transform.AFFINE, (1, 0, left - x, 0, 1, top - y), Image.Resampling.BILINEAR).convert("RGBA")
         left, top = left - 1, top - 1
     x, y = left, top
     left, top = max(0, -x), max(0, -y)
@@ -281,7 +281,7 @@ def bug_logo(k: Tick) -> Image.Image:
     img = blank((256, 256))
     img.alpha_composite(faded(glow, 0.25 + 0.35 * (0.5 - 0.5 * math.cos(2 * math.pi * t))))
     img.alpha_composite(disc)
-    img.alpha_composite(ring.rotate(-360 * t, Image.BICUBIC, center=(128, 112)))
+    img.alpha_composite(ring.rotate(-360 * t, Image.Resampling.BICUBIC, center=(128, 112)))
     return img
 
 
@@ -371,7 +371,7 @@ def bug_weather(k: Tick) -> Image.Image:
     t = k.t
     layer, sun, disc = weather_parts()
     img = layer.copy()
-    img.alpha_composite(sun.rotate(-36 * t, Image.BICUBIC), (28, 14))
+    img.alpha_composite(sun.rotate(-36 * t, Image.Resampling.BICUBIC), (28, 14))
     img.alpha_composite(disc, (28, 14))
     mix = 0.5 - 0.5 * math.cos(2 * math.pi * t)
     for text, weight in (("18°C", 1 - mix), ("64°F", mix)):

@@ -64,7 +64,7 @@ def chain(nodes, last):
 
 
 def test_alpha_true_is_every_default_and_the_object_form_is_validated():
-    spec = show({"path": "logo.mov", "alpha": True}).source("alpha0").alpha_spec
+    spec = show({"path": "logo.mov", "alpha": True}).source("alpha0").alpha_params
     assert spec == config.AlphaSpec() == show({"path": "logo.mov", "alpha": {}}).source("alpha0").alpha_spec
     assert (spec.mode, spec.layout, spec.decoder, spec.decode_threads, spec.still) == ("auto", "native", "auto", 0, False)
     declared = show({"path": "logo.mov", "colorspace": "smpte170m", "color_range": "full", "alpha": {
@@ -108,7 +108,7 @@ def test_an_image_sequence_is_an_alpha_source_at_its_own_rate(native_boundary, t
                {"path": "/media/clip.mov", "alpha": True, "fps": 25})
     seq, default, clip = (cfg.source(f"alpha{i}") for i in range(3))
     assert (seq.fps, default.fps, clip.fps) == (25, 60, 0)     # a clip's rate is its file's
-    assert (seq.alpha_label, seq.alpha_layout, seq.alpha_spec.still, seq.cpu_decoded) == ("seq", "seq", False, True)
+    assert (seq.alpha_label, seq.alpha_layout, seq.alpha_params.still, seq.cpu_decoded) == ("seq", "seq", False, True)
     with pytest.raises(config.ConfigError, match="alpha.still does not go with an image sequence"):
         show({"path": "lower_%04d.png", "alpha": {"still": True}})
     with pytest.raises(config.ConfigError, match="fps"):
@@ -126,11 +126,11 @@ def test_an_image_sequence_is_an_alpha_source_at_its_own_rate(native_boundary, t
 
 
 def test_a_picture_file_is_a_still_unless_the_source_says_otherwise():
-    assert show({"path": "/media/Logo.PNG", "alpha": True}).source("alpha0").alpha_spec.still
-    assert not show({"path": "/media/logo.png", "alpha": {"still": False}}).source("alpha0").alpha_spec.still
-    assert not show({"path": "/media/logo.mov", "alpha": True}).source("alpha0").alpha_spec.still
-    assert show({"path": "/media/logo.mov", "alpha": {"still": True}}).source("alpha0").alpha_spec.still
-    assert not show({**NDI, "alpha": True}).source("gfx").alpha_spec.still
+    assert show({"path": "/media/Logo.PNG", "alpha": True}).source("alpha0").alpha_params.still
+    assert not show({"path": "/media/logo.png", "alpha": {"still": False}}).source("alpha0").alpha_params.still
+    assert not show({"path": "/media/logo.mov", "alpha": True}).source("alpha0").alpha_params.still
+    assert show({"path": "/media/logo.mov", "alpha": {"still": True}}).source("alpha0").alpha_params.still
+    assert not show({**NDI, "alpha": True}).source("gfx").alpha_params.still
     labels = {s.id: (s.alpha_label, s.alpha_layout) for s in show(
         {"path": "a.mov", "alpha": True}, {"path": "b.png", "alpha": True}, {**NDI, "alpha": True}, {"path": "c.mp4"}).sources}
     assert labels == {"cam": ("", ""), "page": ("web", "native"), "alpha0": ("clip", "native"),
@@ -195,7 +195,7 @@ def test_no_alpha_chain_has_a_cpu_conversion_or_an_upload_filter(source, native_
     assert "filter_video" not in types and types.count("host_to_cuda") == 1
     assert not [n for n in upstream if any(word in str(n.get("graph", "")) for word in FORBIDDEN)]
     upload, decode = nodes[f"alpha_upload_{index}"], nodes[f"decode_{index}"]
-    spec = cfg.source(sid).alpha_spec
+    spec = cfg.source(sid).alpha_params
     assert upload in upstream and decode in upstream
     assert (upload["storage"], upload["alpha_mode"], upload["source"], upload["hwaccel"]) == ("bgra", spec.mode, sid, "mixer_gpu")
     # After pacing, so a seek still walks up to the decoder; the frames it makes are SDR graphics.
@@ -208,7 +208,7 @@ def test_no_alpha_chain_has_a_cpu_conversion_or_an_upload_filter(source, native_
     if source.get("kind") == "ndi":
         assert nodes[f"input_{index}"]["options"]["color_format"] == "bgra" and decode["options"] == {"threads": 1}
         return
-    threads = spec.decode_threads or config.alpha_decode_threads(cfg.source(sid), cfg.sources, alpha.os.cpu_count())
+    threads = spec.decode_threads or config.alpha_decode_threads(cfg.source(sid), cfg.sources, alpha.os.cpu_count() or 1)
     if spec.still:
         # One picture: read once, nothing restarts, and the same GPU frame is repeated behind an EOF guard.
         assert decode["options"]["threads"] == 1 and nodes[f"input_{index}"]["loop"] is False
@@ -244,7 +244,7 @@ def test_a_layout_without_a_reader_keeps_the_fallback_chain(path, pix_fmt, mode,
     assert [n["graph"] for n in filters] == [application.ALPHA_UPLOAD] == ["format=rgba,hwupload_cuda=pinned=1"]
     assert "host_to_cuda" not in [n["type"] for n in upstream] and filters[0]["name"] == "alpha_upload_2"
     assert nodes["decode_2"]["hwaccel_only_for_codecs"] == []
-    if cfg.source("alpha0").alpha_spec.still:
+    if cfg.source("alpha0").alpha_params.still:
         # One picture, uploaded once and held like any still; the filter is told its rate.
         rate = nodes["alpha_rate_2"]
         assert (rate["type"], rate["src"], rate["fps"], filters[0]["src"]) == ("force_fps", "input_2_realtime", "60/1", rate["dst"])
@@ -388,7 +388,7 @@ def test_alpha_status_and_the_live_mode_switch():
                        "decode_threads": 4}
     assert rows[2]["format"] == "rgba" and "decode_threads" not in rows[2]
     # A still's upload node ends with its file: its last stats stand.
-    engine.stats["alpha_upload_3"] = None
+    engine.stats["alpha_upload_3"] = None   # pyright: ignore[reportArgumentType]  # a node that has ended
     assert json.loads(status(""))[2]["format"] == "rgba"
     switch = engine.registered["mixer.alpha"][0]
     row = json.loads(switch(json.dumps({"source": "alpha0", "mode": "premultiplied"})))
@@ -506,7 +506,7 @@ def test_the_generated_show_has_alpha_sources_and_lays_them_over_video(fmt, suff
     assert [s["path"] for s in clips] == [str(tmp_path / "assets" / "alpha_v1_2s" / f"alpha_00{i}_{pattern}_{fmt}{suffix}")
                                           for i, pattern in enumerate(("lower3rd", "shapes"))]
     cfg = config.parse(doc)
-    assert all(cfg.source(s["id"]).has_alpha and cfg.source(s["id"]).alpha_spec.still == (fmt == "png_still") for s in clips)
+    assert all(cfg.source(s["id"]).has_alpha and cfg.source(s["id"]).alpha_params.still == (fmt == "png_still") for s in clips)
     # Rendered by alpha_test_media, one job a clip, in the format asked for.
     rendered = []
     monkeypatch.setattr(prepare_demo, "render_alpha", lambda *args: rendered.append(args))

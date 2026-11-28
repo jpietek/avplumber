@@ -18,10 +18,13 @@ import shutil
 import subprocess
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
 from pyplumber.composition.motion import DEFAULT_FADE_CURVE, FADE_CURVES as FADE_CURVES, MOVE_UNMATCHED, validate_curve
 from pyplumber.composition.nodes import MAX_INPUTS as MAX_SOURCES
+
+if TYPE_CHECKING:
+    from .flatten import Flattened   # flatten imports this module
 
 from .color import Color, declared_color, default_codec, rendition_color, SEMIPLANAR_FORMATS, OPERATORS, TRANSFER_TAGS, YUV_FORMATS
 
@@ -358,9 +361,9 @@ def alpha_decode_threads(source: "Source", sources, cpus: int) -> int:
     """libavcodec threads for a CPU-decoded alpha *source* of a show with *sources* on *cpus* CPUs:
     as declared, else ALPHA_DECODE_THREADS, fewer when the show's CPU decoders would together want
     more than the host has."""
-    if source.alpha_spec.decode_threads:
-        return source.alpha_spec.decode_threads
-    decoders = sum(s.cpu_decoded and not s.alpha_spec.still for s in sources) or 1
+    if source.alpha_params.decode_threads:
+        return source.alpha_params.decode_threads
+    decoders = sum(s.cpu_decoded and not s.alpha_params.still for s in sources) or 1
     return max(1, min(ALPHA_DECODE_THREADS, cpus // decoders))
 
 
@@ -425,6 +428,13 @@ class Source:
         return Color.parse(tags) if any(tags.values()) else None
 
     @property
+    def alpha_params(self) -> AlphaSpec:
+        """alpha_spec, for a source with alpha (alpha_spec is set exactly when alpha): its type without None."""
+        if self.alpha_spec is None:
+            raise AttributeError(f"source {self.id!r} has no alpha")
+        return self.alpha_spec
+
+    @property
     def has_alpha(self) -> bool:
         """Whether the source can be drawn with its alpha: a key, a blended item, a combo member.
         The one predicate for that; nothing else infers alpha from the kind."""
@@ -451,7 +461,7 @@ class Source:
     @property
     def cpu_decoded(self) -> bool:
         """A video file whose alpha no GPU decoder keeps: libavcodec decodes it on the CPU."""
-        return self.kind == "video" and self.alpha and self.alpha_spec.layout == "native"
+        return self.kind == "video" and self.alpha and self.alpha_params.layout == "native"
 
 
 @dataclass(frozen=True)
@@ -610,8 +620,8 @@ class MixerConfig:
     browser_frame_queue: Optional[int] = None
     max_compositor_layers: int = DEFAULT_MAX_COMPOSITOR_LAYERS
     audio: Any = None   # audio_processors.AudioSection: routing and extras for audio_mixer's own channels
-    # flatten.Flattened per flattened scene; a built one is also a source of kind "scene" in `sources`.
-    flattened: Tuple[Any, ...] = ()
+    # One per flattened scene; a built one is also a source of kind "scene" in `sources`.
+    flattened: Tuple[Flattened, ...] = ()
     scene_max_depth: int = DEFAULT_SCENE_MAX_DEPTH   # canvas.scene_max_depth (scene_refs.py)
 
     def __post_init__(self):
@@ -1222,7 +1232,7 @@ def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, i
     used_by_items = {other for used in uses.values() for other in used}
     referenced = set(keyed) | used_by_items
     parsed: Dict[str, Scene] = {}
-    flattened: Dict[str, Any] = {}
+    flattened: Dict[str, Flattened] = {}
     placed: Dict[str, Rect] = {}   # a used scene's canvas on the program's: where an item without a box draws it
     # Scenes drawn inline, as items place them: never sources (no pad, no input, no picker entry).
     inline: Dict[str, Source] = {}
@@ -1270,7 +1280,8 @@ def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, i
 _DSK_KEY_FIELDS = ("id", "on", "label", "bounded")   # a key's own; the rest is its layer (layer_model.parse_item)
 
 
-def _parse_dsk(dsk: Any, sources: Dict[str, Source], canvas: Tuple[int, int, str], fps, flattened=None, scenes=None,
+def _parse_dsk(dsk: Any, sources: Dict[str, Source], canvas: Tuple[int, int, str], fps,
+               flattened: Optional[Dict[str, Flattened]] = None, scenes=None,
                alpha_layer: str = "bgra") -> Dict[str, Any]:
     """Keys are ordinary sources, so scenes may use them too; each one here is
     alpha-blended over the finished program, above transitions and wipes.
@@ -1528,11 +1539,11 @@ def decode_load(sources, probe=None) -> Dict[str, Any]:
     four keys, when the show has any."""
     probe = probe or probe_video_stream
     # A still is decoded once, when the show starts: no load.
-    files = [s for s in sources if s.kind == "video" and not (s.alpha and s.alpha_spec.still)]
+    files = [s for s in sources if s.kind == "video" and not (s.alpha and s.alpha_params.still)]
     paths = [s.location for s in files]
     # A key and fill pair is two files, each with a GPU decoder of its own.
-    keyed = [s for s in files if s.alpha and s.alpha_spec.layout == "key_fill"]
-    files, paths = files + keyed, paths + [s.alpha_spec.key for s in keyed]
+    keyed = [s for s in files if s.alpha and s.alpha_params.layout == "key_fill"]
+    files, paths = files + keyed, paths + [s.alpha_params.key for s in keyed]
     with ThreadPoolExecutor(PROBE_WORKERS) as pool:
         probed = list(pool.map(probe, paths))
     # An image sequence plays at its source's rate, not at the one a probe assumes for pictures.

@@ -58,7 +58,7 @@ def test_keys_of_every_alpha_kind_share_one_keyer_input_per_source():
     assert ndi.on and ndi.dst == mixer_config.Rect(0, 0, 1920, 1080)
     assert clip.item.fit == "contain" and clip.item.filter == "area"
     assert still.dst == mixer_config.Rect(1500, 900, 400, 200) and still.item.opacity == 0.5
-    assert bug.item.rotation == -5 and bug.item.pad.l == 4 and bug.dst.w == 160
+    assert bug.item.rotation == -5 and bug.item.pad is not None and bug.item.pad.l == 4 and bug.dst.w == 160
     flat, = cfg.flattened
     assert combo.dst == mixer_config.Rect(*flat.origin, flat.width, flat.height)   # a combo sits where it was authored
     assert small.dst == mixer_config.Rect(960, 540, 960, 540)

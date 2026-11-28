@@ -71,6 +71,7 @@ def main():
         try:
             app.start()
             probe, aux_probe = Probe(app), Probe(app, "aux_probe")
+            assert app.aux_buses is not None
             bus, = app.aux_buses
             cells = dict(zip(SCENE_CELLS, (c for c in bus.cells() if c["role"] == "slot")))
 

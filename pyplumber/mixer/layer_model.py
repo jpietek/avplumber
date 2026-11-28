@@ -11,7 +11,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple
+
+if TYPE_CHECKING:
+    from .config import Rect
 
 
 class _Config:
@@ -37,9 +40,9 @@ class Pad:
 @dataclass(frozen=True)
 class Item:
     source: str
-    dst: config.Rect              # the box; `position` and `scale` are another way to write it
+    dst: Rect                     # the box; `position` and `scale` are another way to write it
     fit: str = "contain"
-    crop: Optional[config.Rect] = None
+    crop: Optional[Rect] = None
     blend: bool = False           # honour source alpha, e.g. transparent browser graphics
     rotation: float = 0.0         # degrees, clockwise, about `pivot` (the box's centre when None)
     pivot: Optional[Tuple[float, float]] = None   # scene-canvas pixels
@@ -77,7 +80,7 @@ def natural_size(source, crop) -> Optional[Tuple[int, int]]:
     return (source.width, source.height) if source.width and source.height else None
 
 
-def _pair(value, where: str, what: str):
+def _pair(value, where: str, what: str) -> Sequence[Any]:
     """[x, y], {"x", "y"} or, for a scale, one number for both."""
     if isinstance(value, dict) and set(value) == {"x", "y"}:
         value = [value["x"], value["y"]]
@@ -146,8 +149,8 @@ def parse_item(it: Any, where: str, sources: Dict[str, Any], *, canvas: Tuple[in
             raise C.ConfigError(f"{where}: give dst, or position with an optional scale")
         if size is None:
             raise C.ConfigError(f"{where}: position needs the size of '{source.id}' (declare width and height, or give dst)")
-        position = tuple(int(v) for v in _pair(it["position"], where, "position"))
-        scale = tuple(float(v) for v in _pair(it.get("scale", 1), where, "scale"))
+        (px, py), (sx, sy) = _pair(it["position"], where, "position"), _pair(it.get("scale", 1), where, "scale")
+        position, scale = (int(px), int(py)), (float(sx), float(sy))
         if not all(v > 0 for v in scale):
             raise C.ConfigError(f"{where}: scale must be positive")
         dst = C.Rect(position[0], position[1], max(1, round(size[0] * scale[0])), max(1, round(size[1] * scale[1])))
