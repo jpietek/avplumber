@@ -241,8 +241,10 @@ canvases (`tests/cuda/test_alpha_key_accuracy.cu`). On the 5080 at 1080p (`bench
 rows) a 1:1 key costs less as `yuva` (P010 0.026 against 0.037 ms, P210 0.033 against 0.042); in a
 table that also has an area or multisample layer it takes the flatten pair, as a flattened scene
 there does (P010 0.067 against 0.043 ms, P210 0.082 against 0.052); converting a source frame costs
-about 26 us (P010) and 32 us (P210) more than into `bgra` (`bench_alpha_convert.cu`). Thumbnail
-banks draw sources without blend, so as plain YUV either way.
+about 14 us more than into `bgra` on either (an opaque 1080p frame, `bench_alpha_convert.cu`: 37
+against 23 us; a frame that is mostly transparent, 28 against 16 us, the conversion skipping the
+arithmetic of transparent pixels). Thumbnail banks draw sources without blend, so as plain YUV
+either way.
 
 Every alpha frame leaves its producer tagged premultiplied. A file whose colour is already
 premultiplied (`alpha.mode: "premultiplied"`, or a frame tagged so) is not multiplied again;
@@ -997,6 +999,32 @@ smokes take `--canvas` (`smoke_dsk_acceptance.py`, `smoke_scene_reentry.py`, `sm
 and compare in the canvas's codes; the program rendition of a 4:2:2 canvas is encoded 4:2:0 as every
 rendition is (`rendition_format`), which `smoke_dsk_acceptance.py` checks on the RTP stream's SPS.
 
+**Keys by canvas format.** `tests/cuda/bench_canvas_keys.cu` measures what the GPU does for the keys
+of one tick at 1080p on each canvas (the conversion of every playing source from 8-bit RGBA, the
+occupancy reductions, a combo's flatten, the launches) and compares the keyed canvas with the
+float64 blend of the sources themselves. With the storage `canvas.alpha_layer` `auto` picks, on an
+RTX 5080 that other work shared (p50 / p95 ms of 1000 paced frames; codes of the canvas depth):
+
+| | nv12 | nv16 | p010le | p210le |
+|---|---|---|---|---|
+| one key 1:1 (a lower third in a full-canvas clip) | 0.066 / 0.081 | 0.074 / 0.088 | 0.064 / 0.078 | 0.071 / 0.084 |
+| one key 3:1 under `area` (a full-canvas page at 640x360) | 0.064 / 0.080 | 0.057 / 0.079 | 0.084 / 0.104 | 0.094 / 0.114 |
+| a combo of 4 full-canvas clips flattened and keyed as one | 0.171 / 0.194 | 0.186 / 0.209 | 0.222 / 0.239 | 0.251 / 0.270 |
+| 8 full-canvas clips keyed at once | 0.343 / 0.367 | 0.356 / 0.382 | 0.329 / 0.350 | 0.367 / 0.396 |
+| worst sample of the four cases, luma / chroma, codes | 1.35 / 1.18 | 1.32 / 1.31 | 1.81 / 1.51 | 1.68 / 1.49 |
+
+The mean distance is 0.25 to 0.31 code. Every sample is within one code of the rounded reference
+but where two alpha layers overlap on a 10-bit canvas (13 to 15 samples of the 8 keys, of 2 million:
+each stored layer was rounded once).
+The scaled key's reference is the `area` filter's own taps, which at 3:1 weigh a row's three source
+samples 3/8, 1/4, 3/8. 4:2:2 costs up to 13 % over 4:2:0 and depth nothing by itself; a 10-bit canvas
+pays where it differs in path: exact taps for a scaled key (8-bit canvases take them from the
+texture unit) and four planes to convert a combo's members into. Stored as `bgra` on a 10-bit
+canvas the same cases land up to 3.3 codes off, on thousands of samples. Half or more of the 8
+keys' tick is their conversions (0.016 ms a clip to `bgra`, 0.027 to 0.029 to `yuva`), which stills do not pay.
+The four clips of the combo cost less keyed one by one (0.139 ms on nv12, 0.189 on p210le) than
+flattened: flattening pays from the second use of the combo in a tick, as before.
+
 **Item state.** `mixer.item` (`pyplumber/mixer/items.py`) turns a named item on or off, fades
 it and sets its opacity. The state is kept under `<scene>/<item>` by every `mixer_compositor`
 (object `layer_fades`, `src/mixer/primitives/layer_fades.hpp`): both scene slots, the AUX and
@@ -1027,6 +1055,13 @@ Flattening is therefore the operator's choice per scene and never switched by us
 used once, which separate keys express as well, are cheaper left as keys. Each launch costs about
 5 us whatever it draws, which is why eight small launches are not cheaper here than two over the
 canvas; on a GPU with less memory bandwidth the whole-canvas clear weighs more.
+
+A member that spans half the canvas or more (a full-frame clip or page that shows a lower third)
+is culled by the occupancy of its own alpha, as a large key is: `CudaRectDraw::drawFlatten` reduces
+it on every draw, and the launch then writes every tile, the ones nothing shows in as clear. Four
+such clips flatten in 0.070 ms with their reductions against 0.138 ms drawn over their whole frames
+(NV12; P210 0.073 to 0.079 against 0.127 to 0.151, `bench_canvas_keys.cu`), the same picture bit for
+bit.
 
 The bench's p95 is the quietest of five runs: on a GPU other processes use, a frame that meets
 a foreign time slice takes about 0.1 ms longer whatever it draws, the rows of several launches
@@ -1079,8 +1114,7 @@ keys; P010 PQ 0.056, 0.028 and 0.078 ms against 0.096 ms.
 
 **Not yet.** A flattened scene that a scene of the show draws as an item is drawn every tick (see
 On demand); its members stay subscribed while it is idle (`pin` `off` and `warm` are kept for a
-state that lets them go). Occupancy is not used inside the flatten pass, so a full-frame clip left
-uncropped in a combo is blended over its whole frame there. Flattened scenes nest one deep. A
+state that lets them go). Flattened scenes nest one deep. A
 scene's flattening is applied when the show starts; `mixer.flatten` answers the setting and refuses
 a change. A raw `mixer.scene` that redefines a flattened scene reaches the slots, not the flatten
 node (`MixerGraphBuilder.set_flattened_layers` is the path, members fixed at build).
