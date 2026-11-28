@@ -1,15 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-  <!-- icon.svg redrawn on the 16 px pixel grid: its 3x3 multiviewer blurs below 24 px. -->
-  <rect x="0" y="0" width="16" height="16" rx="3.5" fill="#7c86c4"/>
-  <rect x="0.75" y="0.75" width="14.5" height="14.5" rx="2.75" fill="#1c2036"/>
-  <rect x="2" y="2" width="7" height="7" fill="#ff2b3a"/>
-  <rect x="3" y="3" width="5" height="3" fill="#4a7dff"/>
-  <rect x="6" y="3" width="1" height="1" fill="#ffd84a"/>
-  <rect x="3" y="6" width="5" height="2" fill="#1fcf7a"/>
-  <rect x="10" y="2" width="4" height="3" fill="#ff6a4d"/>
-  <rect x="10" y="6" width="4" height="3" fill="#2ee66b"/>
-  <rect x="11" y="7" width="2" height="1" fill="#22b8ff"/>
-  <rect x="2" y="10" width="3" height="4" fill="#7fd84a"/>
-  <rect x="6" y="10" width="3" height="4" fill="#ffb42a"/>
-  <rect x="10" y="10" width="4" height="4" fill="#c25cf0"/>
+  <!-- icon-quad.svg redrawn on the 16 px pixel grid: preview (green) and program (red) over two sources. -->
+  <defs>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6a6f78"/>
+      <stop offset="1" stop-color="#111214"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="16" height="16" rx="3" fill="url(#rim)"/>
+  <rect x="1" y="1" width="14" height="14" rx="2" fill="#0b0c0e"/>
+  <!-- Preview: horizon. -->
+  <rect x="2" y="2" width="5" height="5" fill="#27b34a"/>
+  <rect x="3" y="3" width="3" height="2" fill="#8d96a2"/>
+  <rect x="3" y="5" width="3" height="1" fill="#2c323a"/>
+  <!-- Program: presenter. -->
+  <rect x="9" y="2" width="5" height="5" fill="#e2332b"/>
+  <rect x="10" y="3" width="3" height="3" fill="#5a7394"/>
+  <rect x="11" y="4" width="1" height="1" fill="#18202c"/>
+  <rect x="10" y="5" width="3" height="1" fill="#2c3a4e"/>
+  <rect x="11" y="5" width="1" height="1" fill="#18202c"/>
+  <!-- Sport and city. -->
+  <rect x="2" y="9" width="5" height="1" fill="#1d2128"/>
+  <rect x="2" y="10" width="5" height="4" fill="#3f5a49"/>
+  <rect x="4" y="11" width="1" height="3" fill="#6f8577"/>
+  <rect x="9" y="9" width="5" height="5" fill="#323b50"/>
+  <rect x="9" y="12" width="5" height="2" fill="#0e1118"/>
+  <rect x="10" y="10" width="1" height="2" fill="#0e1118"/>
+  <rect x="12" y="11" width="1" height="1" fill="#0e1118"/>
 </svg>
