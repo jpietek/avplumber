@@ -604,7 +604,7 @@ class SetupRuntime(BaseSetupRuntime):
             if isinstance(settings, dict) and type(settings.get(key)) is int and recipe["setup"][key] < settings[key]:
                 log.info("Setup: %s lowered from %d to %d, the most this setup has room for", key, settings[key], recipe["setup"][key])
         # The operator's scene edits (web UI) stay across an Apply; an edit of a scene the new show
-        # does not have is dropped when it is planned (prepare_demo.apply_scene_edits).
+        # does not have is dropped when it is planned (pyplumber.mixer.scene_edits.apply).
         with suppress(OSError, ValueError):
             stored = json.loads(self.recipe_path.read_text())
             if stored.get("scene_edits"):
