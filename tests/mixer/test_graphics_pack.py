@@ -478,19 +478,25 @@ def write(tmp_path, ffmpeg, fps, graphic_ids):
     return {i: info[i] for i in graphic_ids}
 
 
-def test_a_60_fps_graphic_has_60_fps_timestamps_and_moves_evenly_and_a_slow_one_runs_at_half(tmp_path, ffmpeg):
-    written = write(tmp_path, ffmpeg, 60, ["gfx_ticker", "gfx_l3_news"])
+@pytest.mark.parametrize("fps", ["60", "60000/1001", "30000/1001"])
+def test_a_graphic_has_its_rates_exact_timestamps_and_moves_evenly_and_a_slow_one_runs_at_half(tmp_path, ffmpeg, fps):
+    """Exact at 59.94 and 29.97 too (the lossless master keeps the rate's own time base): 60000/1001,
+    never Matroska's millisecond approximation 19001/317."""
+    rate = Fraction(parse_rate(fps))
+    written = write(tmp_path, ffmpeg, fps, ["gfx_ticker", "gfx_l3_news"])
     ticker = Path(written["gfx_ticker"]["path"])
-    assert probe(ticker)["r_frame_rate"] == "60/1"
+    assert Fraction(probe(ticker)["r_frame_rate"]) == rate
     times = frame_times(ticker)
-    assert len(times) == written["gfx_ticker"]["frames"] and set(np.diff(times)) == {Fraction(1, 60)}
+    assert len(times) == written["gfx_ticker"]["frames"] and set(np.diff(times)) == {1 / rate}
     pictures = decoded(ticker, ffmpeg, catalog.TICKER_SIZE)[:, 14:64]
-    step = graphics.ticker_step(60, catalog.SHORT)   # written in short mode
+    step = graphics.ticker_step(rate, catalog.SHORT)   # written in short mode
     assert step * len(pictures) == graphics.ticker_parts()[2].width
     for a, b in zip(pictures, [*pictures[1:], pictures[0]]):   # the loop's last picture to its first too
         assert (b[:, 200:1900 - step] == a[:, 200 + step:1900]).all()
-    assert probe(written["gfx_l3_news"]["path"])["r_frame_rate"] == "30/1"
-    assert written["gfx_l3_news"]["seconds"] == Fraction(written["gfx_l3_news"]["frames"], 30)
+    slow = rate / 2 if rate > 30 else rate
+    news = Path(written["gfx_l3_news"]["path"])
+    assert Fraction(probe(news)["r_frame_rate"]) == slow and set(np.diff(frame_times(news))) == {1 / slow}
+    assert written["gfx_l3_news"]["seconds"] == Fraction(written["gfx_l3_news"]["frames"]) / slow
 
 
 def test_generated_files_exist_and_decode_with_alpha(tmp_path, nvenc):
@@ -519,7 +525,8 @@ def test_generated_files_exist_and_decode_with_alpha(tmp_path, nvenc):
         assert stream.get("tags", {}).get("alpha_mode") == "1" if webm else stream["pix_fmt"].startswith(ALPHA_PIX), \
             (source["id"], stream)
         decoder = ["-c:v", "libvpx-vp9" if "vp9" in path.name else "libvpx"] if webm else []
-        alpha = decoded(path, vpx if webm else ffmpeg, (source["width"], source["height"]), decoder, frames=1)[0][..., 3]
+        # A WebM is written by the FFmpeg with libvpx: ALPHA_DEMO_VPX_FFMPEG, or the plain one when it has libvpx.
+        alpha = decoded(path, (vpx or ffmpeg) if webm else ffmpeg, (source["width"], source["height"]), decoder, frames=1)[0][..., 3]
         # Real transparency: clear, opaque, and soft edges and translucent plates in between.
         assert alpha.min() == 0 and alpha.max() >= 250 and ((alpha > 16) & (alpha < 240)).any(), source["id"]
     # The stinger wipe as written: clear first and last frames, opaque at its midpoint (the cut).

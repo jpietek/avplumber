@@ -60,7 +60,13 @@ drawn at the canvas rate, so a 60 fps show gets 60 pictures a second:
   the format cards) are drawn at exactly half the rate on a 50, 59.94 or 60 fps canvas, and each
   picture is shown twice (2:2). Their CPU decoding then stays near that of a 25 or 30 fps show.
 - A clip at 29.97 or 59.94 fps loops after a whole number of pictures. Its seconds are 0.1 %
-  longer, as in timecode. The stinger lasts 2.002 s there.
+  longer, as in timecode. The stinger lasts 2.002 s there. The files carry the rate exactly,
+  30000/1001 or 60000/1001 (or half of it), and each picture lasts 1001/30000 or 1001/60000 s in
+  the MOV, MP4 and AVI files and the lossless master they are encoded from (NUT, which keeps that
+  time base). Matroska stores milliseconds, so in the WebM files (the score and weather bugs, two
+  gallery cards) and the gallery's FFV1 card the pictures' times are rounded to the millisecond (33
+  and 34 ms in turn at 29.97 fps); every picture is still there, in order, and the rate they
+  declare is exact.
 
 The mixer holds every wipe decoded in a 640 MiB GPU cache (`--wipe-cache-mb`) and fails its start
 when one does not fit. At 59.94 and 60 fps the stinger (239 MiB) and the two generic wipes

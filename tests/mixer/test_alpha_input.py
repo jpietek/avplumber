@@ -533,7 +533,7 @@ def test_alpha_test_media_writes_one_clip_in_a_setup_format(tmp_path, monkeypatc
     """render_one: the pattern's lossless master, then the one format, at the path asked for."""
     from demos.mixer import alpha_test_media
     ran = []
-    monkeypatch.setattr(alpha_test_media, "master", lambda ffmpeg, out, pattern, frames: ran.append((pattern, frames)) or out / "m.mkv")
+    monkeypatch.setattr(alpha_test_media, "master", lambda ffmpeg, out, pattern, frames: ran.append((pattern, frames)) or out / "m.nut")
     monkeypatch.setattr(alpha_test_media, "_run", lambda cmd, **kw: ran.append(cmd))
     alpha_test_media.render_one("ffmpeg", tmp_path / "logo.png", "png_still", "lower3rd", 2)
     assert ran[0] == ("lower3rd", 50)

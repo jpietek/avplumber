@@ -25,7 +25,7 @@ WebM with libvpx itself:
 
 A decoder's alpha against the master, in dB (about 50 for libvpx-vp9 on ramp, under 5 for an opaque decode):
 
-    ffmpeg -c:v libvpx-vp9 -i <out_dir>/vp9_alpha/ramp.webm -i <out_dir>/master/ramp.mkv -lavfi \\
+    ffmpeg -c:v libvpx-vp9 -i <out_dir>/vp9_alpha/ramp.webm -i <out_dir>/master/ramp.nut -lavfi \\
         "[0:v]format=rgba,alphaextract[a];[1:v]format=rgba,alphaextract[b];[a][b]psnr" -f null -
 """
 import argparse
@@ -117,9 +117,11 @@ def _run(cmd, **kw):
 
 def master(ffmpeg, out, pattern, frames, *, size=(W, H), fps=FPS, draw=None):
     """The lossless straight-RGBA source every format is encoded from: `frames` pictures of `size`
-    from `draw(n)` (an HxWx4 uint8 array; by default this module's `pattern`), at `fps`."""
+    from `draw(n)` (an HxWx4 uint8 array; by default this module's `pattern`), at `fps`. In NUT, whose
+    time base is the rate's own: Matroska's millisecond timestamps would give the encodes of a 29.97 or
+    59.94 fps master 19001/317 fps and the like."""
     draw = draw or (lambda n: frame(pattern, n, frames))
-    path = out / "master" / f"{pattern}.mkv"
+    path = out / "master" / f"{pattern}.nut"
     path.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen([ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{size[0]}x{size[1]}",
                              "-r", str(fps), "-i", "-", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgra", str(path)],
