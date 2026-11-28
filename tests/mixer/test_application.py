@@ -214,7 +214,7 @@ def test_an_alpha_source_reaches_the_canvas_as_straight_rgba(native_boundary):
     assert nodes["decode_0"]["hwaccel_only_for_codecs"] == []
     # Uploaded after the chain's pacing, so seeks still reach the decoder.
     upload = nodes["alpha_upload_0"]
-    assert upload["graph"] == "format=rgba,hwupload_cuda" and upload["hwaccel"] == "mixer_gpu"
+    assert upload["graph"] == "format=rgba,hwupload_cuda=pinned=1" and upload["hwaccel"] == "mixer_gpu"
     assert upload["src"] == "input_0_realtime" and "filter_0" not in nodes
     assert app.input_edges[0] == "input_0_rgba"
     (cam,) = [s for s in app.mixer._sources if s.name == "cam"]

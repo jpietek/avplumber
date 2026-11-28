@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from . import clipcache
 from . import config as mixer_config
 from .backend import mixer_backend
+from .backends.cuda import RGBA_UPLOAD
 from .color import Color, TEN_BIT_FORMATS, default_codec, hdr_metadata, rendition_color, rendition_format
 from .config import FEEDS
 from .audio_gain import AudioGainController, register_audio_gain_commands
@@ -39,9 +40,8 @@ log = logging.getLogger("mixer")
 DEFAULT_FPS = 30
 # Instance-owned: a global (@) device survives shutdown until CUDA static teardown.
 HWACCEL = "mixer_gpu"
-# An alpha source's frames to the GPU as RGBA. Not pinned: pinned staging needs
-# nv-codec-headers >= 13.1, which the FFmpeg 9 build (n13.0) does not have.
-ALPHA_UPLOAD = "format=rgba,hwupload_cuda"
+# An alpha source's frames to the GPU as RGBA, on the mixer's own device (see RGBA_UPLOAD).
+ALPHA_UPLOAD = RGBA_UPLOAD
 # NDI (FFmpeg's libndi_newtek, ENABLE_NDI=1 images): source discovery waits this long when opening.
 NDI_INPUT_OPTIONS = {"wait_sources": "5"}
 # Seconds an NDI read may bring nothing before its input fails and the source's group restarts with a

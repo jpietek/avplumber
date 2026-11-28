@@ -96,12 +96,7 @@ def build(document: dict, root: Path, *, tap: str = "program_dirty"):
     force_fps = api.ForceFPS
     if tap:
         api.ForceFPS = lambda params: force_fps({**params, "src": "probe_pass"} if params["name"] == "program_fps" else params)
-    # The alpha clips are uploaded on the mixer's own device (hwupload_cuda's pinned path takes the
-    # filter graph's): the default path of that filter makes a CUDA context of its own, whose frames
-    # only the scene slots draw. A compositor with a stream of its own (an AUX bus, a flatten node)
-    # has to order its draw after the producer's and refuses a frame of another context.
-    with patch("pyplumber.mixer.cli.load_avp_api", return_value=api), \
-            patch.object(application, "ALPHA_UPLOAD", application.ALPHA_UPLOAD + "=pinned=1"):
+    with patch("pyplumber.mixer.cli.load_avp_api", return_value=api):
         app = build_application(GraphOptions(config=str(path), janus_output=True, remote_control_port=CONTROL_PORT))
     if tap:
         app.avp.edges.planCapacity("probe_tap", 1)
