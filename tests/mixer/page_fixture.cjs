@@ -36,9 +36,10 @@ post(); setInterval(post, 400);
 
 // A page on the mocked mixer. `state` is served as /api/state and changed by the commands the page sends, which
 // `commands` records; `config` fills the page's config placeholder; `storage` seeds the page's own localStorage
-// keys (avplumber.mixer.<key>) where they are not set yet, so a reload keeps what the page stored since.
+// keys (avplumber.mixer.<key>) where they are not set yet, so a reload keeps what the page stored since. `api` answers
+// other paths: {pathname: (route) => route.fulfill(...)}.
 async function openPage(browser, {state, config = {}, viewport = {width: 1920, height: 1080}, storage = {}, init,
-                                  stats = {default: [38, 30, 12]}}) {
+                                  stats = {default: [38, 30, 12]}, api = {}}) {
   const context = await browser.newContext({viewport});
   const page = await context.newPage(), errors = [], commands = [], requests = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -51,6 +52,7 @@ async function openPage(browser, {state, config = {}, viewport = {width: 1920, h
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/state') return route.fulfill({json: state});
+    if (api[url.pathname]) return api[url.pathname](route);
     if (url.pathname === '/api/command') {
       const command = route.request().postDataJSON();
       commands.push(command);

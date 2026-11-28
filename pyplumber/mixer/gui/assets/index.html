@@ -396,6 +396,20 @@
   .tile:hover { background: var(--cap-hi); }
   .tile .n { font: 700 10px var(--mono); color: var(--faint); width: 10px; flex: none; }
   .tile > span:last-child { font: 500 12.5px var(--mono); }
+  .tile .lbl-name { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .tile .scene-badge { font: 700 9px var(--mono); color: var(--faint); border: 1px solid var(--edge); border-radius: 4px; padding: 0 3px; flex: none; }
+  .scenes { position: relative; }
+  #scene-card { position: absolute; right: 12px; bottom: 10px; z-index: 5; max-width: min(520px, calc(100% - 24px)); }
+  #scene-card > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; max-width: 100%; }
+  #scene-card > summary::-webkit-details-marker { display: none; }
+  #scene-card > summary .note { color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
+  #scene-card .body { position: absolute; right: 0; bottom: calc(100% + 6px); width: min(520px, 80vw); box-sizing: border-box;
+                      display: grid; gap: 8px; padding: 12px 14px; font-size: 12px; box-shadow: 0 8px 24px rgb(0 0 0 / .6); }
+  #scene-card .body p { margin: 0; }
+  #scene-card .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #scene-card .nested li { display: flex; align-items: center; gap: 6px; }
+  #scene-card ul { margin: 0; padding-left: 16px; }
+  #scene-card .warn { color: var(--pgm); }
   .tile.pgm { background: linear-gradient(90deg, rgb(229 72 77 / .32), rgb(229 72 77 / .12)); box-shadow: inset 3px 0 0 var(--pgm); }
   .tile.pvw { background: linear-gradient(90deg, rgb(48 164 108 / .32), rgb(48 164 108 / .12)); box-shadow: inset 3px 0 0 var(--pvw); }
   #scenes.armed .tile:hover { box-shadow: inset 0 0 0 1px var(--accent); }   /* the next pick fills the armed slot */
@@ -565,6 +579,11 @@
         <span class="pager"><span class="count" id="count"></span><button class="pg" id="pg-prev" type="button" aria-label="Previous page" title="Previous page (&lt; or ,)">‹</button><span class="seg small" id="pages" role="group" aria-label="Scene pages"></span><button class="pg" id="pg-next" type="button" aria-label="Next page" title="Next page (&gt; or .)">›</button><kbd class="hint">&lt; &gt;</kbd></span>
       </header>
       <div class="grid" id="scenes" tabindex="-1"></div>
+      <!-- Over the grid, not beside it: the grid keeps every row it holds. -->
+      <details id="scene-card" aria-label="Scene">
+        <summary class="chip" title="The scene last picked: its sources, flatten and the scenes inside it"><span class="lbl">Scene</span><span class="note" id="scene-card-title"></span></summary>
+        <div class="body panel" id="scene-card-body"></div>
+      </details>
     </section>
 
   </section>
@@ -895,8 +914,11 @@ function applySettings(s) {
 function showName(node, name) { if (node.textContent !== name) node.textContent = name; }
 function renderBuses() {
   const status = state?.status || {};
-  showName($("pgm"), status.pgm_scene || "—");
-  showName($("pvw"), status.pvw_scene || "—");
+  // A scene's label where the show gives one (settings.scene_info), its id on hover.
+  for (const [bus, id] of [["pgm", status.pgm_scene], ["pvw", status.pvw_scene]]) {
+    showName($(bus), id ? sceneLabel(id) : "—");
+    $(bus).title = id || "";
+  }
   $("pvw-state").textContent = direct ? "picks cut to program" : `Auto · ${nextBkgd ? autoLabel() : "keys"}`;
   renderLever();
 }
@@ -1426,7 +1448,8 @@ function renderFtb() {
 }
 // A key's rate is its own, or null while it follows the All rate (null in rateDrafts too); the All rate is the
 // rows' all_rate. A mixer without the All rate reports no all_rate, one without key rates no rate.
-const keyLabel = (key) => { const name = key.id.replaceAll("_", " "); return name[0].toUpperCase() + name.slice(1); };
+// The show's label for the key (dsk.keys[].label, or mixer.dsk {"key", "label"}), else its id as words.
+const keyLabel = (key) => { if (key.label) return key.label; const name = key.id.replaceAll("_", " "); return name[0].toUpperCase() + name.slice(1); };
 const keyRateText = (seconds) => seconds === undefined ? "" : seconds ? formatRate(seconds) : "CUT";   // "": hides the tag
 // A tag's change shows at once and goes to the mixer 300 ms after its last click or wheel step; the target null is
 // the All rate. A value the mixer took stays shown until a poll reports it (a poll already on its way may not have it),
@@ -1715,12 +1738,15 @@ function renderScenes() {
   visible = shownIds.slice(first, first + pageSize);
   $("count").textContent = shownIds.length ? `${first + 1}–${first + visible.length} of ${shownIds.length}` : "";
   renderPages(pages);
-  if (changed($("scenes"), [visible, first])) {
+  if (changed($("scenes"), [visible, first, settings().scene_info])) {
     $("scenes").replaceChildren(...visible.map((id, i) => {
       const tile = el("button", "tile");
       tile.type = "button";
       tile.dataset.scene = id;
-      tile.append(el("span", "n", i < 9 ? String(i + 1) : ""), sceneName(id));
+      const info = sceneInfo(id);
+      tile.append(el("span", "n", i < 9 ? String(i + 1) : ""), info.label ? el("span", "lbl-name", info.label) : sceneName(id));
+      for (const badge of sceneBadges(info)) tile.append(el("span", "scene-badge", badge));
+      if (Object.keys(info).length) sceneTip(tile, id);
       // Give the focus back: a focused tile would take Space as another click on itself.
       tile.onclick = () => { pick(id); restFocus(); };
       return tile;
@@ -1732,6 +1758,117 @@ function renderScenes() {
     tile.classList.toggle("pvw", tile.dataset.scene === pvw && pvw !== pgm);
   }
 }
+/* ---------- scenes: what each shows, its flatten, scenes inside it ---------- */
+// settings.scene_info (config.scene_info): only scenes with a label, description, flatten or nesting.
+const sceneInfo = (id) => settings().scene_info?.[id] || {};
+const sceneLabel = (id) => sceneInfo(id).label || id;
+// INLINE: it draws a scene that is not flattened; FLAT: it is flattened; KEY: a key shows it.
+const sceneBadges = (info) => [info.uses?.some((u) => !u.flattened) && "INLINE", info.flatten && "FLAT", info.keyed_by && "KEY"].filter(Boolean);
+const usesText = (info) => (info.uses || []).map((u) => `${sceneLabel(u.scene)} (${u.flattened ? "flattened" : "inline"})`).join("; ");
+function sceneTip(tile, id) {
+  const info = sceneInfo(id);
+  setTip(tile, info.label || id, [["Scene id", id], ["Sources", info.description || "—"],
+                                  ["Flatten", info.flatten ? `on${info.keyed_by ? ` · key ${info.keyed_by.join(", ")} uses it` : ""}` : "off"],
+                                  ...(info.uses ? [["Draws", usesText(info)]] : []),
+                                  ...(info.used_by ? [["Used in", info.used_by.map(sceneLabel).join("; ")]] : [])], undefined, true);
+}
+// Setup's stored scene edits (GET /api/setup): what the show has after its next reload; null without Setup.
+let setupEdits = null, editsRevision, sceneError = "", reloading = false;
+const NESTED_PLACES = [["pip_top_right", "PiP top right"], ["pip_bottom_left", "PiP bottom left"], ["full", "Whole frame"]];
+async function loadSetupEdits() {
+  editsRevision = state?.setup_revision;
+  try { setupEdits = (await api("/api/setup")).scene_edits ?? null; } catch { setupEdits = null; }
+  reloading = false;
+  renderSceneCard();
+}
+// An edit not in the running show yet: a flatten other than the running one, an added scene it does not draw.
+function pendingEdit(id) {
+  const edit = setupEdits?.[id] || {}, info = sceneInfo(id);
+  return (edit.flatten !== undefined && edit.flatten !== Boolean(info.flatten)) ||
+    (edit.nested || []).some((n) => !(info.uses || []).some((u) => u.scene === n.source));
+}
+async function editScene(body) {
+  try {
+    sceneError = "";
+    const reply = await api("/api/scene", body);
+    setupEdits = {...(setupEdits || {}), [reply.scene]: reply.edits};
+  } catch (exc) { sceneError = exc.message; }   // the parser's words: a cycle names its path
+  renderSceneCard();
+}
+async function reloadShow() {
+  try { sceneError = ""; reloading = true; renderSceneCard(); await api("/api/setup", {reload: true}); }
+  catch (exc) { sceneError = exc.message; reloading = false; }
+  renderSceneCard();
+}
+// The scene last picked: its words, its flatten (Setup saves a change for the next reload) and the scenes inside it.
+function renderSceneCard() {
+  const id = selected, card = $("scene-card");
+  card.hidden = !id;
+  if (!id) return;
+  const info = sceneInfo(id), edit = setupEdits?.[id] || {}, others = scenes.map((s) => s.id).filter((other) => other !== id);
+  $("scene-card-title").textContent = `${info.label || id}${info.description ? ` · ${info.description}` : ""}`;
+  if (!changed($("scene-card-body"), [id, info, edit, others, setupEdits === null, sceneError, reloading, pendingEdit(id)])) return;
+  const locked = setupEdits === null || reloading;
+  const flat = el("input"), flatLabel = el("label", "row");
+  flat.type = "checkbox";
+  flat.id = "scene-flatten";
+  const running = Boolean(info.flatten), wanted = edit.flatten ?? running;
+  // A key naming the scene flattens it whatever its setting: shown on, and fixed.
+  flat.checked = Boolean(info.keyed_by) || wanted;
+  flat.disabled = Boolean(info.keyed_by) || locked;
+  flat.onchange = () => editScene({scene: id, flatten: flat.checked});
+  const flatState = el("span", "note", info.keyed_by ? `on: key ${info.keyed_by.map((k) => `'${k}'`).join(", ")} uses it`
+    : `running: ${running ? "on" : "off"}${wanted !== running ? ` · after reload: ${wanted ? "on" : "off"}` : ""}`);
+  flatState.id = "scene-flatten-state";
+  flatLabel.append(flat, el("span", "", "Flatten (use as key/source)"), flatState);
+  // The scenes it draws, and those added from here, which can be taken out again.
+  const nested = el("ul", "nested");
+  for (const u of info.uses || []) nested.append(el("li", "", `${sceneLabel(u.scene)} · ${u.flattened ? "flattened" : "inline"}`));
+  for (const n of edit.nested || []) {
+    const li = el("li", "", `${sceneLabel(n.source)} · added (${NESTED_PLACES.find(([p]) => p === n.place)?.[1] || n.place})`);
+    const remove = el("button", "chip", "Remove");
+    remove.type = "button";
+    remove.disabled = locked;
+    remove.onclick = () => editScene({scene: id, remove: n.id});
+    li.append(remove);
+    nested.append(li);
+  }
+  const source = el("select"), place = el("select"), add = el("button", "chip", "Add scene as source");
+  source.id = "scene-add-source";
+  source.setAttribute("aria-label", "Scene to add");
+  source.append(...others.map((other) => { const o = el("option", "", sceneLabel(other)); o.value = other; return o; }));
+  place.setAttribute("aria-label", "Where");
+  place.append(...NESTED_PLACES.map(([value, name]) => { const o = el("option", "", name); o.value = value; return o; }));
+  add.type = "button";
+  add.id = "scene-add";
+  source.disabled = place.disabled = add.disabled = locked || !others.length;
+  add.onclick = () => editScene({scene: id, add: {source: source.value, place: place.value}});
+  const addRow = el("div", "row");
+  addRow.append(source, place, add);
+  const parts = [el("p", "", `Scene id ${id}`), ...(info.description ? [el("p", "", info.description)] : []), flatLabel];
+  if (info.uses || edit.nested?.length) parts.push(el("p", "", "Scenes inside it:"), nested);
+  if (info.used_by) parts.push(el("p", "", `Used in: ${info.used_by.map(sceneLabel).join("; ")}`));
+  parts.push(addRow);
+  if (setupEdits === null) parts.push(el("p", "note", "Flatten and scenes inside scenes are edited through Setup: this show was not made by it."));
+  if (pendingEdit(id) || reloading) {
+    const row = el("div", "row"), reload = el("button", "chip", reloading ? "Reloading…" : "Reload show");
+    row.id = "scene-pending";
+    reload.type = "button";
+    reload.id = "scene-reload";
+    reload.disabled = reloading;
+    reload.onclick = reloadShow;
+    row.append(el("span", "", "Saved · applies when the show reloads (it restarts, a few seconds without output)"), reload);
+    parts.push(row);
+  }
+  if (sceneError) {
+    const error = el("p", "warn", sceneError);
+    error.id = "scene-error";
+    error.setAttribute("role", "alert");
+    parts.push(error);
+  }
+  rebuild($("scene-card-body"), parts);
+}
+
 /* ---------- top strip ---------- */
 // The canvas: short in the counts ("1080p30 SDR"), whole in their tip ("1920×1080 · 30p · SDR 4:2:0").
 const shortFormat = (c) => `${c.height}p${c.fps} ${formatName(c).split(" ")[0]}`;
@@ -2597,6 +2734,7 @@ function render() {
   applySettings(s);
   layoutWall();   // first: the slots widget and the page keys follow what the viewers show
   renderCounts(); renderMeters(); renderHost(); renderWipeCache(); renderBuses(); renderFtb(); renderKeys(); renderNext(); renderSlots(); renderChips(); renderScenes();
+  if (state.setup_revision !== editsRevision) loadSetupEdits(); else renderSceneCard();
   observeCuts(); renderLatency(); renderHint();
 }
 // Every shortcut, in the strip's ⌨ tip; Shift and a digit only while there are slots to assign.
