@@ -2,6 +2,7 @@
 commands an edit sends and their order, what is refused and that a refusal sends nothing, the undo
 of a failed edit, and that a restart builds what the live edit left."""
 import copy
+import importlib
 import json
 from types import SimpleNamespace
 
@@ -64,10 +65,9 @@ class LiveEngine(NativeEngine):
         for line in commands.splitlines():
             parts = line.split(" ", 3)
             if parts[:2] == ["node.object.set", "mixer_out_sel"] and parts[2] == "recompose":
-                if self.refuse_recompose:
+                if self.refuse_recompose:   # as the engine: logged, never raised
                     self.refuse_recompose -= 1
-                    raise RuntimeError("mixer: recompose: wide is being taken")
-                if self.pgm in json.loads(parts[3])["scenes"]:
+                elif self.pgm in json.loads(parts[3])["scenes"]:
                     self.recompose = {**self.recompose, "id": self.recompose["id"] + 1, "scene": self.pgm,
                                       "state": self.recompose_outcome}
             elif parts[:1] == ["node.object.set"] and parts[2] == "composition":
@@ -268,6 +268,17 @@ def test_a_take_involving_the_scene_is_waited_out(live):
     avp.refuse_recompose = 3
     status, _ = edit(avp, scene="wide", add={"source": "lt", "place": "full"})
     assert status["last"]["state"] == "applied"
+
+
+def test_a_refused_recompose_fails_the_edit_at_once(live, monkeypatch):
+    avp = live()
+    # The module the application imported (an earlier test's may still be the package's attribute).
+    monkeypatch.setattr(importlib.import_module("pyplumber.mixer.live_scenes"), "TAKE_RETRY_SEC", 0)
+    avp.refuse_recompose = 1
+    status, events = edit(avp, scene="wide", add={"source": "lt", "place": "full"})
+    assert status["last"]["state"] == "failed" and "refused" in status["last"]["error"], status
+    tables = [json.loads(e.split(" ", 3)[3]) for e in events if e.startswith("mixer.scene mixer wide ")]
+    assert [list(t["sources"]) for t in tables] == [["cam", "lt"], ["cam"]]   # the edit, then the undo
 
 
 def test_one_edit_at_a_time(live, monkeypatch):

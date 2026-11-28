@@ -283,19 +283,24 @@ class LiveScenes:
         """Ask the scene slots to draw *scenes*' new definitions; the recompose id to follow when
         the program scene is among them, else None. A take involving one is waited out briefly."""
         selector = self.mixer._n("out_sel")
-        before = self.avp.node(selector).getObject("scenes")
         command = f"node.object.set {selector} recompose " + json.dumps({"scenes": scenes, "timeout_ms": RECOMPOSE_TIMEOUT_MS})
-        deadline = time.monotonic() + (TAKE_RETRY_SEC if wait else 0)
+        deadline = time.monotonic() + TAKE_RETRY_SEC
         while True:
-            try:
-                self.avp.executeCommandsFromString(command)
-                break
-            except Exception as exc:
-                if time.monotonic() >= deadline:
-                    raise ConfigError(f"the scene slots refused the edit: {exc}") from None
-                time.sleep(0.05)
-        on_pgm = before.get("pgm_scene") in scenes
-        return before.get("recompose", {}).get("id", 0) + 1 if on_pgm else None
+            before = self.avp.node(selector).getObject("scenes")
+            recompose = before.get("recompose", {}).get("id", 0) + 1
+            # executeCommandsFromString only logs a refused command: the program slot took the edit
+            # when the recompose id moved on. Asked again, a take that landed meanwhile is seen.
+            self.avp.executeCommandsFromString(command)
+            if before.get("pgm_scene") not in scenes:
+                return None
+            if self.avp.node(selector).getObject("scenes").get("recompose", {}).get("id", 0) >= recompose:
+                return recompose
+            if not wait:   # an undo goes on with its other steps
+                log.error("the program slot refused to draw %s again; the mixer log names why", before["pgm_scene"])
+                return None
+            if time.monotonic() >= deadline:
+                raise ConfigError("the program slot refused the edit; the mixer log names why")
+            time.sleep(0.05)
 
     def _commit(self, cfg: MixerConfig, doc: Dict[str, Any], tables, flat) -> None:
         """What describes the show follows the edit: scene items, keys, AUX layouts, settings."""

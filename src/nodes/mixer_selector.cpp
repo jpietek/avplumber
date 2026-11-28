@@ -6,6 +6,8 @@
 // Both serialize with commands through MixerState, without a scheduling thread.
 class MixerSelector : public MixerSourceSwitcher<av::VideoFrame>, public IReturnsObjects {
     std::shared_ptr<avp::mixer::MixerState> state_;
+    // For a recompose before any take: until a take hands state_->graph over, there is none.
+    std::weak_ptr<NodeManager> manager_;
     bool wipe_ = false;
     bool trace_enabled_ = false;
     avp::mixer::TraceRing trace_;
@@ -81,9 +83,11 @@ public:
         } else if (key == "recompose") {
             // {"scenes": [names], "timeout_ms"}: the scenes the mixer's Python just redefined with
             // mixer.scene, live on the slots that hold them (MixerOrchestrator::recomposeScenes).
-            if (!state_->graph) throw Error("mixer_selector: recompose before mixer.init");
+            // On the control thread: the graph as it is now, which recomposeScenes hands to process().
+            const auto manager = manager_.lock();
+            if (!manager) throw Error("mixer_selector: recompose while the graph is being torn down");
             const auto names = jsonToStringList(value.at("scenes"));
-            avp::mixer::MixerOrchestrator(state_->graph, state_)
+            avp::mixer::MixerOrchestrator(manager, state_)
                 .recomposeScenes({names.begin(), names.end()}, value.value("timeout_ms", int64_t(1500)));
         } else if (key == "scene_definitions") {
             // {"owned": true}: the mixer's Python resends every AUX bus's layouts after it redefines
@@ -107,6 +111,7 @@ public:
         r->drop_non_monotonic_ = true;
         r->state_ = InstanceSharedObjects<avp::mixer::MixerState>::get(nci.instance, nci.params.at("mixer"));
         r->wipe_ = nci.params.value("wipe", false);
+        r->manager_ = nci.nodes.shared_from_this();
         return r;
     }
 };

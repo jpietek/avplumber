@@ -118,6 +118,8 @@ void MixerOrchestrator::recomposeScenes(const std::vector<std::string>& names, i
         r.deadline_ns = monotonicNs() + (timeout_ms + 500) * 1000000;
         r.state = MixerState::Recompose::State::Pending;
         r.error.clear();
+        // The selector follows it (followRecompose) with this graph, also before any take gave it one.
+        state_->graph = nodes_;
         state_->pgm_definition = unionOfRoutes(scene, drawn);
         const auto* pgm = &state_->pgmScene();
         const auto* pvw = state_->pvw_slot_scene.empty() ? nullptr : &state_->scenes.at(state_->pvw_slot_scene);
