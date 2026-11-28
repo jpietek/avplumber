@@ -12,9 +12,11 @@ package scaled into a box. The program is tapped and downloaded (the verificatio
    outside the flattened scene's content rectangles;
  - the scaled package inline and flattened are measured against each other (one resampling inline,
    two flattened) within a loose mean bound;
- - a fade and a move into `parent`, a cut out and back, each end on the `parent` picture;
+ - a fade, a move and a media wipe into `parent`, a cut out and back, each end on the `parent`
+   picture;
  - `mixer.item` on the parent's item fades every layer of the inline package out and back with
-   nothing rebuilt;
+   nothing rebuilt; on `parent_flat`'s item (the flattened form) it takes the flattened layer out
+   and back, and on an item of `pkgf` it takes that item out of the flattened scene;
  - an AUX bus shows `parent` and `direct` cells, equal bit for bit;
  - the flatten node missed no deadline and never ran out of frames; no node error.
 
@@ -34,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from _harness import wait_for
 from smoke_flatten import H, W, Probe, build, control, idle, make_media, node_errors, rect_mask
 from smoke_layer_fades import in_cell
+from demos.mixer.prepare_demo import render_wipe
 
 FPS = 50
 CAMERA = {"source": "cam", "dst": {"x": 0, "y": 0, "w": W, "h": H}}
@@ -51,7 +54,8 @@ AUX_CELLS = ["parent", "direct", "pgm"]
 def media(root: Path) -> list:
     """smoke_flatten's camera and QuickTime Animation clips, and a ProRes 4444 logo: still pictures
     with soft alpha edges, every frame alike."""
-    sources = make_media(root, FPS)
+    # smoke_flatten's PNG still is called logo too: this show's logo is the ProRes one.
+    sources = [s for s in make_media(root, FPS) if s["id"] != "logo"]
     logo = root / "logo.mov"
     edge = "1023*min(1,min(min(X,W-1-X),min(Y,H-1-Y))/10)"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
@@ -60,8 +64,9 @@ def media(root: Path) -> list:
     return sources + [{"id": "logo", "kind": "video", "path": str(logo), "alpha": True, "color": "sdr", "width": 200, "height": 100}]
 
 
-def show(sources) -> dict:
+def show(sources, wipe: Path) -> dict:
     return {"canvas": {"width": W, "height": H, "fps": FPS}, "sources": sources, "initial_scene": "pgm",
+            "wipes": [{"id": "w", "path": str(wipe), "duration_seconds": 1}],
             "scenes": [{"id": "pgm", "items": [CAMERA]},
                        {"id": "pkg", "items": PACKAGE},
                        {"id": "pkgf", "flatten": True, "items": PACKAGE},
@@ -98,7 +103,9 @@ def take(probe, step):
 def main():
     with tempfile.TemporaryDirectory(prefix="avp-scene-reentry-") as directory:
         root = Path(directory)
-        app = build(show(media(root)), root, taps={"mixer_final_out": "probe", "aux_mv_out": "aux_probe"})
+        wipe = root / "wipe.mov"
+        render_wipe(wipe, "640x360", FPS, "ffmpeg")
+        app = build(show(media(root), wipe), root, taps={"mixer_final_out": "probe", "aux_mv_out": "aux_probe"})
         errors = node_errors(app)
         try:
             app.start()
@@ -129,11 +136,12 @@ def main():
             # Takes into and out of the parent end on its picture.
             for label, step in (("fade in", lambda: app.mixer.fade("parent", 0.4)), ("cut out", lambda: app.mixer.cut("pgm")),
                                 ("move in", lambda: app.mixer.move("parent", 0.4)), ("cut out", lambda: app.mixer.cut("pgm")),
+                                ("wipe in", lambda: app.mixer.wipe("parent", str(wipe), 1)), ("cut out", lambda: app.mixer.cut("pgm")),
                                 ("cut in", lambda: app.mixer.cut("parent"))):
                 frame = take(probe, step)
                 expected = camera if label == "cut out" else parent
                 assert all(np.array_equal(frame[p], expected[p]) for p in range(2)), f"{label}: not the expected picture"
-            print("fade, move and cut into and out of the parent end on its picture", flush=True)
+            print("fade, move, wipe and cut into and out of the parent end on its picture", flush=True)
 
             # The parent's item, live: every inline layer of the package fades, nothing is rebuilt.
             before = status()
@@ -153,6 +161,29 @@ def main():
             back = probe.frame()
             assert all(np.array_equal(back[p], parent[p]) for p in range(2)), "the package did not come back as it was"
             print(f"mixer.item faded the inline package out and back; LT difference {levels[0]:.1f} -> 0", flush=True)
+
+            # The flattened form: the parent's item is the flattened layer; an item of pkgf is a
+            # member of the flatten node's own scene.
+            take(probe, lambda: app.mixer.cut("parent_flat"))
+            control("mixer.item " + json.dumps({"scene": "parent_flat", "item": "pk", "on": False, "fade_seconds": 0}))
+            wait_for(lambda: all(np.array_equal(f, c) for f, c in zip(probe.frame(settle=0.1), camera)),
+                     "the flattened layer to go with its item", timeout=5)
+            control("mixer.item " + json.dumps({"scene": "parent_flat", "item": "pk", "on": True, "fade_seconds": 0}))
+            wait_for(lambda: all(np.array_equal(f, g) for f, g in zip(probe.frame(settle=0.1), flat)),
+                     "the flattened layer to come back as it was", timeout=5)
+            renders = status()["renders"]
+            control("mixer.item " + json.dumps({"scene": "pkgf", "item": "lt", "on": False, "fade_seconds": 0}))
+            wait_for(lambda: np.array_equal(probe.frame(settle=0.1)[0][LT], camera[0][LT]), "the flattened item to go", timeout=5)
+            without_lt = probe.frame()
+            bug = (slice(40, 140), slice(1040, 1240))
+            assert np.array_equal(without_lt[0][bug], flat[0][bug]), "taking one flattened item out changed another"
+            control("mixer.item " + json.dumps({"scene": "pkgf", "item": "lt", "on": True, "fade_seconds": 0}))
+            wait_for(lambda: all(np.array_equal(f, g) for f, g in zip(probe.frame(settle=0.1), flat)),
+                     "the flattened item to come back", timeout=5)
+            # Counters are published every 60 ticks.
+            wait_for(lambda: status()["renders"] > renders, "the flatten node to count the item change", timeout=5)
+            take(probe, lambda: app.mixer.cut("parent"))
+            print("mixer.item on the flattened form: the layer and one of its items out and back", flush=True)
 
             # The AUX bus draws the parent's cell as it draws the direct one.
             bus, = app.aux_buses

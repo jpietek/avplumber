@@ -363,6 +363,9 @@ if __name__ == "__main__":
         sequence(name, args.media / relative, all_frames, args.frames, args.ffmpeg)
     # Animated pictures decode to layouts of the same families: nothing of their own is needed.
     for name, relative in (("APNG", "apng/trap.apng"), ("animated WebP", "webp_anim/trap.webp"), ("GIF", "gif/trap.gif")):
+        if not (args.media / relative).exists():   # alpha_test_media.py skips a format its ffmpeg cannot encode
+            print(f"SKIP: {name}: not in the media (no encoder in the ffmpeg that made it)", flush=True)
+            continue
         clip(name, args.media / relative, args.ffmpeg)
     # WebM with alpha: FFmpeg's own VP9 decoder drops the alpha stream, libvpx keeps it (a show's
     # alpha.decoder "libvpx-vp9"). Rendered here, where the ffmpeg at hand has libvpx.
