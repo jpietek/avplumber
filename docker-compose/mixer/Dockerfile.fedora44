@@ -362,7 +362,9 @@ ARG AVPLUMBER_REVISION=workspace
 
 # glvnd needs an ICD naming the NVIDIA EGL library the container runtime
 # mounts; without it eglInitialize fails and the DMA-BUF browser inputs
-# (drm_prime_to_egl_image) cannot import.
+# (drm_prime_to_egl_image) cannot import. Pillow and a font: Setup prepares
+# media in this container, and the "Alpha clip" sources and the alpha DSK demo
+# (demos/mixer_alpha) draw their graphics with them (alpha_test_media.py).
 RUN dnf -y install --setopt=install_weak_deps=False \
         boost-thread \
         libcurl \
@@ -376,6 +378,8 @@ RUN dnf -y install --setopt=install_weak_deps=False \
         python3-pip \
         opus \
         libvpx \
+        python3-pillow \
+        liberation-sans-fonts \
     && dnf clean all \
     && mkdir -p /usr/share/glvnd/egl_vendor.d \
     && echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_nvidia.so.0"}}' \
@@ -404,6 +408,7 @@ COPY --from=builder /build/_avplumber*.so /build/
 COPY --from=builder /build/pyplumber /build/pyplumber
 COPY demos/mixer /build/demos/mixer
 COPY demos/mixer_audio /build/demos/mixer_audio
+COPY demos/mixer_alpha /build/demos/mixer_alpha
 COPY docker-compose/mixer/deploy/l4/seed.py /build/docker-compose/mixer/deploy/l4/seed.py
 
 # CUDA is loaded through the driver at run time (deps/cuda_loader, ffnvcodec),
