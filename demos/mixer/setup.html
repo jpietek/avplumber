@@ -455,6 +455,7 @@ function update(){
  if(packLost.length)removed.push(`Graphics pack (${packLost.join(', ')})`);
  $('source-removal').hidden=!removed.length;
  $('source-removal').textContent=removed.length?`Apply removes sources the running show has: ${removed.join(', ')}.`:'';
+ // demo_recipe.check_key_sources refuses these rows with the same reason.
  const keyed={browser:[counts[4],'Browser'],alpha:[counts[9],'Alpha clip']},missingKeys=[];
  document.querySelectorAll('#dsk-rows .dsk-row select[aria-label="Key source"]').forEach(select=>{
   const [kind,n]=select.value.split(':'),[have,name]=keyed[kind]??[Infinity];

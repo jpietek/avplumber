@@ -376,6 +376,15 @@ def test_the_pack_reserves_its_decodes_and_cpu_and_the_show_stays_within_every_l
     assert built["graphics_pack"] == {"gallery": pack == "gallery"}
 
 
+def test_a_key_row_on_an_alpha_clip_the_pack_takes_the_room_of_is_refused_by_the_planner():
+    # Four alpha clips at 25 fps on the GeForce; the pack's CPU decoding leaves three.
+    settings = {**demo_setup.desktop_preset(96, GEFORCE), "fps": 25, "dsk": [], "clean_feed": False, "source_count": 50, "scene_count": 100,
+                "weights": [10, 0, 0, 0, 0, 0, 0, 0, 0, 40], "dsk_keys": [{"source": "alpha:3", "place": "full", "on": True}]}
+    assert demo_setup.show_counts(demo_setup.recipe_for(GEFORCE, {**settings, "graphics_pack": "off"}))[9] == 4
+    with pytest.raises(ValueError, match="^A key uses Alpha clip 4, which this setup does not have: add the source or remove the key$"):
+        demo_setup.recipe_for(GEFORCE, {**settings, "graphics_pack": "on"})
+
+
 def test_the_scene_count_leaves_room_for_the_pack_scenes():
     maximum = GEFORCE["max_scenes"] - graphics_pack.cost(25, True).scenes
     demo_setup.recipe_for(GEFORCE, {**demo_setup.alpha_dsk_preset(GEFORCE), "scene_count": maximum})

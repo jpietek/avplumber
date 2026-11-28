@@ -16,7 +16,8 @@ import time
 from typing import Any, Literal, TypedDict
 
 from . import gpu_spec, graphics_pack, ndi_senders, prepare_demo
-from .demo_recipe import DEFAULT_KEYED, DSK_PAGES, KEYED_SHARES, allocate, generated, resolve_ref, validate_dsk, validate_keyed
+from .demo_recipe import (DEFAULT_KEYED, DSK_PAGES, KEYED_SHARES, allocate, check_key_sources, generated, missing_refs, resolve_ref,
+                          validate_dsk, validate_keyed)
 from .instance_profiles import INSTANCE_PROFILES, InstanceType, geforce_profile, mxl_sources
 from pyplumber.composition.nodes import MAX_INPUTS
 from pyplumber.mixer.color import TRANSFER_TAGS
@@ -332,6 +333,8 @@ def recipe_for(profile, settings):
         raise ValueError("4:2:0 mode supports 4:2:0 and browser sources only")
     counts = source_counts(for_mode(profile, settings["bit_depth"], settings["chroma"]), settings["source_count"],
                            weights, settings["fps"], len(dsk), cost.nvdec, cost.cpu_units)
+    # Here, not in prepare: the rows name sources by their place among the counts, which the pack may have lowered.
+    check_key_sources(settings["dsk_keys"], {"browser": counts[4], "alpha": counts[ALPHA_WEIGHT]})
     _check_hdr_decodes(profile, counts[1], settings["fps"])
     _check_live(profile, "mxl", counts[7], settings["fps"])
     # The demo's writers and the mixer's readers of either load the host's CPUs beside the full show,
@@ -391,7 +394,7 @@ def recipe_for(profile, settings):
             alpha = {"all": counts[4] + counts[ALPHA_WEIGHT], "browser": counts[4], "alpha": counts[ALPHA_WEIGHT]}
             if KEYED_SHARES[keyed["share"]] and keyed["sources"] != "all":
                 refs = keyed["sources"] if isinstance(keyed["sources"], list) else [f"{keyed['sources']}:0"]
-                short = [r for r in refs if int(r.partition(":")[2]) >= alpha[r.partition(":")[0]]]
+                short = missing_refs(refs, alpha)
                 if short:
                     raise ValueError(f"Keyed scenes draw {', '.join(short)}, which the show does not have: add browser "
                                      "or Alpha clip sources, or key every source with alpha")

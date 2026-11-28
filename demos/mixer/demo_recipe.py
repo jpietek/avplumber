@@ -63,6 +63,24 @@ def validate_dsk(pages, clean_feed, rows=()):
         raise ValueError("clean_feed must be a boolean and needs at least one key")
 
 
+# What the Setup page calls the n-th source of a kind a key row names, counted from 1.
+REF_LABELS = {"browser": "Browser", "alpha": "Alpha clip"}
+
+
+def missing_refs(refs, have):
+    """The refs (``<kind>:<n>``) of *refs* past the *have*[kind] sources the show has of their kind."""
+    return [ref for ref in refs if int(ref.partition(":")[2]) >= have[ref.partition(":")[0]]]
+
+
+def check_key_sources(rows, have):
+    """Refuses key *rows* (validate_dsk's) naming a browser source or alpha clip past the show's
+    *have* ({"browser": n, "alpha": n}), with the reason the Setup page gives."""
+    missing = missing_refs([row["source"] for row in rows if row["source"].partition(":")[0] in REF_LABELS], have)
+    if missing:
+        names = ", ".join(f"{REF_LABELS[kind]} {int(n) + 1}" for kind, _, n in (ref.partition(":") for ref in missing))
+        raise ValueError(f"A key uses {names}, which this setup does not have: add the source or remove the key")
+
+
 def resolve_ref(ref, named):
     """The id a Setup row's *ref* (``<kind>:<n>``) stands for: the n-th of *named*[kind], the ids of
     the show's sources or scenes of each kind the row may name, in show order."""

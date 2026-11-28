@@ -330,7 +330,10 @@ def test_setup_keys_the_combo_again_elsewhere_by_scene_ref(tmp_path):
 
 
 @pytest.mark.parametrize("rows, message", [
-    ([{"source": "alpha:9"}], "alpha clips"), ([{"source": "nope:0"}], "must be"),
+    # Refused by the planner, with the Setup page's reason, before prepare looks for the sources.
+    ([{"source": "alpha:9"}, {"source": "browser:99"}],
+     "^A key uses Alpha clip 10, Browser 100, which this setup does not have: add the source or remove the key$"),
+    ([{"source": "nope:0"}], "must be"),
     ([{"source": "alpha:0", "place": "middle"}], "must be"), ([{"source": "combo:pages"}], "with pages selected"),
     ([{"source": "alpha:0", "on": 1}], "must be"), ([{"source": "scene:0"}], "only one Setup makes is the pages combo")])
 def test_setup_key_rows_are_validated(tmp_path, rows, message):
