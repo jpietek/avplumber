@@ -234,6 +234,15 @@ def test_status_reports_the_slot_the_pending_source_and_the_error(keyer):
                       {"input": 9, "slot": 9, "on": False, "phase": "off", "available": True}]
     row = next(r for r in keyer.state() if r["id"] == "ndi")
     assert row["pending_source"] == "prores" and row["slot"] == 3 and "source_input" not in row
+    # A live swap to prores that waits: the key still draws input 2 (ndi_gfx), and says so.
+    assert keyer.inputs["ndi_gfx"] == 2 and keyer.inputs["prores"] == 3
+    keyer.set({"key": "ndi", "source": "prores"})
+    row = next(r for r in keyer.state() if r["id"] == "ndi")
+    assert row["source"] == "ndi_gfx" and row["pending_source"] == "prores"
+    keyer.avp.rows[0] = {**keyer.avp.rows[0], "source_input": 3, "pending_input": None}
+    del keyer.avp.rows[0]["pending_input"]
+    row = next(r for r in keyer.state() if r["id"] == "ndi")
+    assert row["source"] == "prores" and "pending_source" not in row
     assert keyer.ftb_status() == {"on": False, "phase": "off", "available": True}
 
 

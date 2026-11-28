@@ -340,8 +340,9 @@ class DownstreamKeyer:
 
     def state(self) -> list:
         """One row per key in slot order: what it draws and how it is placed, and how the last
-        program frame showed it (the keyer's tally: on_air, phase, available...). `pending_source`
-        is the source an on-air swap waits for; `error` why its source's frames cannot be drawn;
+        program frame showed it (the keyer's tally: on_air, phase, available...). `source` is what
+        the key draws: while an on-air swap waits, the source it still shows, and `pending_source`
+        the one it waits for; `error` why its source's frames cannot be drawn;
         `items`, for a key that draws a combo (a flattened scene), its named items and whether each
         is in (mixer.item takes one in or out without touching the key)."""
         rendered = self._rendered()
@@ -349,18 +350,19 @@ class DownstreamKeyer:
         rows = []
         for k in self.keys:
             native = dict(rendered.get(self.layer[k.id], {}))
-            for name in ("input", "source_input"):
-                native.pop(name, None)
+            native.pop("input", None)
+            shown = native.pop("source_input", None)
             pending = native.pop("pending_input", None)
             if "on" in native:
                 self.on[k.id] = native["on"]
             item = self.items[k.id]
-            combo = self.cfg.source(item.source).kind == "scene"
-            rows.append({"id": k.id, "source": item.source, "on": self.on[k.id], "rate": self.rates[k.id],
+            source = sources.get(shown, item.source) if pending is not None else item.source
+            combo = self.cfg.source(source).kind == "scene"
+            rows.append({"id": k.id, "source": source, "on": self.on[k.id], "rate": self.rates[k.id],
                          "all_rate": self.all_rate, **native,
                          **({"label": self.labels[k.id]} if self.labels[k.id] else {}),
                          **({"pending_source": sources.get(pending)} if pending is not None else {}),
-                         **({"items": self._combo_items(item.source)} if combo else {})})
+                         **({"items": self._combo_items(source)} if combo else {})})
         return rows
 
     def _keyframe(self):
