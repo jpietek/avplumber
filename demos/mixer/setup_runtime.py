@@ -278,12 +278,12 @@ def recipe_for(profile, settings):
         raise ValueError(refused)
     # The pack's sources, scenes, decodes and CPU decoding come out of the same budgets as the show's own.
     cost = graphics_pack.cost(settings["fps"], pack == "gallery") if pack != "off" else graphics_pack.NO_COST
-    rate = rate_weight(settings["fps"])
+    rate, label = rate_weight(settings["fps"]), rate_number(parse_rate(settings["fps"]))
+    name = f"The graphics pack{' with its format gallery' if pack == 'gallery' else ''}"
     for what, need, have in (("NVDEC decodes", cost.nvdec, for_mode(profile, settings["bit_depth"], settings["chroma"])["nvdec_decodes"][rate]),
                              ("alpha clip units of CPU decoding", cost.cpu_units, profile.get("alpha_clips", {}).get(rate, 0))):
         if need > have:
-            raise ValueError(f"The graphics pack{' with its format gallery' if pack == 'gallery' else ''} needs {need} "
-                             f"{what} at {rate_number(parse_rate(settings['fps']))} fps; this instance has {have}")
+            raise ValueError(f"{name} needs {need} {what} at {label} fps; this instance has {have}")
     # Only the pages are sources of their own; the rows key sources the show has anyway. The pack's
     # keys are keys too, so a clean feed needs no page or row with it.
     validate_dsk(dsk, settings["clean_feed"] and pack == "off", settings["dsk_keys"])
@@ -294,7 +294,11 @@ def recipe_for(profile, settings):
     # theirs of the scenes. A show above the limit of its rate and canvas is scaled down to it, not
     # refused, as the Setup page lowers its fields: switching 110 SDR inputs at 30 fps to a 10-bit
     # canvas keeps the mix at the capacity of the new mode. The recipe's "setup" holds what was built.
-    limit = source_limit(profile, settings["fps"], settings["bit_depth"], settings["chroma"]) - len(dsk) - cost.sources
+    room = source_limit(profile, settings["fps"], settings["bit_depth"], settings["chroma"]) - len(dsk)
+    limit = room - cost.sources
+    if limit < 1 <= room:   # as the Setup page explains its pack toggle
+        raise ValueError(f"{name} needs room for at least one source at {label} fps: its {cost.sources} graphics take "
+                         f"all {room} this instance has{' beside the key pages' if dsk else ''}")
     for key, maximum in (("source_count", limit), ("scene_count", profile.get("max_scenes", 192) - cost.scenes)):
         value = settings[key]
         if type(value) is int and value > maximum >= 1:

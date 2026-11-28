@@ -695,6 +695,42 @@ const { chromium } = require('playwright');
     assert.equal(await text('error'), '');
     assert.equal((await apply()).graphics_pack, 'on');
     instanceType = 'geforce';
+    // An instance with room for 20 sources at 25 fps and 10 at 50: the pack's graphics leave none for the show with its
+    // gallery at 25 fps, or at all at 50. On, the note and the error give the planner's own reason; off, the toggle is
+    // disabled with it.
+    const crowded = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c', [
+      'import json',
+      'from demos.mixer import setup_runtime as sr',
+      'from demos.mixer.instance_profiles import INSTANCE_PROFILES, InstanceType',
+      'plain = INSTANCE_PROFILES[InstanceType.GEFORCE]',
+      'def refusal(fps, pack):',
+      '    try:',
+      '        sr.recipe_for({**plain, "sources": {**plain["sources"], 25: 20, 50: 10}},',
+      '                      {**sr.alpha_dsk_preset(plain), "fps": fps, "graphics_pack": pack})',
+      '    except ValueError as error:',
+      '        return str(error)',
+      'print(json.dumps({"gallery": refusal(25, "gallery"), "on": refusal(25, "on"), "none": refusal(50, "on")}))'].join('\n')],
+      {cwd: path.join(__dirname, '../..')}));
+    assert.match(crowded.gallery, /^The graphics pack with its format gallery needs room for at least one source at 25 fps: its 27 graphics take all 20 /);
+    assert.equal(crowded.on, null);
+    assert.match(crowded.none, /^The graphics pack needs room for at least one source at 50 fps: its 11 graphics take all 10 /);
+    profiles.geforce = {...plainGeforce, sources: {...plainGeforce.sources, 25: 20, 50: 10}};
+    await reset({...alphaPreset, fps: 25, graphics_pack: 'on'});
+    await gallery.check();
+    assert.equal(await text('error'), `${crowded.gallery}.`);
+    assert.equal(await text('pack-note'), `${crowded.gallery}.`);
+    assert.equal(await page.locator('#apply').isDisabled(), true);
+    await gallery.uncheck();
+    assert.equal(await text('error'), '');
+    await page.locator('#fps').selectOption('50');
+    assert.equal(await text('error'), `${crowded.none}.`);
+    assert.equal(await pack.isDisabled(), false, 'on, it can be turned off');
+    await pack.uncheck();
+    assert.equal(await text('error'), '');
+    assert.deepEqual([await pack.isDisabled(), await pack.getAttribute('title')], [true, crowded.none]);
+    assert.equal(await text('pack-note'), `${crowded.none}.`);
+    assert.equal((await apply()).graphics_pack, 'off');
+    profiles.geforce = plainGeforce;
     assert.deepEqual(errors, []);
     console.log('PASS: Balanced source counts, the maximum total, per-output encodes, NVENC budget and extra aux outputs');
   } finally {

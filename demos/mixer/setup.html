@@ -213,6 +213,13 @@ const packChoice=()=>!$('graphics-pack').checked?'off':$('pack-gallery').checked
 const packRefusal=()=>pack?.refused[`${$('orientation').value} ${$('mode').value}`]??null;
 const NO_PACK={sources:0,scenes:0,keys:0,nvdec:0,cpu_units:0};
 const packCost=(r=rate(),choice=packChoice())=>choice==='off'||!pack?NO_PACK:pack.cost[String(r)][choice];
+const packName=(choice=packChoice())=>`The graphics pack${choice==='gallery'?' with its format gallery':''}`;
+// Why *choice* leaves no room for a source of the show beside its graphics at this rate, or null: setup_runtime.recipe_for
+// refuses it with the same reason. Without room even before the pack, the source count says so instead.
+function packCrowds(choice=packChoice()){
+ const n=packCost(rate(),choice).sources,room=sourceLimit()+packCost().sources;
+ return room-n<1&&room>=1?`${packName(choice)} needs room for at least one source at ${rateLabel(rate())} fps: its ${n} graphics take all ${room} this instance has${dskPages().length?' beside the key pages':''}`:null;
+}
 // One {codec, preset, bitrate_kbps} per encoded output, by output id: the last valid one of every output
 // shown or loaded. A new one, or every one after Defaults, takes the profile's default
 // (nvenc.defaults), an aux bus, own or extra, its "aux".
@@ -411,14 +418,15 @@ function reviewChanges(){
  more.querySelector('ul').replaceChildren(...items.slice(3));
 }
 // The graphics pack's toggles: off and disabled, with the reason, on a canvas it does not go on; the gallery only with it.
+// Where it leaves no room for a source, off it stays off (disabled, with the reason), on its note says why (update refuses it).
 function updatePack(){
- const refused=packRefusal();
+ const refused=packRefusal(),on=$('graphics-pack').checked,crowded=packCrowds(on?packChoice():'on');
  $('pack-toggles').hidden=$('pack-note').hidden=!pack;   // a backend without the pack
  if(refused)$('graphics-pack').checked=false;
- $('graphics-pack').title=refused??'';
+ $('graphics-pack').title=refused??crowded??'';
  $('gallery-toggle').hidden=!$('graphics-pack').checked;
  const c=packCost(rate(),$('pack-gallery').checked?'gallery':'on');
- $('pack-note').textContent=refused?`${refused}.`:`Adds ${c.sources} graphics as sources (${c.nvdec} NVDEC decodes; the rest decoded on the CPUs, ${c.cpu_units} alpha clip unit${c.cpu_units===1?'':'s'}), ${c.keys} keys and ${c.scenes} scenes, which the mixer page lists under Graphics; counted in the limits here. Its package and ticker keys start on unless key pages are selected, which sit in the same places.`;
+ $('pack-note').textContent=refused?`${refused}.`:crowded?`${crowded}.`:`Adds ${c.sources} graphics as sources (${c.nvdec} NVDEC decodes; the rest decoded on the CPUs, ${c.cpu_units} alpha clip unit${c.cpu_units===1?'':'s'}), ${c.keys} keys and ${c.scenes} scenes, which the mixer page lists under Graphics; counted in the limits here. Its package and ticker keys start on unless key pages are selected, which sit in the same places.`;
 }
 function update(){
  if(!profile)return;   // #clean-feed stays enabled before the first setup status
@@ -427,7 +435,9 @@ function update(){
  const fps=rateWeight(rate()),label=rateLabel(rate()),limit=sourceLimit(),{bit_depth,chroma}=outputMode(),tenBit=bit_depth===10,graphics=packCost();
  // setup_runtime.recipe_for refuses a pack whose decodes or CPU decoding the instance does not have at the rate.
  for(const [what,need,have] of [['NVDEC decodes',graphics.nvdec,nvdecLimit(fps)],['alpha clip units of CPU decoding',graphics.cpu_units,limits().alpha_clips?.[fps]??0]])
-  if(need>have)throw Error(`The graphics pack${packChoice()==='gallery'?' with its format gallery':''} needs ${need} ${what} at ${label} fps; this instance has ${have}.`);
+  if(need>have)throw Error(`${packName()} needs ${need} ${what} at ${label} fps; this instance has ${have}.`);
+ const crowded=packCrowds();
+ if(crowded)throw Error(`${crowded}.`);
  $('sources').max=limit;
  let counts;
  if(manualCounts){
@@ -541,7 +551,7 @@ function update(){
 function setBusy(value){
  busy=value||submitting;
  document.querySelectorAll('.fields input,.fields select,.toggles input,.source input,#encodes select,#encodes input,#desktop-presets button,#demo-shows button').forEach(el=>el.disabled=busy);
- if(profile)$('graphics-pack').disabled=busy||!!packRefusal();
+ if(profile)$('graphics-pack').disabled=busy||!!packRefusal()||!$('graphics-pack').checked&&!!packCrowds('on');
  if($('extra-aux'))$('extra-aux').disabled=busy||!extraLimit;
  encodeRows.get('hdr')?.querySelector('.codec').setAttribute('disabled','');
  $('output-defaults').disabled=busy||atDefaults;

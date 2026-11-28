@@ -354,6 +354,18 @@ def test_the_pack_is_refused_with_the_reason_on_a_canvas_it_does_not_go_on(orien
     assert demo_setup.pack_status()["refused"]["landscape 8:420"] is None
 
 
+def test_a_pack_that_leaves_no_room_for_a_source_is_refused_naming_the_pack():
+    # Room for 20 sources at 25 fps: the pack's 11 graphics leave 9, with its gallery's 27 none.
+    small = {**GEFORCE, "sources": {**GEFORCE["sources"], 25: 20}}
+    settings = {**demo_setup.alpha_dsk_preset(GEFORCE), "fps": 25}
+    assert demo_setup.recipe_for(small, {**settings, "graphics_pack": "on"})["source_count"] == 6
+    with pytest.raises(ValueError, match="^The graphics pack with its format gallery needs room for at least one source at 25 fps: "
+                                         "its 27 graphics take all 20 this instance has$"):
+        demo_setup.recipe_for(small, settings)
+    with pytest.raises(ValueError, match="its 11 graphics take all 9 this instance has beside the key pages$"):
+        demo_setup.recipe_for({**small, "sources": {25: 13}}, {**settings, "graphics_pack": "on", "dsk": list(demo_setup.DSK_PAGES)})
+
+
 @pytest.mark.parametrize("profile", (GEFORCE, L4, T4), ids=("geforce", "l4", "t4"))
 @pytest.mark.parametrize("fps", WHOLE_RATES)
 @pytest.mark.parametrize("pack", ("on", "gallery"))
