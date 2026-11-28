@@ -106,13 +106,15 @@ summary { cursor: pointer; }
 <details><summary>What gets generated?</summary><p>SDR 4:2:0 uses animated test patterns and colour bars, as H.264/NVDEC or as raw NV12 frames uploaded to the GPU. Raw upload uses no decoder engine but increases disk and CPU-to-GPU traffic. HLG uses HDR bars and moving highlights, with HEVC/NVDEC or raw P010 upload. 4:2:2 inputs use packed v210 clips and GPU unpacking; browser sources use the bundled transparent test page.<span id="mxl-generated" hidden> Each MXL source is written outside the mixer from the source’s own clip, as 10-bit 4:2:2 frames in shared memory.</span><span id="ndi-generated" hidden> Each NDI source is sent on this machine from the source’s own clip, compressed by the NDI SDK on the CPUs, and received by the mixer over the network stack.</span> Each alpha clip is a graphic over transparency (a lower third, moving shapes, an alpha ramp) in the chosen format, 1920 × 1080 at 25 fps or one picture; the mixer keeps its alpha, so scenes can lay it over video.</p><p>Each input is independent, but several inputs may read the same generated file. Increasing the source count does not create that many different movies.</p></details>
 </section>
 <section class="card"><div class="card-title"><h2>Downstream keys</h2></div>
-<p class="hint">Alpha browser graphics keyed over the finished program, above transitions and wipes. Each page is one more browser source and counts against the source and browser limits. Keys start off; switch them on the mixer page.</p>
+<p class="hint">Alpha graphics keyed over the finished program, above transitions and wipes. Each page is one more browser source and counts against the source and browser limits. Any browser source or alpha clip of the show can be a key too, at no extra source. The show is checked against the keys' GPU cost when it is applied.</p>
 <div class="toggles" id="dsk-pages">
 <label class="toggle"><input type="checkbox" value="lower_third"> Lower third · animated name plate</label>
 <label class="toggle"><input type="checkbox" value="ticker"> Ticker · second lower-third layer</label>
 <label class="toggle"><input type="checkbox" value="bug_left"> Corner bug · top left</label>
 <label class="toggle"><input type="checkbox" value="bug_right"> Clock bug · top right</label>
 </div>
+<div class="toggles"><label class="toggle"><input type="checkbox" id="dsk-combo"> One graphics combo · the selected pages flattened and keyed as one, each page taken in and out on the mixer page</label></div>
+<div id="dsk-rows"></div><button type="button" id="dsk-add">Add key</button>
 <div class="toggles"><label class="toggle"><input type="checkbox" id="clean-feed"> Clean feed · SDR program without keys</label></div>
 </section>
 <section class="card"><div class="card-title title-row"><h2>Outputs</h2><button id="output-defaults">Defaults</button></div>
@@ -163,6 +165,23 @@ const sourceGroups=[['NVDEC',[0,1]],['Browser',[4]],['HW upload',[2,3,6,5]],['MX
 // folds HLG into SDR). MXL, NDI and alpha clip sources are added by their own count.
 const BALANCED=[18,18,4,0,36,17,17,0,0,0];
 const dskPages=()=>[...document.querySelectorAll('#dsk-pages input:checked')].map(i=>i.value);
+// Key rows (demo_recipe.validate_dsk): a browser source or alpha clip of the show by its index, placed in a page's place
+// or over the whole canvas; the combo toggle adds the row that keys the selected pages as one.
+const DSK_PLACES=[['full','Whole canvas'],['lower_third','Lower third'],['ticker','Ticker'],['bug_left','Top left'],['bug_right','Top right']];
+function dskRefs(){const c=currentSettings?.weights||[];return [...Array.from({length:c[4]||0},(_,i)=>[`browser:${i}`,`Browser ${i+1}`]),...Array.from({length:c[9]||0},(_,i)=>[`alpha:${i}`,`Alpha clip ${i+1}`])];}
+function addDskRow(row={source:'',place:'full',on:false}){
+ const line=document.createElement('div');line.className='fields dsk-row';
+ const select=(options,value,label)=>{const el=document.createElement('select');el.setAttribute('aria-label',label);
+  el.replaceChildren(...options.map(([v,t])=>Object.assign(document.createElement('option'),{value:v,textContent:t})));el.value=value;el.addEventListener('input',update);return el;};
+ const refs=dskRefs();if(row.source&&!refs.some(([v])=>v===row.source))refs.push([row.source,row.source]);   // a saved row before the counts
+ const source=select(refs.length?refs:[['','No browser source or alpha clip']],row.source||refs[0]?.[0]||'','Key source');
+ const on=Object.assign(document.createElement('input'),{type:'checkbox',checked:!!row.on});on.addEventListener('input',update);
+ const label=document.createElement('label');label.className='toggle';label.append(on,' On at start');
+ const remove=Object.assign(document.createElement('button'),{type:'button',textContent:'✕',title:'Remove this key'});remove.onclick=()=>{line.remove();update();};
+ line.append(source,select(DSK_PLACES,row.place||'full','Key place'),label,remove);$('dsk-rows').append(line);
+}
+const dskKeys=()=>[...document.querySelectorAll('#dsk-rows .dsk-row')].map(r=>({source:r.querySelector('select').value,place:r.querySelectorAll('select')[1].value,on:r.querySelector('input').checked}))
+ .filter(r=>r.source).concat($('dsk-combo').checked&&dskPages().length?[{source:'combo:pages',place:'full',on:true}]:[]);
 // The instance's measured limits (instance_profiles.py) arrive with the setup status; the page
 // applies them as setup_runtime.py does and computes nothing before they arrive.
 let desktop=null, profile=null, instanceType='', auxBuses=[], janusApi=false, extraLimit=0;
@@ -337,7 +356,7 @@ function update(){
  $('mxl-generated').hidden=!mxlLimit();$('ndi-generated').hidden=!ndiLimit();
  $('count-sdr420').parentElement.querySelector('small').textContent=`${profile.generated_decode?.codec==='hevc'?'HEVC':'H.264'} patterns · NVDEC`;
  // Outputs: the clean feed's row only while it is on, its encode counted either way.
- const clean=$('clean-feed').checked&&dskPages().length>0,outputs=encodeOutputs(rate(),tenBit);
+ const clean=$('clean-feed').checked&&(dskPages().length>0||dskKeys().length>0),outputs=encodeOutputs(rate(),tenBit);
  outputs.forEach(o=>{encodes[o.id]??=defaultEncode(o.id);encodes[o.id].codec??=defaultEncode(o.id).codec;});
  if(tenBit&&encodes.hdr.codec!=='hevc_nvenc')throw Error('Program HLG requires H.265 (Main10).');
  const shown=outputs.filter(o=>o.id!=='sdr_clean'||clean),rows=shown.map(encodeRow);
@@ -383,7 +402,7 @@ function update(){
  if(counts[1]>(limits().nvdec_hdr_decodes?.[fps]??Infinity))throw Error(`HDR NVDEC inputs are limited to ${limits().nvdec_hdr_decodes[fps]} at ${label} fps to reserve VRAM.`);
  const portrait=$('orientation').value==='portrait',width=portrait?sourceHeight:sourceWidth,height=portrait?sourceWidth:sourceHeight;
  currentSettings={orientation:$('orientation').value,fps:rateSetting(rate()),source_count:sourceCount,scene_count:sceneCount,layout:$('layout').value,
-   bit_depth,chroma,weights:counts,encodes,dsk:dskPages(),clean_feed:clean,extra_aux:extra?integer('extra-aux',0,extraLimit):0,source_thumbnails:$('source-thumbnails').checked,
+   bit_depth,chroma,weights:counts,encodes,dsk:dskPages(),dsk_keys:dskKeys(),clean_feed:clean,extra_aux:extra?integer('extra-aux',0,extraLimit):0,source_thumbnails:$('source-thumbnails').checked,
    browser_motion:$('browser-motion').value,alpha_format:$('alpha-format').value};
  $('allocation').replaceChildren(...sourceGroups.flatMap(([,indices])=>indices).map(i=>{const span=document.createElement('span');span.style.width=`${100*counts[i]/sourceCount}%`;span.style.background=types[i].color;return span}));
  $('allocation-note').textContent=`${sourceCount} independent inputs. NVDEC: ${counts[0]+counts[1]}/${nvdecLimit(fps)} combined SDR + HDR. Upload: ${counts[5]+2*counts[6]+counts[7]}/${rawUploadUnits(fps)} units (NV12 = 1, P010 = 2${mxlLimit()?', MXL = 1':''}). Capacity depends on codec and content.`;
@@ -420,7 +439,8 @@ function loadSettings(s){
  $('mode').value=`${depth}:${s.chroma??(depth===8?'420':'422')}`;
  for(const [id,key] of Object.entries({orientation:'orientation',fps:'fps',scenes:'scene_count',layout:'layout'}))if(s[key]!==undefined)$(id).value=s[key];
  manualCounts=null;encodes=structuredClone(s.encodes??{});encodeRows.clear();extraAux=s.extra_aux??0;
- document.querySelectorAll('#dsk-pages input').forEach(i=>{i.checked=(s.dsk||[]).includes(i.value);});$('clean-feed').checked=!!s.clean_feed;$('source-thumbnails').checked=!!s.source_thumbnails;
+ document.querySelectorAll('#dsk-pages input').forEach(i=>{i.checked=(s.dsk||[]).includes(i.value);});
+ $('dsk-rows').replaceChildren();(s.dsk_keys||[]).filter(r=>r.source!=='combo:pages').forEach(addDskRow);$('dsk-combo').checked=(s.dsk_keys||[]).some(r=>r.source==='combo:pages');$('clean-feed').checked=!!s.clean_feed;$('source-thumbnails').checked=!!s.source_thumbnails;
  typedSources=s.source_count<sourceLimit()?s.source_count:null;
  const saved=Array.isArray(s.weights)&&[7,8,9].includes(s.weights.length)?[...s.weights,...Array(types.length-s.weights.length).fill(0)]:s.weights;   // saved before MXL, NDI or alpha clips
  if(Array.isArray(saved)&&saved.length===types.length&&saved.every(n=>Number.isInteger(n)&&n>=0)&&
@@ -487,6 +507,7 @@ $('apply').onclick=async()=>{
 };
 document.querySelectorAll('.fields input,.fields select,.toggles input').forEach(input=>input.addEventListener('input',update));
 $('alpha-format').addEventListener('input',update);   // in its source row, outside the fields
+$('dsk-add').onclick=()=>{if($('dsk-rows').children.length<16){addDskRow();update();}};
 // Before update(): a total typed below the maximum stays; the maximum or more follows it.
 $('sources').addEventListener('input',()=>{manualCounts=null;const n=Number($('sources').value);typedSources=n<sourceLimit()?n:null;},{capture:true});
 setBusy(true);refresh();

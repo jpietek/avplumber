@@ -16,6 +16,11 @@ function applyCommand(state, command) {
     state.dsk.filter((k) => command.keys.includes(k.id)).forEach((k) => { k.on = command.toggle ? !k.on : command.on; });
   else if (command.command === 'dsk' && 'all_rate' in command) state.dsk.forEach((k) => { k.all_rate = command.all_rate; });
   else if (command.command === 'dsk' && 'rate' in command) key(command.key).rate = command.rate;
+  // Downstream keys (R2): a key switched to another source; a combo's item taken in or out.
+  else if (command.command === 'dsk' && 'source' in command) key(command.key).source = command.source;
+  else if (command.command === 'item')
+    state.dsk.filter((k) => k.source === command.scene).flatMap((k) => k.items || []).filter((i) => i.id === command.item)
+      .forEach((i) => { i.on = command.on; });
   else if (command.command === 'dsk') key(command.key).on = command.on;
   else if (command.command === 'ftb') state.ftb = {on: !state.ftb.on, phase: state.ftb.on ? 'off' : 'on'};
 }

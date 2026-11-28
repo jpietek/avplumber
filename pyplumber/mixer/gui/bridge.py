@@ -325,12 +325,12 @@ class MixerBridge:
         return state
 
     def take(self, request: dict):
-        """Returns the mixer's answer to an aux, aux_layout, aux_page or dsk command; for a take, whether it was sent
+        """Returns the mixer's answer to an aux, aux_layout, aux_page, dsk or item command; for a take, whether it was sent
         (False when a newer program take superseded it unsent)."""
         command = request.get("command")
         if command == "lever":
             return self.lever(request)
-        if command in ("dsk", "ftb", "audio_gain", "audio_processor", *AUX_COMMANDS):
+        if command in ("dsk", "ftb", "item", "audio_gain", "audio_processor", *AUX_COMMANDS):
             payload = {k: v for k, v in request.items() if k != "command"}
             try:
                 result = json.loads(self.command(f"mixer.{command} " + json.dumps(payload)) or "{}")
