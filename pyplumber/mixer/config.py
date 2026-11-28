@@ -686,8 +686,9 @@ class MixerConfig:
         aliases, upstream = self.alias_counts, scene_keys(self)
         return {"source_count": len(self.sources), "browser_frame_queue": self.browser_frame_queue,
                 "preview_codecs": preview_codecs, **({"program_outputs": programs} if programs else {}),
+                # "transfer": the canvas colour (sdr, hlg or pq), apart from the working format's bit depth.
                 "canvas": {"width": self.canvas_w, "height": self.canvas_h, "fps": rate_number(self.fps),
-                           "working_format": self.working_format},
+                           "working_format": self.working_format, "transfer": self.out_color.transfer},
                 # "alpha" counts across the kinds: every source that can be keyed or blended.
                 "source_counts": {**{kind: sum(s.kind == kind for s in self.sources) for kind in _SOURCE_KEYS},
                                   "alpha": sum(s.has_alpha for s in self.sources)},

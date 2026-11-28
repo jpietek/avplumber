@@ -1185,6 +1185,7 @@ def test_settings_carry_the_encode_load_of_clean_and_dirty_renditions(tmp_path, 
     monkeypatch.setattr(mc, "probe_video_stream", lambda _path: {"codec": "hevc", "width": 1920, "height": 1080, "fps": 30.0})
     app, _ = _dsk_app(tmp_path, monkeypatch, renditions, canvas={**CONFIG["canvas"], "working_format": "p210le", "color": "hlg"})
     settings = json.loads(app.avp.commands_registered["mixer.settings"](""))
+    assert (settings["canvas"]["working_format"], settings["canvas"]["transfer"]) == ("p210le", "hlg")
     assert settings["encode_by_codec"] == [{"codec": "h264", "sessions": 2, "fps": 90}, {"codec": "hevc", "sessions": 1, "fps": 60}]
     assert settings["decode"] == {"count": 1, "fps": 30.0, "mpix_s": 62.21, "by_codec": [{"codec": "hevc", "sources": 1, "fps": 30.0}]}
 
@@ -1405,7 +1406,7 @@ def test_config_builds_one_chain_per_source_with_alias_fanout(tmp_path, monkeypa
     assert json.loads(application.avp.commands_registered["mixer.settings"]("")) == {
         "source_count": 2, "browser_frame_queue": 6,
         "preview_codecs": [],
-        "canvas": {"width": 1920, "height": 1080, "fps": 60, "working_format": "nv12"},
+        "canvas": {"width": 1920, "height": 1080, "fps": 60, "working_format": "nv12", "transfer": "sdr"},
         "source_counts": {"video": 1, "browser": 1, "mxl": 0, "ndi": 0, "v210": 0, "nv12": 0, "p010": 0, "alpha": 1}, "hdr_video": 0,
         "alpha_sources": [{"id": "page", "kind": "browser", "alpha_label": "web", "layout": "native", "label": "page",
                            "width": 1920, "height": 1080, "on_demand": False}],

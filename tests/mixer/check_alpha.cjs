@@ -32,7 +32,7 @@ function alphaShow() {
     // The strip counts the sources with alpha across the kinds.
     // The two files among them are decoded on the CPUs and counted apart from the NVDEC sources.
     const strip = await page.locator('#counts .txt').textContent();
-    assert.match(strip, / · 5 with alpha α · /);
+    assert.match(strip, / · 5 with alpha α$/);
     assert.match(strip, / · 103 NVDEC · 2 CPU decode · /);
 
     // A source cell of an alpha source carries its badge beside its kind tag; a camera's has none.
