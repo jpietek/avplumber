@@ -188,8 +188,11 @@ def _cell_layers(cfg, scene, cell, first_z):
 
 
 def _reserved(cfg):
-    """z values each pvw cell reserves: the largest scene's item count."""
-    return max(len(s.items) for s in cfg.scenes)
+    """z values each pvw cell reserves: the largest scene's layer count, the scenes drawn inside
+    it included."""
+    from . import scene_refs
+    show = scene_refs.of(cfg)
+    return max(len(scene_refs.leaf_sources(show, s)) for s in cfg.scenes)
 
 
 def pvw_layouts(cfg, cells):

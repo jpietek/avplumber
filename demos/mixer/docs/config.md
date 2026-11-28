@@ -31,6 +31,7 @@ HLG/PQ require 10-bit storage. Browser graphics are SDR; the compositor converts
 | `source_fan_out` | `thread` | what hands each source's frames to the compositors and AUX buses: `thread` (a `one_to_many` node per source, woken once per frame) or `event_loop` (`one_to_many_nb` on the loop that paces the source: no thread per source) |
 | `input_poll_ms` | unset | unset or `0`: each program compositor is woken by every frame any source gives. A number: it sleeps to its next deadline and looks for frames at most that often in between (and at once for a cut). A tick is drawn at its deadline either way, so with many sources this only removes wake-ups; a source's queue (three frames) must hold what arrives within one interval. Setup uses `16` for the L4 CUarray profile (rates up to 60 fps) |
 | `aux_input_poll_ms` | unset | the AUX buses' input polling interval, independent of `input_poll_ms`. Setup uses `16` ms for the L4 CUarray profile. Buses still wake at their output deadlines and immediately for control changes; polling less often reduces queue checks between ticks. Keep the interval below the fastest subscribed input's frame period |
+| `scene_max_depth` | 4 | how deep [scenes inside scenes](#scenes-inside-scenes) may nest, 1 to 8: a scene with no scene among its items has depth 0 |
 | `latency_ms` | 2 frames up to 30 fps, 3 at 50/60 | playout buffer between a source frame's arrival and its tick (80 ms at 25 fps, 50 ms at 60). A frame later than that is skipped and the previous one repeated, so set it just above the worst source jitter; must stay below six frames. `--mixer-latency-ms` on the command line overrides it |
 
 ## renditions
@@ -121,8 +122,8 @@ Each scene has an `id` and ordered `items`; later items draw above earlier ones.
 
 | field | default | meaning |
 | --- | --- | --- |
-| `source` | — | a source id, or the id of a [flattened scene](#flattened-scenes-combos) |
-| `dst` | — | `x`, `y`, `w`, `h` on the canvas. Either this or `position`; an item of a flattened scene may give neither and then sits where that scene was authored, unscaled |
+| `source` | — | a source id, or the id of another scene: [drawn inline](#scenes-inside-scenes), or as its picture when that scene is [flattened](#flattened-scenes-combos) |
+| `dst` | — | `x`, `y`, `w`, `h` on the canvas. Either this or `position`; an item of a scene may give neither and then sits where that scene was authored, unscaled |
 | `position`, `scale` | — | another way to write the box: `position` (`[x, y]`) is its top-left corner and its size is the item's `crop`, else the source's declared size, times `scale` (one number, or `[x, y]`; default 1). The source's size must be known |
 | `pad` | none | a transparent margin inside the box, in pixels: one number or `{"l", "t", "r", "b"}`. The item is fitted into what is left |
 | `fit` | `"contain"` | `stretch`, `contain` (letterbox/pillarbox), `cover` (fill and crop the overflow) |
@@ -135,7 +136,7 @@ Each scene has an `id` and ordered `items`; later items draw above earlier ones.
 | `on` | `true` | `false`: defined but not drawn until `mixer.item` turns it on |
 | `opacity` | 1 | above 0, at most 1. A blended item's alpha is weighted; an opaque item is mixed with what is beneath, which draws it through the slower transformed path while below 1 |
 
-`blend` defaults to `true` for a source declared with `alpha` and for a flattened scene: such a source is drawn for its alpha. A browser page stays opaque unless the item says `"blend": true`.
+`blend` defaults to `true` for a source declared with `alpha` and for a scene: such a source is drawn for its alpha. A browser page stays opaque unless the item says `"blend": true`.
 
 Change a named item while the show runs with `mixer.item {"scene": "graphics", "item": "bug_right", "on": false}`. `fade_seconds` (default `dsk.fade_seconds`; `0` cuts) and `curve` shape the change; `{"scene", "item", "opacity": 0.6}` applies at once; `{"scene", "item", "reset": true}` returns the item to what the show says. The state belongs to the scene's item, not to an output: Program, Preview, AUX and multiview cells and a flattened scene all show it the same, and it survives takes. Nothing is rebuilt. It is not saved: a restart begins from the show document.
 
@@ -154,11 +155,45 @@ This is how several alpha inputs become one key, a combo: a lower third, a ticke
 
 - A flattened scene that no key and no scene uses is not rendered and costs nothing; `mixer.flat_status` lists it with `built: false`.
 - One that is used renders every frame, whether or not it is on air (`state: "always"` in `mixer.flat_status`). Rendering only while something shows it is planned.
-- Its items are plain sources: a flattened scene inside a flattened scene is refused, as is a scene that contains itself (the error names the path). An unflattened scene cannot be an item of another scene yet.
+- A flattened scene inside a flattened scene is refused, directly or through scenes drawn inline, as is a scene that contains itself (the error names the path). It may draw unflattened scenes: their items become its members.
 - A flattened scene is composed only where its items are, and a key shows only those rectangles, so graphics that span the frame but cover little of it cost what they cover.
 - Fading a flattened key fades the group as one graphic: where its items overlap, the lower one does not show through the upper one as it would if each were a key of its own. Per-item changes go through `mixer.item`.
 - Flatten a scene when it is used more than once per frame (a key and a scene item, several outputs) or to key several inputs as one. Used once, it costs one more pass than drawing its items directly; [doc/mixer.md](../../../doc/mixer.md#flattened-scenes) has the measurements.
 - `mixer.flatten {"scene": "graphics"}` answers whether a scene is flattened. Turning it on or off while the show runs is planned; until then the setting is applied when the show starts.
+
+### Scenes inside scenes
+
+An item's `source` may name another scene. The scene's own `flatten` decides how it is drawn; using it never changes that:
+
+- **flatten off**: its items are drawn as layers of the scene that uses it, mapped through the item's box, `pad`, `fit`, `crop` (on the child's canvas), flips, rotation about the pivot, `opacity` (multiplied) and `filter` (the item's, when it names one). Nothing new runs: the outputs draw a longer list of layers.
+- **flatten on**: it is rendered once per frame and drawn as one picture (above).
+
+```json
+{"id": "pack", "items": [
+  {"id": "lt",  "source": "lower_third", "position": [32, 764]},
+  {"id": "bug", "source": "logo", "position": [1700, 40], "scale": 0.5}]},
+{"id": "cam1_gfx", "items": [{"source": "cam1"}, {"id": "gfx", "source": "pack"}]},
+{"id": "studio", "items": [
+  {"source": "set"},
+  {"id": "monitor", "source": "two_box", "dst": {"x": 1100, "y": 120, "w": 640, "h": 360}, "rotation": -4}]}
+```
+
+The child's canvas is its `size` at (0, 0), or the even rectangle of the program canvas that holds its items, as for a flattened scene: an item without a box draws it there unscaled, so switching flatten never moves the picture. What hangs off that canvas, or off the item's `crop` of it, is cut off as the flattened picture would cut it.
+
+| | flatten off (inline) | flatten on |
+| --- | --- | --- |
+| drawn | its items, in every output that shows the scene using it | once per frame, then one layer per use |
+| the item's `opacity` or a fade of it | applies to each layer: where the child's layers overlap, the lower one shows through mid-fade | applies to the group, one graphic |
+| scaled by the item | each layer resampled once from its source | the picture resampled again |
+| latency | none | none; its members have a quarter frame less slack |
+| in a move | its layers glide one by one | it glides as one layer |
+| a source in pickers and thumbnails | no | yes |
+
+`mixer.item` on the item that names the scene turns, fades or weights all of the child's layers; the child's own named items keep their own state (`<child>/<item>`) inside it. Inline, a source the parent and the child both draw has two pads, as any source drawn twice in one scene, so a move from one to the other cross-fades it instead of gliding it.
+
+Refused, naming the scenes on the way (`scene studio -> two_box: ...`), each with `"flatten": true` on the child as one remedy, never applied by itself: a turned item in a box the item scales unevenly (a shear); a turned item that crosses the edge of the child's canvas or of the item's `crop`; a `contain` item scaled unevenly or cut off, when its source's size is not declared. Also refused: a scene that contains itself (`a scene cannot contain itself: a -> b -> a`), scenes nested deeper than `canvas.scene_max_depth`, `"blend": false` or `debug` on an item naming a scene, and a scene whose layers with the scenes inside it exceed `max_compositor_layers` (the error names them). A name that is both a source id and a scene id means the source.
+
+A raw `mixer.scene` command sends layers and does none of this; scenes inside scenes are expanded from the show document.
 
 
 ## dsk
