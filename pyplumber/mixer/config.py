@@ -709,8 +709,9 @@ class MixerConfig:
 
     def scene_info(self) -> Dict[str, Dict[str, Any]]:
         """Per scene with a label, a description, flatten or scenes inside or around it: what a
-        control surface shows about it. Scenes with none of these are left out, so a show of plain
-        generated scenes adds nothing to the settings every page polls."""
+        control surface shows about it, with its items (``id`` where it has one, ``source``) in
+        draw order. Scenes with none of these are left out, so a show of plain generated scenes
+        adds nothing to the settings every page polls."""
         scene_ids = {sc.id for sc in self.scenes}
         flat = {sc.id: sc.flatten for sc in self.scenes}
         uses = {sc.id: list(dict.fromkeys(item.source for item in sc.items if item.source in scene_ids)) for sc in self.scenes}
@@ -727,7 +728,8 @@ class MixerConfig:
                      **({"uses": [{"scene": c, "flattened": flat[c]} for c in uses[sc.id]]} if uses[sc.id] else {}),
                      **({"used_by": used_by} if used_by else {})}
             if entry:
-                info[sc.id] = entry
+                info[sc.id] = {**entry, "items": [{**({"id": item.id} if item.id else {}), "source": item.source}
+                                                  for item in sc.items]}
         return info
 
     def dsk_settings(self) -> Dict[str, Any]:

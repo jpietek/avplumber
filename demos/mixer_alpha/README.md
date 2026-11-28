@@ -82,12 +82,15 @@ thread; the seven keys cost about 0.5 ms of a 40 ms frame (`mixer.dsk_status`, t
 - **Live swap**: a key's source picker lists every alpha source (and the flattened scenes).
   Pick another one and the key switches on the next frame that source has; the **spare** key is
   there for that. The clean feed (Program clean) shows the upstream keys but none of these.
-- **Scene card** (the scene's tooltip, and the card below the scenes): what the scene's items are,
-  which scenes it draws inline or flattened, and where it is used. **Flatten** turns a scene's
-  flattening on or off (a key naming the scene keeps it on), **Add scene** puts another scene in it
-  (full frame or a PiP), and **remove** takes such a scene out again. Flatten and a scene's items
-  are fixed while the show runs: Setup saves the edit and it applies when you press **Reload
-  show** (a restart of a few seconds). An edit the mixer would refuse, such as a scene that
-  contains itself, is shown with the path and not saved.
+- **Scene card** (**Scene** above the tiles, or **I**): a card at the selected scene's tile with
+  its label and description, then **Flatten** (a switch: the scene rendered once into one
+  transparent picture; locked on, naming the key, while a key uses it), **Used by** (the keys and
+  scenes that use it), **Contains** (its items, each with a kind icon: camera or video, source with
+  alpha, browser page, scene inline or flattened) and **Add scene as source** (a picker grouped by
+  how each scene is drawn; one that would contain this scene is listed as refused, with the path,
+  and an edit the server refuses shows its words). An added scene has a remove button. Flatten and a
+  scene's items are fixed while the show runs: Setup saves the edit and it applies when you press
+  **Reload show** (a restart of a few seconds). **?** on the card explains scene re-entry, the
+  tile badges (INLINE, FLAT, KEY) and the icons; a tile's tooltip explains its badges too.
 
 Landscape canvases only: the layout is authored for 16:9 and Setup refuses portrait for this show.
