@@ -6,8 +6,8 @@
 //     texture, it equals a CPU reference;
 //   - a canvas keyed with the occupancy equals the same canvas keyed without it, byte for byte,
 //     for mostly transparent graphics with isolated pixels near tile edges, at 1:1, 2:1, 1:1.5
-//     and 8:1, under bilinear, area, 8 samples and the 4x4 cubic, faded and not, on NV12 and
-//     P010, in one launch over the canvas and in viewport launches;
+//     and 8:1, under bilinear, area, 8 samples and the 4x4 cubic, faded and not, on NV12, NV16,
+//     P010 and P210, in one launch over the canvas and in viewport launches;
 //   - the kernel does read it: an occupancy that claims nothing leaves the background as it was.
 //   nvcc -std=c++17 -O2 -gencode arch=compute_89,code=compute_89 -I/usr/local/include \
 //        tests/cuda/test_rect_occupancy.cu -lcuda -o /tmp/test_rect_occupancy
@@ -158,7 +158,7 @@ static void reductions(std::mt19937 &rng) {
         cuTexObjectDestroy(texture);
         cuArrayDestroy(array);
     }
-    for (const Format *format : {&NV12, &P010}) {
+    for (const Format *format : {&NV12, &NV16, &P010, &P210}) {
         Surface s(*format, kW, kH, true);
         graphicSurface(s, rng);
         Occupancy occ(kW, kH);
@@ -202,7 +202,7 @@ static void equalities(const Format &format, const std::string &what, Kernel ker
 }
 
 static void culling(std::mt19937 &rng) {
-    for (const Format *format : {&NV12, &P010}) {
+    for (const Format *format : {&NV12, &NV16, &P010, &P210}) {
         Surface program(*format, kW, kH, false);
         program.noise(rng);
         const AvpRectLayer base = surfaceEntry(program, {0, 0, kW, kH}, {0, 0, kW, kH}, false);
