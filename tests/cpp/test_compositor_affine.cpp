@@ -342,17 +342,27 @@ static void entry_selection() {
                                                   e == CompositeEntry::LinearLight));
 }
 
-// The texture unit's taps only on an 8-bit SDR canvas and at a shrink of 2:1 or more on either
-// axis (unitTapsAllowed); every other layer keeps the exact taps.
+// The texture unit's taps only on an 8-bit SDR canvas and at a shrink of 2:1 or more on both axes,
+// 4:1 for a `linear_light` layer (unitTapsAllowed); every other layer keeps the exact taps.
 static void unit_taps_rule() {
     using avp::mixer::unitTapsAllowed;
     assert(unitTapsAllowed(8, false, 2.f, 2.f) && unitTapsAllowed(8, false, 8.f, 8.f));
+    assert(unitTapsAllowed(8, false, 2.5f, 2.5f));
     assert(!unitTapsAllowed(8, false, 1.99f, 1.99f) && !unitTapsAllowed(8, false, 1.f, 1.f));
-    assert(!unitTapsAllowed(8, false, 0.5f, 0.5f));                                       // enlargement
-    assert(unitTapsAllowed(8, false, 0.6f, 3.f) && unitTapsAllowed(8, false, 2.f, 1.5f));  // either axis
-    assert(!unitTapsAllowed(8, false, 1.99f, 0.6f));
+    assert(!unitTapsAllowed(8, false, 0.5f, 0.5f));                                         // enlargement
+    assert(!unitTapsAllowed(8, false, 3.f, 0.6f) && !unitTapsAllowed(8, false, 0.6f, 3.f));  // both axes
+    assert(!unitTapsAllowed(8, false, 2.f, 1.5f) && !unitTapsAllowed(8, false, 1.99f, 0.6f));
     assert(!unitTapsAllowed(10, false, 8.f, 8.f) && !unitTapsAllowed(16, false, 8.f, 8.f));  // P010/P210 canvases
     assert(!unitTapsAllowed(8, true, 8.f, 8.f) && !unitTapsAllowed(10, true, 8.f, 8.f));     // PQ or HLG
+    // linear_light: 4:1 on both axes.
+    assert(!unitTapsAllowed(8, false, 3.f, 3.f, true) && !unitTapsAllowed(8, false, 2.5f, 2.5f, true));
+    assert(!unitTapsAllowed(8, false, 8.f, 3.99f, true) && !unitTapsAllowed(10, false, 8.f, 8.f, true));
+    assert(unitTapsAllowed(8, false, 4.f, 4.f, true) && unitTapsAllowed(8, false, 10.67f, 4.5f, true));
+    // A transformed layer only unrotated or by quarter turns.
+    const float plain[6] = {2.f, 0.f, 3.5f, 0.f, 2.f, 1.f}, quarter[6] = {0.f, -2.f, 9.f, 2.f, 0.f, 1.f},
+                turned[6] = {1.88f, 0.68f, 3.f, -0.68f, 1.88f, 1.f}, flipped[6] = {-2.f, -0.f, 9.f, 0.f, 2.f, 1.f};
+    assert(avp::mixer::axisAligned(plain) && avp::mixer::axisAligned(quarter) && avp::mixer::axisAligned(flipped));
+    assert(!avp::mixer::axisAligned(turned));
 }
 
 // A box at a fractional position maps by the fraction: the move's sub-pixel motion.

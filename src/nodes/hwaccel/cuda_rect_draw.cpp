@@ -219,9 +219,9 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
     // Whether this layer may take its multisample or area taps from the texture unit, decided here
     // once (unitTapsAllowed); the textures are asked for only then. `source_hdr`: a YUV source's PQ
     // or HLG codes, which allow_hdr_depth_reduction can put on an 8-bit canvas.
-    auto unitTaps = [&](bool source_hdr, float shrink_x, float shrink_y) {
+    auto unitTaps = [&](bool source_hdr, float shrink_x, float shrink_y, bool linear_light = false) {
         return avp::mixer::unitTapsAllowed(dd->comp[0].depth, hdrTransferName(canvas_.transfer) || source_hdr, shrink_x,
-                                           shrink_y);
+                                           shrink_y, linear_light);
     };
     out = AvpRectLayer{};
     if (L.yuv_lut) {
@@ -288,10 +288,14 @@ void CudaRectDraw::fillTableEntry(const DrawOp &op, const AVFrame *canvas, AvpRe
         // weights: cuda_rect_scale.cu, FilteredTexturePlane) where the plain mean of the stored
         // channels is the filter's result: an opaque layer, or one whose colour is premultiplied.
         // Straight alpha averages colour weighted by alpha, and the cubics and bilinear draw exact
-        // texels. The shrink is a transformed layer's footprint (the affine entry samples with it).
+        // texels. The shrink is a transformed layer's footprint (the affine entry samples with it), and
+        // a rotated one keeps exact taps (axisAligned); a `linear_light` layer needs the larger shrink
+        // unitTapsAllowed sets for it, for src[1] too.
         const bool unit_taps = rgb_step == 4 && (!blend || out.premultiplied) && avp_rect_tap_filter(out.filter) &&
-                               (op.transform ? unitTaps(false, out.footprint[0][0], out.footprint[0][1])
-                                             : unitTaps(false, float(L.crop_w) / dstw, float(L.crop_h) / dsth));
+                               (op.transform ? avp::mixer::axisAligned(out.m[0]) &&
+                                                   unitTaps(false, out.footprint[0][0], out.footprint[0][1], out.linear_light)
+                                             : unitTaps(false, float(L.crop_w) / dstw, float(L.crop_h) / dsth,
+                                                        out.linear_light));
         if (!unit_taps) return;
         if (texture) {
             out.src[1] = filteredFrameTexture(src);

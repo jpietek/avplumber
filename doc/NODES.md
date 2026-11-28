@@ -1594,13 +1594,15 @@ Parameters:
     browser pages then draws in 0.38 ms instead of 1.01 ms (RTX 5080). The
     unit's weights have 8 fractional bits, so its taps are only near the
     exactly weighted ones, and the node uses it only where that stays within
-    about one 8-bit code: on an 8-bit SDR canvas (NV12, NV16; neither a PQ or
-    HLG canvas nor a PQ or HLG YUV source) and for a layer that shrinks by 2:1
-    or more on either axis (a transformed layer: by its footprint). Measured
-    there by `tests/cuda/test_rect_filters.cu` on noise, thin strokes and
-    one-pixel checkers, at shrinks from 2:1 to 15:1: one code at most from the
-    exact taps, and two codes on a one-pixel checker rotated or cropped at
-    sub-pixel positions. How many samples land on the other code depends on
+    one 8-bit code: on an 8-bit SDR canvas (NV12, NV16; neither a PQ or HLG
+    canvas nor a PQ or HLG YUV source) and for a layer that shrinks by 2:1 or
+    more on both axes (a transformed layer: by its footprint, and only
+    unrotated or turned by quarter turns), so a layer that enlarges or barely
+    shrinks along one axis draws exact texels. Measured there by
+    `tests/cuda/test_rect_filters.cu` on noise, thin strokes and one-pixel
+    checkers, at shrinks from 2:1 to 15:1: one code at most from the exact
+    taps (a one-pixel checker rotated by 20 degrees reached two codes under
+    `area`, which is why rotated layers stay exact). How many samples land on the other code depends on
     the picture: 0.3 to 1.5 % of a page of thin strokes, 1 to 3.5 % of packed
     noise, 6 % of YUV noise under `area`, up to 23 % of a one-pixel checker
     and 26 % of one rotated (0.26 codes on average, the worst case).
@@ -1609,6 +1611,11 @@ Parameters:
     thirteen under `linear_light`), and on a 10-bit canvas the same share of
     the range is four times the codes (six 10-bit codes measured), so 10-bit
     and HDR canvases, shrinks below 2:1 and enlargements draw exact texels.
+    A `linear_light` layer takes the unit's taps only at a shrink of 4:1 or
+    more on both axes: the weights' rounding is then an error in linear
+    light, which the way back to sRGB codes enlarges in the dark (six codes
+    at 2.5:1; two codes at most from 4:1 on, on light strokes on a dark page,
+    0.12 codes on average at most).
     So do layers with straight alpha, 3-byte pixels, transformed YUV layers,
     the other filters, and a linear buffer the driver cannot bind as a
     texture (a pitch that is not a multiple of 32 bytes; logged once). Exact

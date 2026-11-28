@@ -269,7 +269,7 @@ using PackedPlane = PackedPlaneOf<false>;
 // one-pixel checkerboard) a tap was measured up to 1.8 8-bit codes off. Over a filter's many taps
 // the errors mostly cancel; with the few taps of a layer shrunk by less than 2:1 they need not, and
 // on a 10-bit canvas the same share of the range is four times the codes. So the host gives a layer
-// this texture only on an 8-bit SDR canvas at a shrink of 2:1 or more (unitTapsAllowed in
+// this texture only on an 8-bit SDR canvas at a shrink of 2:1 or more on both axes (unitTapsAllowed in
 // cuda_rect_entries.h), where tests/cuda/test_rect_filters.cu holds it to hardwareTapsWithin of
 // the exact taps (for a premultiplied layer: its alpha, and its colour as blended; the straight
 // colour of a nearly transparent sample is further off, and weighs as little). The kernel itself
@@ -280,7 +280,8 @@ using PackedPlane = PackedPlaneOf<false>;
 // (rectLinearLightTextureDesc), so the same fetch returns a linear-light tap. The weights' rounding
 // is then an error in linear light, which the way back to sRGB codes enlarges in the dark: at the
 // foot of the curve a code of linear light is 12.92 sRGB codes, and a dark sample next to a white
-// texel can be that far off.
+// texel can be that far off; so the host gives a `linear_light` layer this texture only at a shrink
+// of 4:1 or more on both axes, where the many taps of a sample bring that back near a code.
 struct FilteredTexturePlane {
     unsigned long long tex;
     int sx, sy, sw, sh;

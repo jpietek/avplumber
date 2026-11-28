@@ -118,17 +118,17 @@ struct Frame {
 // How far a layer whose multisample or area taps the texture unit blended may be from the same layer
 // drawn from exact texels, in 8-bit codes: on average over a test's samples and at most. The host
 // lets the unit take a layer's taps only where unitTapsAllowed holds (an 8-bit SDR canvas, a shrink
-// of 2:1 or more), and these bound those draws, a `linear_light` layer's sRGB-decoding texture
-// included. Measured: one code at most, but two on a one-pixel checker rotated or sub-pixel
-// cropped on the affine entry; 0.27 codes on average at most. Under linear light (`linear_light`) a
-// dark sample is further off, as a code of linear light is up to 12.92 sRGB codes there: six
-// codes at most (a page's dark strokes on white at 2.5:1 under 4 samples, three under area; two at
-// the shrinks whose taps fall on fractions of a texel that 8 bits hold exactly, such as 2, 3 and
-// 8:1), 0.12 on average at most. Outside the rule the
-// unit's 8-bit weights cancel less (a shrink below 2:1 has few taps per sample: 13 codes under
-// linear light) and a 10-bit canvas sees them four times as large, so those draws stay exact.
+// of 2:1 or more on both axes, 4:1 for a `linear_light` layer; a transformed layer only unrotated,
+// axisAligned), and these bound those draws, a `linear_light` layer's sRGB-decoding texture
+// included. Measured: one code at most, 0.27 codes on average at most (a rotated one-pixel checker
+// under `area` reaches two codes, so rotated layers stay exact). Under linear light a dark sample is
+// further off, as a code of linear light is up to 12.92 sRGB codes there: two codes at most at 4:1
+// or more (light strokes on a dark page under `area`, a page's dark strokes under 4 samples), six
+// at 2.5:1, 0.12 on average at most. Outside the rule the unit's 8-bit weights cancel less (a shrink
+// below 2:1 has few taps per sample: 13 codes under linear light) and a 10-bit canvas sees them four
+// times as large, so those draws stay exact.
 static constexpr double kHardwareMean = 0.3;
-static constexpr int kHardwareWorst = 2, kHardwareWorstLinearLight = 6;
+static constexpr int kHardwareWorst = 1, kHardwareWorstLinearLight = 2;
 static bool hardwareTapsWithin(double mean_codes, int worst_codes, const Format &canvas, bool linear_light = false) {
     const int scale = 1 << (canvas.depth - 8);
     return mean_codes <= kHardwareMean * scale &&
@@ -137,10 +137,11 @@ static bool hardwareTapsWithin(double mean_codes, int worst_codes, const Format 
 
 // Whether the host gives a layer drawn from `cw` x `ch` source units into `dw` x `dh` canvas
 // samples its filtering textures (unitTapsAllowed in cuda_rect_entries.h, as fillTableEntry asks
-// it); `hdr`: a PQ or HLG canvas. Tables a test builds with filtering textures follow it, so they
+// it); `hdr`: a PQ or HLG canvas; `linear_light`: a layer averaged in linear light. Tables a test builds with filtering textures follow it, so they
 // describe what the host draws.
-static bool unitTapsFor(const Format &canvas, double cw, double ch, double dw, double dh, bool hdr = false) {
-    return avp::mixer::unitTapsAllowed(canvas.depth, hdr, float(cw / dw), float(ch / dh));
+static bool unitTapsFor(const Format &canvas, double cw, double ch, double dw, double dh, bool hdr = false,
+                        bool linear_light = false) {
+    return avp::mixer::unitTapsAllowed(canvas.depth, hdr, float(cw / dw), float(ch / dh), linear_light);
 }
 
 // A packed 8-bit image (step 3 or 4 bytes, channel offsets as BGRA or RGB24) held as host bytes, a

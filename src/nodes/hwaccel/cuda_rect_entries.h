@@ -50,13 +50,24 @@ inline CompositeEntry compositeEntry(const TableKinds &k, int planes) {
 /// Whether a layer under multisample or area may take its taps from the texture unit (a filtering
 /// texture: an opaque or premultiplied packed layer's src[1] or linear_tex, a CUarray YUV layer's
 /// yuv_filtered). The unit weights a tap with 8 fractional bits, so its taps are only near the
-/// exact ones: within about an 8-bit code where a sample averages many taps, on an 8-bit SDR canvas.
+/// exact ones: within an 8-bit code where a sample averages many taps, on an 8-bit SDR canvas.
 /// So only there: `canvas_depth` 8, no PQ or HLG (`hdr`: the canvas's transfer, or a YUV source's),
-/// and a shrink of 2:1 or more on either axis (`shrink_x`, `shrink_y`: source units per canvas
-/// sample; a transformed layer's footprint). 10-bit and HDR canvases, shrinks below 2:1 and
-/// enlargements draw exact taps.
-inline bool unitTapsAllowed(int canvas_depth, bool hdr, float shrink_x, float shrink_y) {
-    return canvas_depth == 8 && !hdr && std::max(shrink_x, shrink_y) >= 2.f;
+/// and a shrink of 2:1 or more on both axes (`shrink_x`, `shrink_y`: source units per canvas
+/// sample; a transformed layer's footprint), so a layer that enlarges or barely shrinks along one
+/// axis takes exact taps. A `linear_light` layer needs 4:1 on both axes: its weights' rounding is
+/// an error in linear light, which the way back to sRGB codes enlarges in the dark (up to 6 codes
+/// at 2.5:1, cuda_rect_scale.cu). 10-bit and HDR canvases, smaller shrinks and enlargements draw
+/// exact taps.
+inline bool unitTapsAllowed(int canvas_depth, bool hdr, float shrink_x, float shrink_y, bool linear_light = false) {
+    return canvas_depth == 8 && !hdr && std::min(shrink_x, shrink_y) >= (linear_light ? 4.f : 2.f);
+}
+
+/// Whether a transformed layer's map (AffinePlane::m) keeps the source's axes on the canvas's: no
+/// rotation but quarter turns. A rotated layer's taps fall at fractions of a texel the unit's 8-bit
+/// weights round everywhere: two codes under `area` on a one-pixel checker at 8:1 (rotated 20
+/// degrees), so such a layer takes exact taps whatever its shrink.
+inline bool axisAligned(const float m[6]) {
+    return (m[1] == 0.f && m[3] == 0.f) || (m[0] == 0.f && m[4] == 0.f);
 }
 
 /// Whether the entry's grid interleaves the planes' rows (cuda_rect_table.h) instead of spanning

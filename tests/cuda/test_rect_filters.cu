@@ -165,7 +165,22 @@ static const Geometry geometries[] = {
     {"8:1 shrink", 0, 0, 240, 144, 10, 10, 30, 18},
     // The smallest shrink the host lets the texture unit take (unitTapsAllowed).
     {"2:1 shrink", 0, 0, 240, 144, 20, 20, 120, 72},
+    {"2.5:1 shrink", 0, 0, 240, 140, 300, 20, 96, 56},
+    // 3:1 across but enlarged 1.67x down: outside the rule, which asks for 2:1 on both axes.
+    {"3:1 x 0.6", 0, 0, 240, 144, 400, 20, 80, 240},
 };
+// Both sides of the rule's both-axes shrink, as the host decides it (unitTapsAllowed): a 2.5:1 x
+// 2.5:1 layer takes the texture unit's taps on an 8-bit SDR canvas, a 3:1 x 0.6 layer exact ones.
+static void verifyRuleGeometries() {
+    if (!unitTapsFor(NV12, 240, 140, 96, 56) || !unitTapsFor(NV12, 480, 288, 192, 115))
+        throw std::runtime_error("a 2.5:1 x 2.5:1 layer must take the texture unit's taps");
+    if (unitTapsFor(NV12, 240, 144, 80, 240) || unitTapsFor(NV12, 480, 150, 160, 250))
+        throw std::runtime_error("a 3:1 x 0.6 layer must take exact taps");
+    if (unitTapsFor(NV12, 480, 288, 160, 96, false, true) || !unitTapsFor(NV12, 480, 288, 107, 64, false, true))
+        throw std::runtime_error("a linear_light layer must take exact taps at 3:1 and the texture unit's at 4.5:1");
+    std::printf("PASS texture-unit rule: 2.5:1 x 2.5:1 on the unit, 3:1 x 0.6 exact, linear light exact at 3:1\n");
+}
+
 static const Filter filters[] = {
     {"bilinear", AVP_RECT_FILTER_BILINEAR, 0.f},
     {"bicubic A=0", AVP_RECT_FILTER_BICUBIC, 0.f},
@@ -570,6 +585,8 @@ static const Geometry packed_geometries[] = {
     {"2.5:1 shrink", 0, 0, 480, 288, 4, 2, 192, 115},
     {"4.5:1 shrink, odd origin", 0, 0, 480, 288, 33, 5, 107, 64},
     {"10.67:1 shrink", 0, 0, 480, 288, 300, 100, 45, 27},
+    // 3:1 across but enlarged 1.67x down: outside the rule, which asks for 2:1 on both axes.
+    {"3:1 x 0.6", 0, 0, 480, 150, 300, 20, 160, 250},
 };
 // Which filter each geometry is meant for; every filter also runs on the others.
 static const Filter packed_filters[] = {
@@ -704,7 +721,7 @@ static void verifyPackedFilters(const Packed &src, bool blend, const Format &can
                                         [&](int p, int x, int y, int c, double &want) {
                                             return packedReference(layer, src, blend, linear, p, x, y, c, want);
                                         },
-                                        what, unitTapsFor(canvas_format, g.cw, g.ch, g.dw, g.dh, transfer != 2)
+                                        what, unitTapsFor(canvas_format, g.cw, g.ch, g.dw, g.dh, transfer != 2, linear_light)
                                                   ? hardware_tally[textured] : outside_tally[textured]);
                     else if (hardware.pixels != linear.pixels)
                         throw std::runtime_error(what + ": a filtering texture changed a layer that must draw exact texels");
@@ -849,8 +866,10 @@ static void verifyAffinePacked(const Packed &src, bool blend, const Format &canv
                 Canvas hardware(canvas_format, 512, 288);
                 hardware.transfer = transfer;
                 hardware.draw(composite_planes_affine, {layer(textured, true)});
-                // A transformed layer's shrink is its footprint, as the host asks unitTapsAllowed.
-                const bool in_rule = avp::mixer::unitTapsAllowed(canvas_format.depth, transfer != 2, exact.footprint[0][0],
+                // A transformed layer's shrink is its footprint, as the host asks unitTapsAllowed, and a
+                // rotated one stays exact (axisAligned).
+                const bool in_rule = avp::mixer::axisAligned(exact.m[0]) &&
+                                     avp::mixer::unitTapsAllowed(canvas_format.depth, transfer != 2, exact.footprint[0][0],
                                                                  exact.footprint[0][1]);
                 if (unit_filters)
                     compareHardware(hardware, linear, reference, what, in_rule ? hardware_tally[textured] : outside_tally[textured]);
@@ -1103,6 +1122,7 @@ int main(int argc, char **argv) {
         check(cuCtxSetCurrent(context), "set context");
         std::mt19937 rng(20261005);
         if (!timing_only) {
+            verifyRuleGeometries();
             CUdeviceptr key = 0;
             std::vector<unsigned char> rgba(32 * 32 * 4);
             for (auto &value : rgba) value = static_cast<unsigned char>(rng());
