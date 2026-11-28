@@ -15,6 +15,7 @@ const { chromium } = require('playwright');
     // The live show's own aux buses (Program preview and Multiviewer) and a Janus API for extra ones.
     const ownAux = [{id: 'mv', label: 'Program preview', full_rate: false}, {id: 'mv2', label: 'Multiviewer', full_rate: false}];
     let auxStatus = {aux_buses: ownAux, janus_api: true};
+    let demoStatus = {};   // status.demos: the fixed demo shows the page offers
     page.on('pageerror', error => errors.push(error.message));
     const html = fs.readFileSync(path.join(__dirname, '../../demos/mixer/setup.html'), 'utf8');
     // The status carries the instance's profile as webui.py serves it: the limits asserted below are tesla_t4's.
@@ -38,7 +39,7 @@ const { chromium } = require('playwright');
           if (rejectApply) return route.fulfill({status: 400, json: {error: 'Rejected by fixture'}});
         }
         return route.fulfill({json: {phase, message: 'Ready', settings: initialSettings,
-          instance_type: instanceType, profile: profiles[instanceType], ...auxStatus}});
+          instance_type: instanceType, profile: profiles[instanceType], ...auxStatus, ...demoStatus}});
       }
       return route.fulfill({contentType: 'text/html', body: html});
     });
@@ -506,6 +507,26 @@ const { chromium } = require('playwright');
     assert.equal(keyed.weights.reduce((a,b)=>a+b,0),keyed.source_count);
     await reset({...low,weights:low.weights.slice(0,9)});
     assert.deepEqual((await apply()).weights,low.weights);
+    // The alpha DSK demo: a button loads its preset, the fixed show's controls lock, the setting
+    // round-trips, and Generic show returns to the counts on the page.
+    const alphaPreset = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c',
+      'import json\nfrom demos.mixer.setup_runtime import alpha_dsk_preset\nprint(json.dumps(alpha_dsk_preset()))'],
+      {cwd: path.join(__dirname, '../..')}));
+    demoStatus = {demos: {alpha_dsk: {label: 'Alpha DSK demo', settings: alphaPreset}}};
+    await reset(low);
+    assert.equal(await page.locator('#show-line').textContent(), '');
+    await page.locator('#demo-buttons button', {hasText: 'Alpha DSK demo'}).click();
+    assert.match(await text('show-line'), /^Show: Alpha DSK demo · sources, scenes and keys are fixed/);
+    assert.equal(await sources.isDisabled(), true);
+    assert.equal(await page.locator('#dsk-add').isDisabled(), true);
+    const demo = await apply();
+    assert.deepEqual([demo.show, demo.weights[0], demo.clean_feed, demo.orientation, demo.bit_depth],
+                     ['alpha_dsk', 6, true, 'landscape', 8]);
+    await reset(demo);   // a saved demo setup loads as the demo
+    assert.equal(await page.locator('#demo-buttons button[data-show="alpha_dsk"]').getAttribute('aria-pressed'), 'true');
+    await page.locator('#demo-buttons button', {hasText: 'Generic show'}).click();
+    assert.equal(await sources.isDisabled(), false);
+    assert.equal((await apply()).show, 'generic');
     assert.deepEqual(errors, []);
     console.log('PASS: Balanced source counts, the maximum total, per-output encodes, NVENC budget and extra aux outputs');
   } finally {

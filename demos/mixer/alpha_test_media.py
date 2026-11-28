@@ -49,7 +49,9 @@ def _font(size):
                  "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
         if Path(path).exists():
             return ImageFont.truetype(path, size)
-    return ImageFont.load_default()
+    # Pillow's own scalable font (10.1 and later), so a host or image without these fonts still
+    # draws captions at the size asked for rather than in the 11-px bitmap font.
+    return ImageFont.load_default(size)
 
 
 def _bars():
@@ -113,16 +115,18 @@ def _run(cmd, **kw):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **kw)
 
 
-def master(ffmpeg, out, pattern, frames):
-    """The lossless straight-RGBA source every format is encoded from."""
+def master(ffmpeg, out, pattern, frames, *, size=(W, H), fps=FPS, draw=None):
+    """The lossless straight-RGBA source every format is encoded from: `frames` pictures of `size`
+    from `draw(n)` (an HxWx4 uint8 array; by default this module's `pattern`), at `fps`."""
+    draw = draw or (lambda n: frame(pattern, n, frames))
     path = out / "master" / f"{pattern}.mkv"
     path.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.Popen([ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}",
-                             "-r", str(FPS), "-i", "-", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgra", str(path)],
+    proc = subprocess.Popen([ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{size[0]}x{size[1]}",
+                             "-r", str(fps), "-i", "-", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgra", str(path)],
                             stdin=subprocess.PIPE)
     assert proc.stdin is not None
     for n in range(frames):
-        proc.stdin.write(frame(pattern, n, frames).tobytes())
+        proc.stdin.write(np.ascontiguousarray(draw(n)).tobytes())
     proc.stdin.close()
     if proc.wait():
         raise RuntimeError(f"ffv1 master of {pattern} failed")
@@ -134,6 +138,10 @@ def master(ffmpeg, out, pattern, frames):
 FORMATS = {
     "prores4444":    ("prores_ks", ".mov", ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16"]),
     "prores4444xq":  ("prores_ks", ".mov", ["-c:v", "prores_ks", "-profile:v", "4444xq", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16"]),
+    # 12-bit input: FFmpeg's prores_ks takes 10-bit pictures only (FFmpeg 7), so writable() skips
+    # these where the encoder lists no yuva444p12le instead of writing a 10-bit file under the name.
+    "prores4444_12": ("prores_ks", ".mov", ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p12le", "-alpha_bits", "16"]),
+    "prores4444xq_12": ("prores_ks", ".mov", ["-c:v", "prores_ks", "-profile:v", "4444xq", "-pix_fmt", "yuva444p12le", "-alpha_bits", "16"]),
     "qtrle":         ("qtrle", ".mov", ["-c:v", "qtrle", "-pix_fmt", "argb"]),
     "png_mov":       ("png", ".mov", ["-c:v", "png", "-pix_fmt", "rgba"]),
     "cineform":      ("cfhd", ".mov", ["-c:v", "cfhd", "-pix_fmt", "gbrap12le"]),
@@ -171,25 +179,61 @@ def render_key_fill(ffmpeg, src, path, part, have):
     _run([ffmpeg, "-y", "-v", "error", "-i", str(src), "-vf", KEY_FILL_FILTERS[part], *key_fill_codec(have)[0], str(path)])
 
 
+def encode(ffmpeg, src, path, name):
+    """Master `src` as format `name` at `path`. An image sequence's `path` is its directory;
+    `name` key_fill:fill and key_fill:key are the two files of a key and fill pair."""
+    if name.startswith("key_fill:"):
+        render_key_fill(ffmpeg, src, path, name.split(":")[1], encoders(ffmpeg))
+        return
+    if "%" in FORMATS[name][1]:
+        path.mkdir()
+        path = path / Path(FORMATS[name][1]).name
+    _run([ffmpeg, "-y", "-v", "error", "-i", str(src), *FORMATS[name][2], str(path)])
+
+
 def render_one(ffmpeg, path, name, pattern, seconds):
     """One file of format `name` showing `pattern`, written to `path`: for a caller that wants a
-    single clip (the demo's Setup makes its alpha clips with it) and not the whole matrix. An image
-    sequence's `path` is its directory; `name` key_fill:fill and key_fill:key are the two files of
-    a key and fill pair."""
+    single clip (the demo's Setup makes its alpha clips with it) and not the whole matrix."""
     with tempfile.TemporaryDirectory(dir=path.parent) as work:
-        src = master(ffmpeg, Path(work), pattern, max(1, round(seconds * FPS)))
-        if name.startswith("key_fill:"):
-            render_key_fill(ffmpeg, src, path, name.split(":")[1], encoders(ffmpeg))
-            return
-        if "%" in FORMATS[name][1]:
-            path.mkdir()
-            path = path / Path(FORMATS[name][1]).name
-        _run([ffmpeg, "-y", "-v", "error", "-i", str(src), *FORMATS[name][2], str(path)])
+        encode(ffmpeg, master(ffmpeg, Path(work), pattern, max(1, round(seconds * FPS))), path, name)
+
+
+def _listing(ffmpeg, what):
+    """The names in `ffmpeg -encoders` or `-decoders`; none when this FFmpeg cannot be run."""
+    try:
+        out = subprocess.run([ffmpeg, "-hide_banner", f"-{what}"], capture_output=True, text=True).stdout
+    except OSError:
+        return set()
+    return {line.split()[1] for line in out.splitlines()[10:] if len(line.split()) > 1}
 
 
 def encoders(ffmpeg):
-    out = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
-    return {line.split()[1] for line in out.splitlines()[10:] if len(line.split()) > 1}
+    return _listing(ffmpeg, "encoders")
+
+
+def decoders(ffmpeg):
+    return _listing(ffmpeg, "decoders")
+
+
+def pix_fmts(ffmpeg, encoder):
+    """The pixel formats `encoder` takes, empty when it does not say (most image encoders)."""
+    out = subprocess.run([ffmpeg, "-hide_banner", "-h", f"encoder={encoder}"], capture_output=True, text=True).stdout
+    line = next((line for line in out.splitlines() if "Supported pixel formats:" in line), "")
+    return set(line.split(":", 1)[1].split()) if line else set()
+
+
+def writable(ffmpeg):
+    """The FORMATS this FFmpeg writes: its encoder is there and takes the row's -pix_fmt."""
+    have, taken, names = encoders(ffmpeg), {}, set()
+    for name, (encoder, _, opts) in FORMATS.items():
+        if encoder not in have:
+            continue
+        wanted = opts[opts.index("-pix_fmt") + 1] if "-pix_fmt" in opts else None
+        if encoder not in taken:
+            taken[encoder] = pix_fmts(ffmpeg, encoder)
+        if wanted is None or not taken[encoder] or wanted in taken[encoder]:
+            names.add(name)
+    return names
 
 
 def main():
@@ -201,7 +245,7 @@ def main():
     args = ap.parse_args()
     frames = max(1, round(args.seconds * FPS))
     have = encoders(args.ffmpeg)
-    skipped = sorted({name for name, (enc, _, _) in FORMATS.items() if enc not in have})
+    skipped = sorted(set(FORMATS) - writable(args.ffmpeg))
     for pattern in args.patterns.split(","):
         src = master(args.ffmpeg, args.out, pattern, frames)
         for name, (_, suffix, opts) in FORMATS.items():
@@ -216,7 +260,7 @@ def main():
             render_key_fill(args.ffmpeg, src, kf / f"{pattern}_{part}{key_fill_codec(have)[1]}", part, have)
         print(f"{pattern}: done")
     if skipped:
-        print("skipped (encoder missing in this ffmpeg):", ", ".join(skipped))
+        print("skipped (encoder or its pixel format missing in this ffmpeg):", ", ".join(skipped))
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ from .audio_gain import AudioGainController, register_audio_gain_commands
 from .dmabuf_inputs import (BrowserStartupUnsettled, dmabuf_cuda_input_nodes, open_windows, paint_windows,
                             refresh_windows, rest_request, wait_for_sockets)
 from .dsk import DownstreamKeyer, register_dsk_commands
-from .inputs import build_input, build_v210_input, build_raw420_input
+from .inputs import ALPHA_CODEC_MAP, build_input, build_v210_input, build_raw420_input
 from .janus import (DEFAULT_KEYFRAME_MIN_INTERVAL_MS, JANUS_KEYFRAME_NODE, JanusVideoConfig,
                     RtcpFeedbackGroup, add_nodes, build_janus_output, dpb_options, release_commands)
 from ..transform import transform_output, transform_params
@@ -1161,6 +1161,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                     # VP8/VP9 alpha needs libvpx (alpha.decoder_params: inputs.ALPHA_CODEC_MAP).
                     decoder_params={**_decoder_params(source, cfg),
                                     **({"hwaccel_only_for_codecs": []} if source.alpha and not key_fill or ndi else {}),
+                                    **({"codec_map": ALPHA_CODEC_MAP} if alpha_decoder else {}),
                                     **alpha_decoder},
                     decoded_ahead=(alpha_inputs.decoded_ahead(source, cfg, alpha_decoder) if alpha_decoder
                                    else cfg.decoded_frames_ahead),

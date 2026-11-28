@@ -21,9 +21,11 @@ NumPy and FFmpeg with NVENC. `--runtime-media-dir /media` writes container paths
 | `layouts` | Layout names and relative shares of scenes |
 | `seed` | Reproduces scene selection and geometry |
 | `canvas` | Dimensions, rate, format and color; see [config](config.md#canvas) |
-| `generation` | `seconds` (default 2), optional source `width` and `height` |
+| `generation` | `seconds` (default 2), optional source `width` and `height`; `short` (alpha DSK demo): quarter-length graphics loops |
 | `alpha_background` | Allocated video source used behind transparent pages |
 | `renditions`, `clean_rendition`, `aux_buses`, `dsk` | Output/key settings copied into the show |
+| `show` | `"alpha_dsk"`: the [alpha DSK demo](../../mixer_alpha/README.md)'s fixed scenes and keys over six cameras of the `sdr420` input; omitted, the generic show of the counts above |
+| `scene_edits` | Per scene id, edits the web UI's Scene card saves through Setup and the planner applies before the show is parsed: `flatten` (true/false), `nested` (`[{"id", "source": <scene id>, "place": "full" \| "pip_top_right" \| "pip_bottom_left"}]`, scenes added as items) and `removed` (item ids). An edit of a scene the show no longer has is dropped |
 | `browser_frame_queue` | Ordinary capture's outstanding-frame limit: 1–9, default 9. Formerly `browser_ring_size`, still read. See [configuration](config.md) |
 
 Largest-remainder rounding makes the weighted allocations sum to the total;

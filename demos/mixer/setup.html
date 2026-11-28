@@ -88,6 +88,7 @@ summary { cursor: pointer; }
 <span id="preset-buttons" style="display:contents"></span>
 <p id="preset-memory" class="hint"></p>
 </div>
+<div id="demo-shows" hidden><span id="demo-buttons" style="display:contents"></span><p id="show-line" class="hint"></p></div>
 <div class="fields">
 <span id="canvas-controls" style="display:contents"></span>
 <label>Unique sources<input id="sources" type="number" min="1" step="1" value="16"></label>
@@ -197,6 +198,8 @@ const dskKeys=()=>[...document.querySelectorAll('#dsk-rows .dsk-row')].map(r=>({
 // The instance's measured limits (instance_profiles.py) arrive with the setup status; the page
 // applies them as setup_runtime.py does and computes nothing before they arrive.
 let desktop=null, profile=null, instanceType='', auxBuses=[], janusApi=false, extraLimit=0;
+// The show the settings build: "generic" (of the counts on this page) or a fixed demo show from status.demos.
+let show='generic', demos={};
 // One {codec, preset, bitrate_kbps} per encoded output, by output id: the last valid one of every output
 // shown or loaded. A new one, or every one after Defaults, takes the profile's default
 // (nvenc.defaults), an aux bus, own or extra, its "aux".
@@ -417,7 +420,8 @@ function update(){
  $('mxl-generated').hidden=!mxlLimit();$('ndi-generated').hidden=!ndiLimit();
  $('count-sdr420').parentElement.querySelector('small').textContent=`${profile.generated_decode?.codec==='hevc'?'HEVC':'H.264'} patterns · NVDEC`;
  // Outputs: the clean feed's row only while it is on, its encode counted either way.
- const clean=$('clean-feed').checked&&(dskPages().length>0||dskKeys().length>0),outputs=encodeOutputs(rate(),tenBit);
+ // A demo show has keys of its own.
+ const clean=$('clean-feed').checked&&(show!=='generic'||dskPages().length>0||dskKeys().length>0),outputs=encodeOutputs(rate(),tenBit);
  outputs.forEach(o=>{encodes[o.id]??=defaultEncode(o.id);encodes[o.id].codec??=defaultEncode(o.id).codec;});
  if(tenBit&&encodes.hdr.codec!=='hevc_nvenc')throw Error('Program HLG requires H.265 (Main10).');
  const shown=outputs.filter(o=>o.id!=='sdr_clean'||clean),rows=shown.map(encodeRow);
@@ -464,7 +468,7 @@ function update(){
  const portrait=$('orientation').value==='portrait',width=portrait?sourceHeight:sourceWidth,height=portrait?sourceWidth:sourceHeight;
  currentSettings={orientation:$('orientation').value,fps:rateSetting(rate()),source_count:sourceCount,scene_count:sceneCount,layout:$('layout').value,
    bit_depth,chroma,weights:counts,encodes,dsk:dskPages(),dsk_keys:dskKeys(),clean_feed:clean,extra_aux:extra?integer('extra-aux',0,extraLimit):0,source_thumbnails:$('source-thumbnails').checked,
-   browser_motion:$('browser-motion').value,decode_mix:decodeMix,alpha_format:$('alpha-format').value,keyed_scenes:keyedScenes()};
+  browser_motion:$('browser-motion').value,decode_mix:decodeMix,alpha_format:$('alpha-format').value,keyed_scenes:keyedScenes(),show};
  $('allocation').replaceChildren(...sourceGroups.flatMap(([,indices])=>indices).map(i=>{const span=document.createElement('span');span.style.width=`${100*counts[i]/sourceCount}%`;span.style.background=types[i].color;return span}));
  $('allocation-note').textContent=`${sourceCount} independent inputs. NVDEC: ${counts[0]+counts[1]}/${nvdecLimit(fps)} combined SDR + HDR. Upload: ${counts[5]+2*counts[6]+counts[7]}/${rawUploadUnits(fps)} units (NV12 = 1, P010 = 2${mxlLimit()?', MXL = 1':''}). Capacity depends on codec and content.`;
  $('canvas-label').textContent=`${width} × ${height} · ${label} fps · ${portrait?'portrait':'landscape'}`;
@@ -485,7 +489,9 @@ function update(){
 }
 function setBusy(value){
  busy=value||submitting;
- document.querySelectorAll('.fields input,.fields select,.toggles input,.source input,#encodes select,#encodes input,#desktop-presets button').forEach(el=>el.disabled=busy);
+ document.querySelectorAll('.fields input,.fields select,.toggles input,.source input,#encodes select,#encodes input,#desktop-presets button,#demo-shows button').forEach(el=>el.disabled=busy);
+ // A demo show fixes its sources, scenes and keys: only the rate, outputs, clean feed and AUX apply.
+ if(show!=='generic')document.querySelectorAll('#orientation,#mode,#sources,#scenes,#layout,.source input,#dsk-pages input,#dsk-combo,#dsk-rows select,#dsk-rows input,#dsk-rows button,#dsk-add,#browser-motion,#alpha-format').forEach(el=>el.disabled=true);
  if($('extra-aux'))$('extra-aux').disabled=busy||!extraLimit;
  encodeRows.get('hdr')?.querySelector('.codec').setAttribute('disabled','');
  $('output-defaults').disabled=busy||atDefaults;
@@ -510,9 +516,20 @@ function loadKeyed(k={}){
  }
  $('keyed-sources').value=Array.isArray(k.sources)?'refs':k.sources??'all';
 }
+function showDemos(){
+ $('demo-shows').hidden=!Object.keys(demos).length;
+ $('demo-buttons').replaceChildren(...Object.entries(demos).map(([id,demo])=>{
+  const button=document.createElement('button');button.type='button';button.dataset.show=id;
+  button.textContent=demo.label;button.setAttribute('aria-pressed',String(show===id));
+  button.onclick=()=>{loadSettings(demo.settings);update();};return button;}),
+  ...(show==='generic'?[]:[Object.assign(document.createElement('button'),{type:'button',textContent:'Generic show',
+   onclick:()=>{loadSettings({...(currentSettings??{}),show:'generic'});update();}})]));
+ $('show-line').textContent=show==='generic'?'':`Show: ${demos[show]?.label??show} · sources, scenes and keys are fixed; the frame rate, outputs, clean feed and extra AUX still apply.`;
+}
 function loadSettings(s){
  loadKeyed(s.keyed_scenes);
  const depth=s.bit_depth??10;
+ show=s.show??'generic';showDemos();
  $('browser-motion').value=s.browser_motion??'static';$('alpha-format').value=s.alpha_format??'prores4444';
  $('mode').value=`${depth}:${s.chroma??(depth===8?'420':'422')}`;
  for(const [id,key] of Object.entries({orientation:'orientation',fps:'fps',scenes:'scene_count',layout:'layout'}))if(s[key]!==undefined)$(id).value=s[key];
@@ -539,7 +556,7 @@ async function refresh(){
   online=true;profile=status.profile;instanceType=status.instance_type;auxBuses=status.aux_buses;janusApi=status.janus_api;
   const settled=!['preparing','starting'].includes(status.phase);
   if(!loaded&&settled){
-   desktop=status.desktop;
+   desktop=status.desktop;demos=status.demos??{};showDemos();
    if(desktop){
     $('desktop-presets').hidden=false;
     $('preset-buttons').replaceChildren(...Object.entries(desktop.presets).map(([n,preset])=>{

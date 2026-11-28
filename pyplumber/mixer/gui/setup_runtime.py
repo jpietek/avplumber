@@ -195,7 +195,8 @@ class SetupRuntime:
                 self.phase, self.message = "error", f"Mixer exited ({self.process.returncode}). Apply to retry."
             return dict(phase=self.phase, message=" ".join(filter(None, (self.message, self.janus_error))),
                         settings=self.settings, revision=self.revision, instance_type=self.instance_type,
-                        profile=self.profile, aux_buses=self.aux_buses, janus_api=bool(self.janus_api))
+                        profile=self.profile, aux_buses=self.aux_buses, janus_api=bool(self.janus_api),
+                        scene_edits=self.scene_edits())
 
     def _status(self, phase, message):
         with self.lock:
@@ -356,6 +357,48 @@ class SetupRuntime:
                 if bus is not None and any(bus.get(k) != v for k, v in fields.items()):
                     bus.update(fields)
                     write_atomic(path, json.dumps(doc, indent=2) + "\n")
+
+    def edit_scene(self, scene_id, flatten=None, add=None, remove=None):
+        """Store an operator's edit of scene *scene_id* in the saved recipe's ``scene_edits``, which
+        the planner applies to the show (prepare_demo.apply_scene_edits): *flatten* (a boolean),
+        *add* ({"source": scene id, "place": ...}, another scene as an item of this one) or *remove*
+        (the id of an item added so). The edited show is planned first; a show the mixer would
+        refuse (a cycle, a flattened scene inside a flattened one) raises its ConfigError and nothing
+        is saved. Flatten and the items of a scene are fixed while a show runs: the edit applies when
+        the show reloads (apply() with no settings). Returns the scene's stored edits."""
+        with self.lock:
+            self._check_idle()
+            if not self.recipe_path.exists():
+                raise ValueError("Scene edits need a show made by Setup: apply a setup first")
+            recipe = json.loads(self.recipe_path.read_text())
+            edits = dict(recipe.get("scene_edits", {}))
+            edit = {k: list(v) if isinstance(v, list) else v for k, v in edits.get(scene_id, {}).items()}
+            if flatten is not None:
+                edit["flatten"] = flatten
+            if add is not None:
+                if not isinstance(add, dict) or not isinstance(add.get("source"), str):
+                    raise ValueError("add must be {source: a scene id, place}")
+                taken, n = {nested["id"] for nested in edit.get("nested", [])}, 0
+                while (item := f"scene_{add['source']}" + (f"_{n}" if n else "")) in taken:
+                    n += 1
+                edit["nested"] = [*edit.get("nested", []), {"id": item, "source": add["source"], "place": add.get("place", "")}]
+            if remove is not None:
+                nested = edit.get("nested", [])
+                if any(n["id"] == remove for n in nested):
+                    edit["nested"] = [n for n in nested if n["id"] != remove]
+                else:
+                    edit["removed"] = list(dict.fromkeys([*edit.get("removed", []), remove]))
+            edits[scene_id] = {k: v for k, v in edit.items() if v not in ([], None)}
+            candidate = {**recipe, "scene_edits": edits}
+            self.plan(candidate)   # raises the parser's error, which names the scenes on its path
+            write_atomic(self.recipe_path, json.dumps(candidate, indent=2) + "\n")
+            return edits[scene_id]
+
+    def scene_edits(self):
+        """The saved recipe's scene edits: what the show has after its next reload."""
+        with suppress(OSError, ValueError):
+            return json.loads(self.recipe_path.read_text()).get("scene_edits", {})
+        return {}
 
     # Beside the show's settings, not in them: an Apply rewrites the show file.
     def source_banks(self):

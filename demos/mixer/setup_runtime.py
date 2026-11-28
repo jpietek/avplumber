@@ -52,12 +52,24 @@ class SetupSettings(TypedDict):
     decode_mix: str
     source_thumbnails: bool
     alpha_format: str
+    show: str   # SHOWS: the generic show of the counts above, or a fixed demo show
 
 
 DEFAULT_SETTINGS = SetupSettings(orientation="portrait", fps=60, bit_depth=10, chroma="422",
                                  source_count=16, scene_count=32, layout="balanced", keyed_scenes=dict(DEFAULT_KEYED), weights=[8, 4, 2, 0, 2, 0, 0, 0, 0, 0],
                                  encodes={}, dsk=[], dsk_keys=[], clean_feed=False, extra_aux=0, browser_motion="static",
-                                 decode_mix="profile", source_thumbnails=False, alpha_format="prores4444")
+                                 decode_mix="profile", source_thumbnails=False, alpha_format="prores4444",
+                                 show="generic")
+# "alpha_dsk": demos/mixer_alpha, whose sources, scenes and keys are fixed; the canvas rate, encodes,
+# clean feed, extra AUX and thumbnails still come from these settings.
+SHOWS = ("generic", "alpha_dsk")
+
+
+def alpha_dsk_preset(profile=None):
+    """The alpha DSK demo's settings: landscape 1080p25 SDR 4:2:0, six decoded camera clips, clean feed on."""
+    return {**DEFAULT_SETTINGS, "orientation": "landscape", "fps": 25, "bit_depth": 8, "chroma": "420",
+            "source_count": 6, "scene_count": 1, "layout": "fullscreen", "weights": [6, *[0] * (len(SOURCE_TYPES) - 1)],
+            "clean_feed": True, "show": "alpha_dsk"}
 # The source types a show is mixed of, by their index in "weights". The table is fixed: a new type
 # is appended, and saved settings with fewer weights have none of the later types.
 SOURCE_TYPES = ("sdr420", "hlg420", "hlg422", "sdr422", "browser", "sdr420_raw", "hlg420_raw", "sdr_mxl", "sdr_ndi",
@@ -146,7 +158,7 @@ def current_settings(profile, settings):
     encodes = {o: {"codec": "hevc_nvenc" if o == "hdr" else "h264_nvenc", **e} if isinstance(e, dict) else e
                for o, e in encodes.items()}
     return {"extra_aux": 0, "browser_motion": "static", "decode_mix": "profile", "source_thumbnails": False, "dsk_keys": [],
-            "alpha_format": DEFAULT_SETTINGS["alpha_format"], "keyed_scenes": dict(DEFAULT_KEYED),
+            "alpha_format": DEFAULT_SETTINGS["alpha_format"], "keyed_scenes": dict(DEFAULT_KEYED), "show": "generic",
             **{k: v for k, v in settings.items() if k not in ("browser_frame_queue", "browser_ring_size", "bitrate_kbps")},
             "encodes": encodes, **({"weights": [*weights, *[0] * (len(SOURCE_TYPES) - len(weights))]}
                                    if isinstance(weights, list) and 7 <= len(weights) < len(SOURCE_TYPES) else {})}
@@ -221,8 +233,18 @@ def recipe_for(profile, settings):
                 if key == "fps" else settings[key] not in choices or key == "bit_depth" and type(settings[key]) is not int):
             raise ValueError(f"Unsupported {key}")
     dsk = settings["dsk"]
-    # Only the pages are sources of their own; the rows key sources the show has anyway.
-    validate_dsk(dsk, settings["clean_feed"], settings["dsk_keys"])
+    if settings["show"] not in SHOWS:
+        raise ValueError(f"show must be one of {', '.join(SHOWS)}")
+    alpha_dsk = settings["show"] == "alpha_dsk"
+    if alpha_dsk and (settings["orientation"], settings["bit_depth"], settings["chroma"]) != ("landscape", 8, "420"):
+        raise ValueError("The alpha DSK demo runs on a landscape 8-bit 4:2:0 SDR canvas: its graphics are SDR and laid out for 16:9")
+    if alpha_dsk and (dsk or settings["dsk_keys"] or settings["weights"][0] < 6):
+        raise ValueError("The alpha DSK demo has its own keys (no pages or key rows) and needs six decoded SDR 4:2:0 sources")
+    # Only the pages are sources of their own; the rows key sources the show has anyway. The alpha
+    # DSK demo's clean feed has the demo's own keys.
+    if alpha_dsk and not isinstance(settings["clean_feed"], bool):
+        raise ValueError("clean_feed must be a boolean")
+    validate_dsk(dsk, False if alpha_dsk else settings["clean_feed"], settings["dsk_keys"])
     validate_keyed(settings["keyed_scenes"])
     # Key pages are sources too: they take their share of the same budget. A show above the
     # limit of its rate and canvas is scaled down to it, not refused: switching 110 SDR inputs
@@ -351,7 +373,17 @@ def recipe_for(profile, settings):
                                        "profile": "high"}
     recipe["setup"] = settings
     recipe["layouts"] = layouts
+    if alpha_dsk:
+        recipe["show"] = "alpha_dsk"
     return recipe
+
+
+def planner(recipe):
+    """The planner of the recipe's show: prepare_demo.plan, or the alpha DSK demo's."""
+    if recipe.get("show") == "alpha_dsk":
+        from demos.mixer_alpha import prepare_demo as alpha_demo   # Pillow: only this show draws graphics
+        return alpha_demo.plan
+    return prepare_demo.plan
 
 
 
@@ -439,6 +471,8 @@ class SetupRuntime(BaseSetupRuntime):
         status = super().status()
         if self.desktop:
             status["desktop"] = self.desktop
+        # Fixed demo shows the page offers on every instance type, with the settings that load them.
+        status["demos"] = {"alpha_dsk": {"label": "Alpha DSK demo", "settings": alpha_dsk_preset(self.profile)}}
         return status
 
     def _start(self, config):
@@ -516,13 +550,19 @@ class SetupRuntime(BaseSetupRuntime):
         return current_settings(self.profile, settings)
 
     def make_recipe(self, settings):
-        return recipe_for(self.profile, settings)
+        recipe = recipe_for(self.profile, settings)
+        # The operator's scene edits (web UI) stay with the same show across an Apply.
+        with suppress(OSError, ValueError):
+            stored = json.loads(self.recipe_path.read_text())
+            if stored.get("show", "generic") == recipe.get("show", "generic") and stored.get("scene_edits"):
+                recipe["scene_edits"] = stored["scene_edits"]
+        return recipe
 
     def plan(self, recipe):
-        return prepare_demo.plan(recipe, self.media_dir)
+        return planner(recipe)(recipe, self.media_dir)
 
     def prepare(self, recipe, progress):
-        return prepare_demo.prepare(recipe, self.media_dir, progress=progress)
+        return prepare_demo.prepare(recipe, self.media_dir, progress=progress, planner=planner(recipe))
 
     def page(self):
         return (DEMO_DIR / "setup.html").read_bytes()

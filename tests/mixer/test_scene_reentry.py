@@ -251,3 +251,21 @@ def test_a_flattened_scene_reached_through_an_inline_child_is_drawn_every_tick(n
         assert "consumers" not in app.avp.nodes["mixer_flat_pack"]
         if extra:
             assert app.avp.nodes["dsk_comp"]["demand_inputs"] == []
+
+
+def test_scene_info_names_labels_descriptions_flatten_and_nesting_only_where_there_are_any():
+    """What a control surface shows about a scene: its words, its flatten (and the keys that force
+    it on), the scenes it draws and those it is drawn in. Plain scenes add nothing to the settings."""
+    plain = {"id": "plain", "items": [FULL]}
+    cfg = mixer_config.parse(doc(plain, {**STUDIO, "label": "Studio", "description": "Camera, monitor, pack"},
+                                 {**PACK, "flatten": True}, TWO,
+                                 dsk={"keys": [{"id": "gfx", "source": "pack"}]}))
+    info = cfg.settings()["scene_info"]
+    assert "plain" not in info
+    assert info["studio"] == {"label": "Studio", "description": "Camera, monitor, pack",
+                              "uses": [{"scene": "two", "flattened": False}, {"scene": "pack", "flattened": True}]}
+    assert info["pack"] == {"flatten": True, "keyed_by": ["gfx"], "used_by": ["studio"]}
+    assert info["two"] == {"used_by": ["studio"]}
+    assert "scene_info" not in mixer_config.parse(doc(plain)).settings()
+    with pytest.raises(mixer_config.ConfigError, match="description"):
+        mixer_config.parse(doc({**plain, "description": 3}))
