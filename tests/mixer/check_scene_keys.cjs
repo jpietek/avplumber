@@ -82,6 +82,23 @@ function keyedShow() {
     await Promise.all([sent(), slider.press('ArrowLeft')]);
     assert.deepEqual(commands.splice(0), [{command: 'item', scene: 'alpha_overlay_247', item: 'bug', opacity: 0.95}]);
 
+    // A press on a slider that leaves its value as it was fires no change; its release still lets the card follow the
+    // buses, wherever the pointer is let go. Preview's lower third is at 100 %, its thumb at the right end, so a press
+    // there or past it keeps the value.
+    const followsPreview = (scene) => page.evaluate((scene) => {
+      state.status.pvw_scene = scene; renderSceneKeys();
+      return [...document.querySelectorAll('#skeys .skeyrow b')].map((b) => b.textContent);
+    }, scene);
+    for (const [scene, off] of [['alpha_overlay_100', 0], ['alpha_overlay_101', 200]]) {
+      const box = await page.locator('#skeys .pvw .skey input').first().boundingBox();
+      await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width - 2 + off, box.y + box.height / 2 - off);
+      await page.mouse.up();
+      assert.deepEqual(await followsPreview(scene), [`PVW · ${scene}`, 'PGM · alpha_overlay_247'], `released ${off}px off the thumb`);
+    }
+    assert.deepEqual(commands.splice(0), [], 'an unmoved slider sends nothing');
+
     const {state} = keyedShow();   // the same show, every key of Program's scene off: its tile dims
     state.scene_keys.scenes.alpha_overlay_247.forEach((k) => Object.assign(k, {on: false, level: 0}));
     await page.route('**/api/state', (route) => route.fulfill({json: state}));

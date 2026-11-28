@@ -1653,7 +1653,10 @@ $("skeys-rate").onclick = () => fps() && setSceneKeyRate((nextPreset(sceneKeyRat
 wheelSteps($("skeys-rate"), (n) => fps() && setSceneKeyRate(clampFrames(frames(sceneKeyRateNow()) + n) / fps()));
 $("skeys-rate").title = "What a scene key's switch fades over · click: next preset (cut, ¼ s, ½ s, 1 s) · wheel: a frame, with Shift: a second";
 // An opacity slider sends steps while it moves, the last one always; the card is not rebuilt under a held slider.
+// The hold ends with the pointer, not with `change`: change fires only for a new value, so a press released where it
+// started would keep the card frozen on old scenes. On the window, because a release off the slider goes elsewhere.
 let sliderHeld = false, opacityTimer = 0;
+for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => { sliderHeld = false; }, true);
 function sendOpacity(scene, item, opacity) {
   clearTimeout(opacityTimer);
   opacityTimer = setTimeout(() => command({command: "item", scene, item, opacity}), 60);
@@ -1696,7 +1699,6 @@ function sceneKeyBox(bus, scene, k, rate) {
   level.title = `${k.id || k.source} opacity ${level.value} %`;
   level.onpointerdown = () => { sliderHeld = true; };
   level.oninput = () => { level.title = `${k.id} opacity ${level.value} %`; sendOpacity(scene, k.id, Number(level.value) / 100); };
-  level.onchange = () => { sliderHeld = false; };
   box.append(take, level);
   return box;
 }
