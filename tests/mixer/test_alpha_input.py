@@ -148,8 +148,12 @@ def test_decode_threads_are_shared_out_between_the_shows_cpu_decoders():
     assert config.alpha_decode_threads(many.source("alpha7"), many.sources, cpus=2) == 8
     params = alpha.decoder_params(many.source("alpha0"), many, cpus=16)
     # WebM's VP8/VP9 alpha is read by libvpx alone: the codec map unless the source names a decoder.
+    # A clip is decoded into page-locked memory, which the GPU reads itself (host_to_cuda).
     assert params == {"hwaccel_only_for_codecs": [], "options": {"threads": 2, "thread_type": "frame+slice"},
-                      "codec_map": {"vp8": "libvpx", "vp9": "libvpx-vp9"}}
+                      "pinned_frames": True, "codec_map": {"vp8": "libvpx", "vp9": "libvpx-vp9"}}
+    # Not on the fallback chain, whose filter graph reads the frames on the CPU, nor a still's one picture.
+    assert "pinned_frames" not in alpha.decoder_params(many.source("alpha0"), many, cpus=16, native=False)
+    assert "pinned_frames" not in alpha.decoder_params(many.source("alpha6"), many, cpus=16)
     assert alpha.decoded_ahead(many.source("alpha0"), many, params) == 4
     vp9 = show({"path": "a.webm", "alpha": {"decoder": "libvpx-vp9"}})
     named = alpha.decoder_params(vp9.source("alpha0"), vp9, cpus=8)

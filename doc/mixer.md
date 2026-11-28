@@ -170,7 +170,7 @@ alpha: a scene item with `blend` draws it over what is beneath, and a downstream
 `Source.has_alpha` is the one predicate for it; nothing infers alpha from a source's kind.
 
 ```
-video     input -> [demux] -> dec_video (CPU, N threads) -> realtime -> host_to_cuda{storage: bgra}
+video     input -> [demux] -> dec_video (CPU, N threads, pinned_frames) -> realtime -> host_to_cuda{storage: bgra}
 sequence  input{image2, framerate: fps} -> as video
 still     input (read once) -> dec_video -> realtime -> host_to_cuda -> assume_video_format{ignore_eof} -> repeat_last_frame
 ndi       input{libndi_newtek, color_format: bgra} -> ... -> realtime -> host_to_cuda{storage: bgra}
@@ -182,13 +182,19 @@ key+fill  input (fill) -> [demux] -> dec_video (NVDEC) -> realtime -------------
 NVDEC decodes no alpha, so libavcodec decodes a file with alpha of its own (`alpha.layout`
 `native`: the video, sequence, still and fallback chains), on `alpha.decode_threads` frame and slice
 threads (4 unless the show's alpha clips would want more than the host's CPUs). The decoder's
-frames are not converted on the CPU: `host_to_cuda` copies their planes once, as they are, into
-page-locked memory, the device takes the block in one transfer, and one kernel
-(`src/nodes/hwaccel/alpha_convert.cu`) converts and premultiplies it there. No `format=`, swscale or
-`hwupload` filter is in that chain. The upload sits behind pacing, so frames that wait are host
-memory and a seek still reaches the decoder. Measured on an RTX 5080 for 1080p ProRes 4444
-(`yuva444p12le`, 16.6 MB a frame): the copy 2 to 3 ms of one core, the transfer 0.7 ms, the
-conversion 0.03 ms of GPU time.
+frames are neither converted nor copied on the CPU: a clip's decoder writes them into page-locked
+host memory (`dec_video`'s `pinned_frames`), the device reads their planes from there, and one
+kernel (`src/nodes/hwaccel/alpha_convert.cu`) converts and premultiplies them. No `format=`, swscale
+or `hwupload` filter is in that chain. The upload sits behind pacing, so frames that wait are host
+memory and a seek still reaches the decoder. Frames no decoder of ours allocates (a still's one
+picture, an NDI sender's, libvpx's pictures with alpha) are copied once into page-locked memory by
+`host_to_cuda` instead. Measured on an RTX 5080 with four 1080p25 ProRes 4444 clips on program
+(`yuva444p12le`, 16.6 MB a frame): an upload thread takes 0.2 to 0.35 % of a core and a frame is
+0.8 ms in the node (0.06 to 0.13 ms of it the conversion's GPU time); with the copy it took 6 to
+11.5 % of a core (4 ms a frame at 415 MB/s) and 5 ms in the node. The decoder's frames, as many as
+its threads and the queue behind it hold, are page-locked while the clip is in the show: about
+240 MiB for such a clip on 4 decode threads, 95 MiB for a 1080p `argb` or `rgba` one
+(`pinned_mib` in the upload node's `stats` is the whole show's).
 
 The kernel reads any layout that libavutil's pixel format descriptor expresses as "component c of
 pixel x is `depth` bits at byte `offset + x * step` of a plane": the host fills the reader from

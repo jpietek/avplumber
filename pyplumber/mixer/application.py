@@ -1140,9 +1140,11 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                 ndi = source.kind == "ndi"
                 if ndi:
                     live_inputs.append(f"input_{index}")
-                alpha_decoder = alpha_inputs.decoder_params(source, cfg) if source.cpu_decoded else {}
                 still = source.alpha and source.alpha_params.still
                 key_fill = alpha_inputs.is_key_fill(source)
+                # The pixel format that sends an alpha source to the fallback chain, None on the native one.
+                unread = alpha_inputs.fallback_layout(source) if source.alpha and not key_fill else None
+                alpha_decoder = alpha_inputs.decoder_params(source, cfg, native=unread is None) if source.cpu_decoded else {}
                 # One realtime team a source: its audio's, or a key and fill pair's two chains.
                 sync_team = (f"input_{index}_av_sync" if source.has_audio or ndi else
                              alpha_inputs.pair_team(index) if key_fill else None)
@@ -1195,7 +1197,6 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                     # premultiplied there (alpha.py): no CPU conversion and no filter graph. A
                     # sender's frames without alpha (UYVY, BGRX) become opaque. A file in a layout
                     # the conversion cannot read keeps the chain it had before: ALPHA_UPLOAD.
-                    unread = alpha_inputs.fallback_layout(source)
                     if unread is not None:
                         alpha_fallbacks[source.id] = unread
                         log.warning("alpha input %s: pixel format %s has no GPU conversion; it is converted on the CPU (%s)",

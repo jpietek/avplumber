@@ -121,14 +121,20 @@ PAIR_TOLERANCE_S = 0.004
 KEY_REALTIME = {"master": False}
 
 
-def decoder_params(source, cfg, cpus: Optional[int] = None) -> Dict[str, Any]:
+def decoder_params(source, cfg, cpus: Optional[int] = None, *, native: bool = True) -> Dict[str, Any]:
     """DecVideo parameters of an alpha video *source*: libavcodec on the CPU (NVDEC drops alpha),
     in the codec's own format, on several threads. One thread, which a GPU-decoded source gets,
-    does not keep up with 1080p50 ProRes 4444."""
+    does not keep up with 1080p50 ProRes 4444.
+
+    A clip on the *native* chain (not the fallback's filter graph) is decoded into page-locked
+    memory, which the GPU reads itself: copying every picture to such memory first was a tenth of
+    a core for a 1080p25 ProRes 4444 clip. Not a still's one picture."""
     spec = source.alpha_spec
     threads = 1 if spec.still else mixer_config.alpha_decode_threads(source, cfg.sources, cpus or os.cpu_count() or 1)
+    pinned = native and not spec.still
     # WebM's VP8/VP9 alpha is read by libvpx only (ALPHA_CODEC_MAP), unless the source names a decoder.
     return {"hwaccel_only_for_codecs": [], "options": {"threads": threads, "thread_type": "frame+slice"},
+            **({"pinned_frames": True} if pinned else {}),
             **({"codec_map": ALPHA_CODEC_MAP} if spec.decoder == "auto" else {"codec": spec.decoder})}
 
 
