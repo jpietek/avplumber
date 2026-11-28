@@ -32,6 +32,20 @@ class LayerFades {
     };
     std::map<std::string, Entry> entries_;
 
+    /// `f(entry or null, described off)` for each key of `layer`: its `fade_keys`, else its
+    /// `fade_key` with the layer's `off` (a layer with neither: no key, its own `off`).
+    template <class F> void forEachKey(const LayerSpec &layer, F &&f) const {
+        const auto find = [&](const std::string &key) {
+            const auto it = key.empty() ? entries_.end() : entries_.find(key);
+            return it == entries_.end() ? nullptr : &it->second;
+        };
+        if (layer.fade_keys.empty()) {
+            f(find(layer.fade_key), layer.off);
+            return;
+        }
+        for (const auto &ref : layer.fade_keys) f(find(ref.key), ref.off);
+    }
+
 public:
     // A node that draws shows a command on its next tick. One that was idle (a scene slot off
     // duty) first sees it whenever it draws again: past this many seconds the fade is taken to
@@ -87,18 +101,20 @@ public:
         }
     }
 
-    /// The level of `layer` now: its description's (`off`: 0, else 1) unless its key has a state.
+    /// The level of `layer` now: per key, its description's (`off`: 0, else 1) unless the key has
+    /// a state; the product over its keys (`fade_keys`: it is drawn inside a scene's named item).
     double level(const LayerSpec &layer) const {
-        const auto it = layer.fade_key.empty() ? entries_.end() : entries_.find(layer.fade_key);
-        return it != entries_.end() && it->second.fade ? it->second.level : layer.off ? 0. : 1.;
+        double level = 1;
+        forEachKey(layer, [&](const Entry *entry, bool off) { level *= entry && entry->fade ? entry->level : off ? 0. : 1.; });
+        return level;
     }
 
-    /// Each layer's opacity becomes description opacity x the key's opacity x its level. A layer
+    /// Each layer's opacity becomes description opacity x its keys' opacities x its level. A layer
     /// at 0 stays in the list (a move may still pair it); the caller leaves it out of the draw.
     void resolve(std::vector<LayerSpec> &layers) const {
         for (LayerSpec &layer : layers) {
-            const auto it = layer.fade_key.empty() ? entries_.end() : entries_.find(layer.fade_key);
-            const float opacity = it != entries_.end() && it->second.opacity ? *it->second.opacity : 1.f;
+            float opacity = 1.f;
+            forEachKey(layer, [&](const Entry *entry, bool) { opacity *= entry && entry->opacity ? *entry->opacity : 1.f; });
             layer.opacity = float(layer.opacity * opacity * level(layer));
         }
     }

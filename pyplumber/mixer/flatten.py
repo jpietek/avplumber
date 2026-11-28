@@ -17,7 +17,7 @@ import math
 from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 from . import config
-from .layer_model import item_bounds, item_layer
+from .layer_model import item_bounds
 
 # How deep flattened scenes may nest. One: a flattened scene's members are plain sources. Each
 # further level needs its own head start (flatten_lead_ms) and a start order.
@@ -94,26 +94,36 @@ def check_nesting(uses: Dict[str, Sequence[str]], flattened: Iterable[str], max_
 
 def content_bounds(items, canvas_w: int, canvas_h: int) -> config.Rect:
     """The even rectangle of the program canvas that holds every item: a flattened scene's own
-    canvas when it declares no size, so a lower third costs a lower third's memory and work."""
+    canvas when it declares no size, so a lower third costs a lower third's memory and work (and
+    where a scene drawn inline in another sits, scene_refs.Show.frame)."""
     boxes = [item_bounds(item) for item in items]
     x0 = max(0, math.floor(min(b[0] for b in boxes)) & ~1)
     y0 = max(0, math.floor(min(b[1] for b in boxes)) & ~1)
     x1 = min(canvas_w, (math.ceil(max(b[2] for b in boxes)) + 1) & ~1)
     y1 = min(canvas_h, (math.ceil(max(b[3] for b in boxes)) + 1) & ~1)
     if x1 <= x0 or y1 <= y0:
-        raise config.ConfigError("a flattened scene's items lie outside the canvas")
+        raise config.ConfigError("a flattened scene's (or a scene used in another's) items lie outside the canvas")
     return config.Rect(x0, y0, x1 - x0, y1 - y0)
 
 
-def derive(scene, *, size, canvas: Tuple[int, int], fps, latency_ms, level: int, built: bool) -> Flattened:
-    """What flattening *scene* (parsed, its items all of plain sources) means on this canvas."""
+def declared_size(size, where: str) -> Tuple[int, int]:
+    """A scene's `size` [width, height]: its own canvas when flattened or used in another scene."""
+    if (not isinstance(size, (list, tuple)) or len(size) != 2 or
+            any(not isinstance(v, int) or isinstance(v, bool) or v < 2 or v % 2 for v in size)):
+        raise config.ConfigError(f"{where}: size must be [width, height], both even")
+    return tuple(size)
+
+
+def derive(show, scene, *, size, canvas: Tuple[int, int], fps, latency_ms, level: int, built: bool) -> Flattened:
+    """What flattening *scene* (parsed; scenes it draws inline expanded by *show*, a
+    scene_refs.Show) means on this canvas. Its members are the sources of the expanded layers."""
+    from .scene_refs import expand
     where = f"flattened scene '{scene.id}'"
-    if any(item.debug for item in scene.items):
+    leaves = expand(show, scene, sized=False)
+    if any(leaf.layer.get("debug") for leaf in leaves):
         raise config.ConfigError(f"{where}: an item with debug needs a scene slot's overlay")
     if size is not None:
-        if (not isinstance(size, (list, tuple)) or len(size) != 2 or
-                any(not isinstance(v, int) or isinstance(v, bool) or v < 2 or v % 2 for v in size)):
-            raise config.ConfigError(f"{where}: size must be [width, height], both even")
+        size = declared_size(size, where)
         bounds = config.Rect(0, 0, size[0], size[1])
     else:
         bounds = content_bounds(scene.items, *canvas)
@@ -123,15 +133,16 @@ def derive(scene, *, size, canvas: Tuple[int, int], fps, latency_ms, level: int,
         raise config.ConfigError(
             f"{where}: its playout buffer would be {budget:.1f} ms, below one frame ({period:.1f} ms): raise "
             f"canvas.latency_ms (each nesting level takes {lead_ms(fps):.1f} ms of it at this canvas.fps)")
-    return Flattened(scene.id, bounds.w, bounds.h, (bounds.x, bounds.y), tuple(dict.fromkeys(i.source for i in scene.items)),
+    return Flattened(scene.id, bounds.w, bounds.h, (bounds.x, bounds.y), tuple(dict.fromkeys(leaf.source for leaf in leaves)),
                      budget, level, scene.label, scene.pin, built)
 
 
 def flat_layers(cfg, flat: Flattened) -> List[Dict[str, Any]]:
     """The flatten node's layers: the scene's items on its own canvas, each reading its member."""
+    from . import scene_refs
     scene = next(s for s in cfg.scenes if s.id == flat.id)
-    return [{**item_layer(cfg, item, z, scene_id=scene.id, origin=flat.origin), "input": flat.members.index(item.source)}
-            for z, item in enumerate(scene.items)]
+    return [{**leaf.layer, "input": flat.members.index(leaf.source)}
+            for leaf in scene_refs.expand(scene_refs.of(cfg), scene, origin=flat.origin)]
 
 
 def flat_status(avp, mixer, cfg, items) -> List[Dict[str, Any]]:

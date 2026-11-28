@@ -1149,6 +1149,47 @@ Full-canvas clips are cheapest kept as separate keys with occupancy (0.075 ms ag
 combo); a combo of them pays off when it is used more than once a tick (`bench_flatten.cu`: N uses,
 inline against flattened). L4 numbers are still to be measured; until then the budget assumes 3x.
 
+## Scenes inside scenes
+
+A scene item may name another scene (`demos/mixer/docs/config.md`, "Scenes inside scenes"). One
+module expands it, `pyplumber/mixer/scene_refs.py`, and every consumer of scene layers goes through
+it: the slots (`config.scene_layers`), flatten nodes (`flatten.flat_layers`), AUX and multiview
+cells, the pad counts (`alias_counts`) and the AUX z reserve. A child whose `flatten` is off is
+re-expressed as layers of the parent: no node, edge or kernel change, no added latency, and takes into the
+parent, its previews and its AUX cells are those of an ordinary scene with more layers. A flattened child is a source, one layer.
+
+**Placement.** The child's canvas (its `size`, or its items' bounds) is placed by the compositor's
+own rule (`place()`, mirrored in Python and pinned against the C++ by
+`tests/mixer/test_scene_refs.py`), so the inline and the flattened child land on the same pixels.
+Each child layer's box is scaled with its edges rounded separately, so abutting layers still abut;
+the parent's flips mirror the box and toggle the layer's flip; two rotations compose into one
+about the point both leave fixed, so no rounding is added for a turned layer. A layer that hangs off
+the child's canvas is trimmed by its box and source crop (a fractional crop takes the affine
+entry). What layers cannot draw (a shear; a turned layer cut by the canvas edge) is refused with
+`"flatten": true` as the remedy, never flattened behind the operator's back.
+
+**Control.** A layer answers to every named item on its way down. One key keeps the plain
+`fade_key`/`off`; two or more go in `fade_keys` (`[{"key", "off"?}]`, outermost first), each with
+its own described state, and `layer_fades.hpp` multiplies their levels and opacities. One `off`
+per layer cannot say "parent on, child off" once either is commanded. Like `fade_key`, `fade_keys`
+is control identity and left out of `LayerSpec::operator==`.
+
+**Validation.** At parse, children first whatever the document order: cycles over inline and
+flattened uses (one DFS, `flatten.check_nesting`, the error names the path), depth
+(`canvas.scene_max_depth`), a flattened scene reached through inline scenes inside another
+flattened scene (one level of flattening in this version), and layer and pad budgets after the
+expansion. What needs source sizes (cover crops, a contain layer scaled unevenly) is resolved once
+the videos are probed, when the layers are built. A show without scenes in scenes keeps its layer
+JSON, composition revisions, pads and AUX layouts byte for byte.
+
+**Cost.** Inline, a child costs its layers in each compositor that draws the parent, the same as
+the items authored there (bit-identical pictures, `tests/cuda/smoke_scene_reentry.py`). Flattened,
+it costs one pass per frame plus a layer per use: see "Flattened scenes" for when that pays.
+
+**Not yet.** Flattened scenes inside flattened scenes, cutting a turned child layer at the parent's
+crop or size (a destination clip), editing scenes inside scenes while the show runs, and picking a
+scene as a source in the web UI.
+
 ## AUX bus follower
 
 Every AUX bus (`demos/mixer/docs/config.md`, `aux_buses`) has a

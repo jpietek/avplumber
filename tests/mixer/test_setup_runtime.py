@@ -610,6 +610,25 @@ def test_setup_reconciles_aux_geometry_rate_and_removed_scenes(runtime):
     assert (full.full_rate, full.pvw_align, full.renditions[0].fps) == (True, "pgm_tile", 50)
 
 
+
+def test_setup_keeps_an_aux_scene_whose_inline_child_needs_probed_sizes(runtime):
+    # The assignment is re-checked on the unprobed show: a scene that is valid once its videos are
+    # probed must not be cleared as if it had outgrown the bus's budget. 4:2:0 rounds the PiP's
+    # contain box to even rows, an uneven scale that needs the child video's size.
+    recipe = recipe_for(T4, {**DEFAULT_SETTINGS, "orientation": "landscape", "fps": 50, "scene_count": 1, "layout": "fullscreen",
+                             "bit_depth": 8, "chroma": "420", "weights": [1, 0, 0, 0, 1, 0, 0]})
+    show, _, _ = prepare_demo.plan(recipe, runtime.media_dir)
+    full = {"x": 0, "y": 0, "w": 1920, "h": 1080}
+    show["sources"].append({"id": "own", "kind": "video", "path": "/media/own.mp4"})   # no declared size
+    show["scenes"] += [{"id": "child", "items": [{"source": "own", "dst": full}]},
+                       {"id": "parent", "items": [{"source": "own", "dst": full},
+                                                  {"source": "child", "dst": {"x": 100, "y": 100, "w": 500, "h": 300}}]}]
+    (runtime.media_dir / "mixer.demo.json").write_text(json.dumps(
+        {**show, "aux_buses": [{"id": "mv", "scenes": ["parent"] + [None] * 7, "renditions": [{"id": "monitor", "port": 5008}]}]}))
+    runtime.process = None
+    runtime._preserve_aux(recipe, show)
+    assert recipe["aux_buses"][0]["scenes"] == ["parent"] + [None] * 7
+
 @pytest.mark.parametrize("limit,tiles", [(256, 2), (512, 6)])
 def test_setup_clears_aux_tiles_that_exceed_new_draw_budget(runtime, limit, tiles):
     recipe = recipe_for(T4, {**DEFAULT_SETTINGS, "fps": 30, "source_count": 64, "bit_depth": 8, "chroma": "420",
