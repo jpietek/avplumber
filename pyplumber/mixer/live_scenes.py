@@ -105,6 +105,11 @@ class LiveScenes:
         from dataclasses import replace
         return replace(cfg, sources=tuple(known.get(s.id, s) if s.kind != "scene" else s for s in cfg.sources))
 
+    def _pooled(self, scene_id: str) -> bool:
+        """Whether the show names *scene_id* among the keyer's sources (dsk.sources), which keeps it flattened."""
+        named = (self.doc.get("dsk") or {}).get("sources")
+        return isinstance(named, list) and scene_id in named
+
     def _keyed(self, scene_id: str) -> List[str]:
         """The downstream keys that draw *scene_id* now, by id."""
         keys = [k.id for k in self.cfg.dsk_keys if k.source == scene_id]
@@ -124,7 +129,7 @@ class LiveScenes:
             if keys:
                 _refuse(f"scene '{scene_id}' stays flattened: downstream key{'s' if len(keys) > 1 else ''} "
                         f"{', '.join(keys)} draw{'' if len(keys) > 1 else 's'} it")
-            if scene_id in old.dsk_sources:
+            if self._pooled(scene_id):
                 _refuse(f"scene '{scene_id}' stays flattened: the keyer's sources (dsk.sources) name it")
         if "add" in op and isinstance(op["add"], dict):
             source = op["add"].get("source")
@@ -459,10 +464,10 @@ class LiveScenes:
         scene = scenes[scene_id]
         keys = self._keyed(scene_id)
         referenced = any(scene_id in u for u in uses.values()) or any(
-            i.source == scene_id for s in cfg.scenes for i in s.items) or bool(keys) or scene_id in cfg.dsk_sources
+            i.source == scene_id for s in cfg.scenes for i in s.items) or bool(keys) or self._pooled(scene_id)
         if scene.flatten:
             why = (f"locked on: downstream key{'s' if len(keys) > 1 else ''} {', '.join(keys)} draw{'' if len(keys) > 1 else 's'} it"
-                   if keys else "locked on: the keyer's sources (dsk.sources) name it" if scene_id in cfg.dsk_sources else "")
+                   if keys else "locked on: the keyer's sources (dsk.sources) name it" if self._pooled(scene_id) else "")
         else:
             why = nesting(uses, flattened | {scene_id})
             if not why and any(l.layer.get("debug") for l in scene_refs.expand(show, scene, sized=False)):
@@ -473,12 +478,12 @@ class LiveScenes:
                 elif not slot_for(scene_id, flat_members(scene_id)):
                     why = ("it draws a source no free flatten slot takes while the show runs (slots are fed the sources "
                            "with alpha and what scenes flattened at start draw)")
-        items = []
-        for item in scene.items:
-            if not item.id:
-                continue
-            items.append({"id": item.id, "source": item.source, "on": item.on,
-                          "ok": len(scene.items) > 1, "why": "" if len(scene.items) > 1 else "a scene draws at least one item"})
+        # Every item in draw order; one with an id may be removed (the last one stays).
+        items = [{"id": item.id, "source": item.source, "on": item.on, "blend": item.blend,
+                  "ok": bool(item.id) and len(scene.items) > 1,
+                  "why": "" if item.id and len(scene.items) > 1 else "a scene draws at least one item" if item.id
+                  else "an item without an id is the show's own: Setup changes it"}
+                 for item in scene.items]
         return {"scene": scene_id, "busy": bool(self.worker and self.worker.is_alive()),
                 "flatten": {"on": scene.flatten, "ok": not why, "why": why, "used": referenced},
                 "candidates": candidates, "items": items,

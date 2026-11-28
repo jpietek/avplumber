@@ -287,5 +287,6 @@ def test_options_say_what_the_card_may_offer_and_why_not(live):
     # A camera cannot join a flattened scene live: its slot is fed sources with alpha only.
     pip = next(c for c in gfx["candidates"] if c["source"] == "pip")
     assert pip["ok"] is False and "cannot take 'cam2'" in pip["why"]
-    assert gfx["flatten"]["ok"] is True and gfx["items"] == [{"id": "lt", "source": "lt", "on": True, "ok": False,
+    assert gfx["flatten"]["ok"] is True and gfx["items"] == [{"id": "lt", "source": "lt", "on": True, "blend": True, "ok": False,
                                                               "why": "a scene draws at least one item"}]
+    assert [i["ok"] for i in options["items"]] == [False, True]   # two: cam2 has no id; gfx may go
