@@ -24,7 +24,7 @@ from pyplumber.mixer.config import parse_rate
 from . import show
 from .catalog import CARD, GALLERY, GPU_FORMATS, MEDIA_PREFIX, SHOW_FORMATS, SPECS, STILL_FORMATS, WIPE_FORMATS
 
-PACK_VERSION = 2   # 1: the files of the former alpha DSK demo, at 25 fps only
+PACK_VERSION = 3   # 1: the files of the former alpha DSK demo, at 25 fps only; 2: 29.97 and 59.94 fps files at 19001/317 fps
 # The canvases the pack's 8-bit SDR graphics, laid out for 16:9, are offered on.
 PACK_WORKING_FORMATS = ("nv12",)
 # What one Setup "Alpha clip" unit (instance_profiles alpha_clips) decodes: 1080p at 25 fps.

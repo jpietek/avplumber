@@ -23,7 +23,7 @@ from .catalog import BASELINE, FORMAT_LABELS, GALLERY, MEDIA_PREFIX, REVISIONS, 
 
 
 def folder_name(version: int, fps, short: bool) -> str:
-    """The name the files of a pack *version* at canvas rate *fps* share: graphics_pack_v2_59.94fps_full."""
+    """The name the files of a pack *version* at canvas rate *fps* share: graphics_pack_v3_59.94fps_full."""
     return f"{MEDIA_PREFIX}{version}_{rate_number(fps)}fps_{'short' if short else 'full'}"
 
 

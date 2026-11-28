@@ -78,7 +78,7 @@ def test_the_stinger_is_a_media_wipe_only_selected_first_and_never_a_live_source
     doc, _, cfg = planned(tmp_path)
     assert [w["id"] for w in doc["wipes"]] == ["stinger", "diagonal", "panels"]
     stinger = doc["wipes"][0]
-    assert stinger["path"].endswith("/media_wipes/graphics_pack_v2_25fps_full_stinger_r2_prores4444.mov")
+    assert stinger["path"].endswith("/media_wipes/graphics_pack_v3_25fps_full_stinger_r2_prores4444.mov")
     assert stinger["duration_seconds"] == 2 and stinger["name"] == "Stinger (ProRes 4444 10-bit)"
     assert cfg.default_wipe == "stinger" and cfg.transition == "cut"
     assert all(s["path"] != stinger["path"] and "stinger" not in s["id"] for s in doc["sources"])
@@ -416,17 +416,26 @@ def test_media_is_stored_by_version_rate_and_length_and_found_again(tmp_path, fp
     assert all("graphics_pack_v3_" in str(p) for p in bumped)
 
 
-def test_prepare_removes_the_media_of_other_pack_versions_only(tmp_path):
-    keep = [tmp_path / "assets" / f"graphics_pack_v{graphics_pack.PACK_VERSION}_{r}_full" for r in ("25fps", "59.94fps")]
+def test_prepare_removes_the_media_of_other_pack_versions_only(tmp_path, monkeypatch):
+    # Version 3: the 29.97 and 59.94 fps files of version 2 were drawn at 19001/317 fps.
+    keep = [tmp_path / "assets" / f"graphics_pack_v3_{r}_full" for r in ("25fps", "59.94fps")]
+    assert keep[1].name == media.folder_name(graphics_pack.PACK_VERSION, "60000/1001", False)
     old = [tmp_path / "assets" / "graphics_pack_v1_25fps_full", tmp_path / "assets" / "alpha_demo_v1_full",
-           tmp_path / "media_wipes" / "graphics_pack_v1_25fps_full_stinger_r2_prores4444.mov"]
-    for path in keep + old[:2]:
+           tmp_path / "assets" / "graphics_pack_v2_59.94fps_short", tmp_path / "assets" / "graphics_pack_v2_29.97fps_full",
+           tmp_path / "media_wipes" / "graphics_pack_v1_25fps_full_stinger_r2_prores4444.mov",
+           tmp_path / "media_wipes" / "graphics_pack_v2_59.94fps_short_stinger_r2_prores4444.mov"]
+    stingers = [p for p in old if p.suffix == ".mov"]
+    for path in keep + [p for p in old if p not in stingers]:
         path.mkdir(parents=True)
-    old[2].parent.mkdir()
-    old[2].write_bytes(b"x")
+    stingers[0].parent.mkdir()
+    for path in stingers:
+        path.write_bytes(b"x")
     (tmp_path / "media_wipes" / "synthetic_v2_diagonal_960x540_25fps.mov").write_bytes(b"x")
     assert graphics_pack.stale(tmp_path) == sorted(old)
-    graphics_pack.remove_stale(tmp_path)
+    # prepare removes them before it writes anything.
+    monkeypatch.setattr(prepare_demo, "plan", lambda *args, **kwargs: ({"sources": [], "scenes": []}, {}, {}))
+    monkeypatch.setattr(prepare_demo.shutil, "which", lambda name: name)
+    prepare_demo.prepare({}, tmp_path)
     assert all(p.exists() for p in keep) and not any(p.exists() for p in old)
     assert (tmp_path / "media_wipes" / "synthetic_v2_diagonal_960x540_25fps.mov").exists()
 
