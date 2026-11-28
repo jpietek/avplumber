@@ -359,43 +359,61 @@ class SetupRuntime:
                     write_atomic(path, json.dumps(doc, indent=2) + "\n")
 
     def edit_scene(self, scene_id, flatten=None, add=None, remove=None):
-        """Store an operator's edit of scene *scene_id* in the saved recipe's ``scene_edits``, which
-        the planner applies to the show (prepare_demo.apply_scene_edits): *flatten* (a boolean),
-        *add* ({"source": scene id, "place": ...}, another scene as an item of this one) or *remove*
-        (the id of an item added so). The edited show is planned first; a show the mixer would
-        refuse (a cycle, a flattened scene inside a flattened one) raises its ConfigError and nothing
-        is saved. Flatten and the items of a scene are fixed while a show runs: the edit applies when
-        the show reloads (apply() with no settings). Returns the scene's stored edits."""
+        """An operator's edit of scene *scene_id*, applied to the running show live and then kept:
+        *flatten* (a boolean), *add* ({"source": a scene or a source with alpha of the show, "place",
+        "box"?, "id"?, "on"?}) or *remove* (an item id). The edit is first planned as a restart would
+        take it (the saved recipe's ``scene_edits`` with it, through the planner); the mixer then
+        applies it (mixer.scene_edit, pyplumber/mixer/live_scenes.py) or refuses it with the reason.
+        Only once the mixer reports it applied are the recipe and the show file written, so a later
+        restart builds the same show; a refusal or a failure keeps nothing (ValueError with the
+        reason). Returns {"scene", "edits": the scene's stored edits, "applied", "warnings"}."""
+        from pyplumber.mixer import scene_edits
+        op = {k: v for k, v in (("flatten", flatten), ("add", add), ("remove", remove)) if v is not None}
+        if len(op) != 1:
+            raise ValueError("A scene edit is one of flatten, add or remove")
         with self.lock:
             self._check_idle()
-            if not self.recipe_path.exists():
+            if not self.recipe_path.exists() or not self.config_path.exists():
                 raise ValueError("Scene edits need a show made by Setup: apply a setup first")
             recipe = json.loads(self.recipe_path.read_text())
-            edits = dict(recipe.get("scene_edits", {}))
-            edit = {k: list(v) if isinstance(v, list) else v for k, v in edits.get(scene_id, {}).items()}
-            if flatten is not None:
-                edit["flatten"] = flatten
-            if add is not None:
-                if not isinstance(add, dict) or not isinstance(add.get("source"), str):
-                    raise ValueError("add must be {source: a scene id, place}")
-                taken, n = {nested["id"] for nested in edit.get("nested", [])}, 0
-                while (item := f"scene_{add['source']}" + (f"_{n}" if n else "")) in taken:
-                    n += 1
-                edit["nested"] = [*edit.get("nested", []), {"id": item, "source": add["source"], "place": add.get("place", "")}]
-            if remove is not None:
-                nested = edit.get("nested", [])
-                if any(n["id"] == remove for n in nested):
-                    edit["nested"] = [n for n in nested if n["id"] != remove]
-                else:
-                    edit["removed"] = list(dict.fromkeys([*edit.get("removed", []), remove]))
-            edits[scene_id] = {k: v for k, v in edit.items() if v not in ([], None)}
+            show = json.loads(self.config_path.read_text())   # the running show, earlier edits in it
+            edits = scene_edits.apply_op(recipe.get("scene_edits", {}), scene_id, op, show)
+            entry = (edits.get(scene_id, {}).get("added") or [None])[-1] if "add" in op else None
             candidate = {**recipe, "scene_edits": edits}
             self.plan(candidate)   # raises the parser's error, which names the scenes on its path
+            live = {"scene": scene_id, **op}
+            if entry is not None:   # the id the stored edit gives the item, so a restart names it alike
+                live["add"] = {**op["add"], "id": entry["id"]}
+            result = self._apply_live(live)
             write_atomic(self.recipe_path, json.dumps(candidate, indent=2) + "\n")
-            return edits[scene_id]
+            op = {k: v for k, v in live.items() if k != "scene"}
+            write_atomic(self.config_path, json.dumps(scene_edits.edited(show, scene_id, op), indent=2) + "\n")
+            return {"scene": scene_id, "edits": edits[scene_id], "applied": True, **result}
+
+    def _apply_live(self, request, timeout=8.0):
+        """mixer.scene_edit *request* on the running mixer, waited for until it lands; raises
+        ValueError with the mixer's reason when it is refused or fails (nothing changed then)."""
+        from pyplumber.mixer.control import AvpProtocolError
+        try:
+            reply = self.bridge.scene_edit(request)
+        except AvpProtocolError as exc:
+            raise ValueError(str(exc).split("ConfigError: ", 1)[-1]) from None
+        deadline = time.monotonic() + timeout
+        while True:
+            status = self.bridge.scene_edit_status()
+            last = status.get("last") or {}
+            if last.get("edit") == reply.get("edit") and last.get("state") != "applying":
+                break
+            if time.monotonic() > deadline:
+                raise ValueError("The mixer did not apply the edit in time; nothing was kept")
+            time.sleep(0.05)
+        self.bridge.show_changed()
+        if last["state"] != "applied":
+            raise ValueError(last.get("error") or "The mixer could not apply the edit; nothing changed")
+        return {"revision": status.get("revision", 0), "warnings": last.get("warnings", [])}
 
     def scene_edits(self):
-        """The saved recipe's scene edits: what the show has after its next reload."""
+        """The saved recipe's scene edits: what a restart of the show keeps (the running show has them)."""
         with suppress(OSError, ValueError):
             return json.loads(self.recipe_path.read_text()).get("scene_edits", {})
         return {}

@@ -21,10 +21,15 @@ mixer needs no HTTP server of its own and the pages need no build step:
     POST /api/banks     {"banks": [[...], [...], [...]]}: replaces them (kept with the show's settings)
     GET  /api/outputs   the show's settings and the GPU figures alone, for player pages
     GET  /api/status    mixer.status alone, for scripts that poll often
+    GET  /api/scene_options?scene=id  what the Scene card may offer for a scene while the show runs:
+                        scenes and sources with alpha to add, Flatten, removable items, each with the
+                        reason when not (mixer.scene_edit_options)
+    POST /api/scene     {"scene", "flatten"?: bool | "add"?: {"source", "place", "box"?, "id"?, "on"?} |
+                        "remove"?: item id}: one scene edit, applied live on the running show
+                        (mixer.scene_edit: nothing on air is interrupted) and, once applied, kept by
+                        Setup for a restart; 409 with the mixer's reason when it cannot be applied live
+                        (a cycle names its path), which keeps nothing
     POST /api/command   {"command": "cut"|"fade"|"wipe"|"preview", "scene": ...}
-    POST /api/scene     {"scene", "flatten"?, "add"?: {"source", "place"}, "remove"?: item id}: a scene edit
-                        Setup saves and applies at the next reload (POST /api/setup {"reload": true});
-                        400 with the parser's error (a cycle names its path) saves nothing
                         (a fade may carry "curve": "linear"|"ease-in"|"ease-out"|"ease-in-out",
                         and "color": "#RRGGBB" to dip through that colour instead of mixing)
                         {"command": "dsk", "key": ..., "on": true|false, "fade_seconds"?: s, "curve"?: ...}
@@ -297,6 +302,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(503, {"error": str(exc)})
         elif path == "/api/banks":
             self._send_json(200, {"banks": self.banks.get()})
+        elif path == "/api/scene_options":
+            from urllib.parse import parse_qs
+            scene = parse_qs(self.path.partition("?")[2]).get("scene", [""])[0]
+            try:
+                self._send_json(200, self.bridge.scene_edit_options({"scene": scene}))
+            except Exception as exc:   # an older mixer, or an unknown scene: the card offers no edit
+                self._send_json(409, {"error": str(exc).split("ConfigError: ", 1)[-1]})
         elif path == "/api/audio_processors":
             try:
                 self._send_json(200, {"processors": self.bridge.audio_processors()})
@@ -362,8 +374,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 settings = self._read_json(4096, "setup")
-                # {"reload": true}: the saved setup again, with the scene edits stored since.
-                self.setup_manager.apply(None if settings == {"reload": True} else settings)
+                self.setup_manager.apply(settings)
                 self._send_json(202, self.setup_manager.status())
             except (ValueError, KeyError, TypeError) as exc:
                 self._send_json(400, {"error": str(exc)})
@@ -377,17 +388,19 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(403, {"error": "Use the pages of this instance"})
             return
         if self.path.partition("?")[0] == "/api/scene" and self.setup_manager:
-            # A scene's flatten or its scenes inside it, saved for the next reload of the show.
+            # A scene's flatten, or an item added or removed: live on the running show, then kept.
             try:
                 edit = self._read_json(4096, "scene edit")
                 if set(edit) - {"scene", "flatten", "add", "remove"} or not isinstance(edit.get("scene"), str) or \
-                        not isinstance(edit.get("flatten", False), bool):
-                    raise ValueError("Expected {scene, flatten?: bool, add?: {source, place}, remove?: item id}")
-                stored = self.setup_manager.edit_scene(edit["scene"], edit.get("flatten"), edit.get("add"), edit.get("remove"))
-                self._send_json(200, {"scene": edit["scene"], "edits": stored, "reload": True})
-            except (ValueError, KeyError, TypeError) as exc:
+                        not isinstance(edit.get("flatten", False), bool) or \
+                        sum(k in edit for k in ("flatten", "add", "remove")) != 1:
+                    raise TypeError("Expected {scene, and one of flatten: bool, add: {source, place, box?, id?, on?}, "
+                                    "remove: item id}")
+                self._send_json(200, self.setup_manager.edit_scene(edit["scene"], edit.get("flatten"), edit.get("add"),
+                                                                   edit.get("remove")))
+            except TypeError as exc:
                 self._send_json(400, {"error": str(exc)})
-            except RuntimeError as exc:
+            except (ValueError, KeyError, RuntimeError) as exc:   # the mixer's (or the planner's) reason
                 self._send_json(409, {"error": str(exc)})
             return
         if self.path.partition("?")[0] == "/api/banks":

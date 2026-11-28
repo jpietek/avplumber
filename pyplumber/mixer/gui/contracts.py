@@ -27,7 +27,9 @@ class SetupController(Protocol):
 
     def edit_scene(self, scene_id: str, flatten: bool | None = None, add: dict[str, Any] | None = None,
                    remove: str | None = None) -> Any:
-        """Store an operator's edit of a scene with the saved setup; return the scene edits stored."""
+        """Apply an operator's edit of a scene to the running show live (mixer.scene_edit), then keep
+        it with the saved setup; raise ValueError with the reason when it cannot be live, keeping
+        nothing. Return {"scene", "edits", "applied", "warnings"}."""
         ...
 
     def remember_aux(self, bus_id: str | None, fields: dict[str, Any]) -> None:
