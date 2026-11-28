@@ -5,7 +5,8 @@ Pass two frame_codes.py clips. Status is sampled while draining actual output fr
 Next Transition keys follow the background take's clock: they mix, hold, follow the lever, cut,
 and return when the take is cancelled. The fade to black covers the keyed picture. A key switched
 to another source on air (key_sources) shows one source or the other on every output frame, read
-from the frame codes, and never neither.
+from the frame codes, and never neither; a switch that carries the key's row moves the key on the
+frame its source changes, so no frame shows a source in the other's place.
 """
 import argparse
 import json
@@ -115,10 +116,14 @@ def check_swap(avp, output, errors):
     def send(key, value):
         avp.executeCommandsFromString(f'node.object.set test_keyer {key} ' + json.dumps(value))
 
-    def key_code():
+    def quarters():
+        """The codes in the top-left and bottom-right quarters: a quarter of the program reads none."""
         frame = output.get(100)
         luma = np.frombuffer(frame.data[0], dtype=np.uint8).reshape(360, frame.linesize[0])[:, :640]
-        return read_code(luma[:180, :320])
+        return read_code(luma[:180, :320]), read_code(luma[180:, 320:])
+
+    def key_code():
+        return quarters()[0]
 
     program = read_code(np.frombuffer(output.get(100).data[0], dtype=np.uint8).reshape(360, -1)[:, :640])
     assert program, 'the program shows no frame code'
@@ -148,6 +153,24 @@ def check_swap(avp, output, errors):
     row = node.getObject('keys')[0]
     assert row['source_input'] == other and row['pending_input'] is None and row['error'] is None, row
     print(f'PASS: an on-air key switched source with no frame lacking it ({switched} frames before the switch)')
+
+    # Back to the first source, carrying a row that puts the key in the bottom-right quarter.
+    send('key_sources', {'slot': 1, 'input': key_source, 'swap': 'ready', 'timeout_ms': 1000,
+                         'layer': {'input': key_source, 'dst_x': 320, 'dst_y': 180, 'dst_w': 320, 'dst_h': 180,
+                                   'blend': True, 'z': 1}})
+    placed = []
+    deadline = time.monotonic() + 3
+    while not placed or placed[-1] != 'moved':
+        old, new = quarters()
+        where = ('kept' if old and old[0] == other - 1 and not new else
+                 'moved' if new and new[0] == key_source - 1 and not old else None)
+        assert where, ('a frame shows a source in the other one\'s place, or no key', old, new, placed)
+        placed.append(where)
+        assert time.monotonic() < deadline and not errors, ('the move did not happen', placed, errors)
+    for _ in range(30):
+        old, new = quarters()
+        assert not old and new and new[0] == key_source - 1, ('key 1 left its new place', old, new)
+    print(f'PASS: the key moved with its new source on the same frame ({placed.count("kept")} frames before)')
 
 
 if __name__ == '__main__':

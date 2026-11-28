@@ -150,9 +150,45 @@ def test_a_key_switches_source_live_through_its_slot(keyer):
     assert next(r for r in rows if r["id"] == "ndi")["source"] == "prores"
     keyer.set({"key": "lower", "source": "graphics", "swap": "cut", "timeout_ms": 0})
     assert _sent(keyer, "key_sources")[-1] == {"slot": 1, "input": 6, "swap": "cut", "timeout_ms": 0}
+    # Sources of one size under a dst keep the key's row: nothing but the input is sent.
+    assert "layer" not in _sent(keyer, "key_sources")[-1]
     # Switching to the source it already draws changes nothing on the wire.
     keyer.set({"key": "lower", "source": "graphics"})
     assert len(_sent(keyer, "key_sources")) == 2
+
+
+def _row_rect(row):
+    return row["dst_x"], row["dst_y"], row["dst_w"], row["dst_h"]
+
+
+def test_a_source_switch_carries_the_layer_the_new_source_needs(keyer):
+    """A row that depends on the source travels with the swap, so the keyer draws it from the frame
+    the new source is drawn and never shows the old source in the new one's place."""
+    # position/scale: the key takes the new source's size.
+    keyer.set({"key": "still", "source": "bug"})
+    swap, = _sent(keyer, "key_sources")
+    assert {k: swap[k] for k in ("slot", "input", "swap", "timeout_ms")} == {"slot": 5, "input": 5, "swap": "ready", "timeout_ms": 1000}
+    assert _row_rect(swap["layer"]) == (1500, 900, 320, 240) and swap["layer"]["opacity"] == 0.5
+    assert swap["layer"] == keyer._layers()[5] and not _sent(keyer, "layers")
+    # fit cover: the crop follows the new source's aspect (prores 16:9 and logo 2:1 into a 16:9 box).
+    keyer.set({"key": "clip", "fit": "cover"})
+    keyer.set({"key": "clip", "source": "logo"})
+    swap = _sent(keyer, "key_sources")[-1]
+    assert swap["layer"]["crop"] != _sent(keyer, "layers")[-1][4]["crop"] and swap["layer"] == keyer._layers()[4]
+
+
+def test_a_flattened_source_is_placed_on_its_chroma_grid_by_the_switch():
+    from pyplumber.mixer.dsk import DownstreamKeyer
+    flat, = mixer_config.parse(show()).flattened
+    odd = {"id": "odd", "source": "logo", "dst": {"x": 101, "y": 51, "w": flat.width, "h": flat.height}}
+    cfg = mixer_config.parse(show(keys=[odd], sources=["graphics"]))
+    sent = []
+    avp = type("Avp", (), {"executeCommandsFromString": lambda _self, text: sent.append(text),
+                           "node": lambda _self, _name: type("Node", (), {"getObject": lambda *_: []})()})()
+    dsk = DownstreamKeyer(avp, None, type("Mixer", (), {"add_aux_destination": lambda *_: None})(), cfg, group="out")
+    dsk.set({"key": "odd", "source": "graphics", "swap": "cut"})
+    layer = json.loads(sent[-1].split(" ", 3)[3])["layer"]
+    assert _row_rect(layer) == (100, 50, flat.width, flat.height)   # a 1:1 YUVA copy never sits at an odd place
 
 
 @pytest.mark.parametrize("request_, message", [

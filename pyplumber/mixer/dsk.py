@@ -23,7 +23,6 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from dataclasses import replace
 
 from .config import ConfigError, fade_curve, key_fade_seconds, parse_item
 from .control import source_mask_param
@@ -96,13 +95,14 @@ class DownstreamKeyer:
         return source_mask_param(1 | sum(1 << self.layer[k.id] for k in self.keys if on[k.id])
                                  | (1 << self.ftb_layer if self.ftb_on else 0))
 
+    def _key_row(self, key: str, item) -> dict:
+        """The keyer's layer row for *key* drawing *item*."""
+        return {"input": self.inputs[item.source], **item_layer(self.cfg, item, self.layer[key], scene_id="dsk"), "blend": True}
+
     def _layers(self) -> list:
         w, h = self.cfg.canvas_w, self.cfg.canvas_h
         layers = [{"dst_x": 0, "dst_y": 0, "dst_w": w, "dst_h": h}]
-        for k in self.keys:
-            item = self.items[k.id]
-            layers.append({"input": self.inputs[item.source],
-                           **item_layer(self.cfg, item, self.layer[k.id], scene_id="dsk"), "blend": True})
+        layers += [self._key_row(k.id, self.items[k.id]) for k in self.keys]
         # The fade to black covers everything, the keys included.
         layers.append({"input": self.ftb_input, "dst_x": 0, "dst_y": 0, "dst_w": w, "dst_h": h,
                        "z": self.ftb_layer, "blend": True})
@@ -234,7 +234,7 @@ class DownstreamKeyer:
         if swap not in SWAPS or type(timeout_ms) not in (int, float) or not 0 <= timeout_ms <= 5000:
             raise ConfigError(f"dsk swap must be one of {', '.join(SWAPS)} and timeout_ms 0 to 5000")
         with self.lock:
-            item = self.items[key]
+            item = previous = self.items[key]
             source = request.get("source", item.source)
             if source not in self.inputs:
                 raise ConfigError(self._not_in_pool(source))
@@ -251,17 +251,24 @@ class DownstreamKeyer:
                 cfg = self.cfg
                 item = parse_item(doc, f"dsk key '{key}'", {s.id: s for s in cfg.sources},
                                   canvas=(cfg.canvas_w, cfg.canvas_h, cfg.working_format), force_blend=True)
-            if source != self.items[key].source:
-                self.avp.executeCommandsFromString(f"node.object.set {self.node_name} key_sources " + json.dumps(
-                    {"slot": self.layer[key], "input": self.inputs[source], "swap": swap, "timeout_ms": timeout_ms}))
-            previous = self.items[key]
+            # A new source alone moves the layer too: a position/scale key takes the source's size,
+            # fit "cover" its crop, a YUVA source an even place. The input differs whenever the
+            # source does and is the keyer's to choose per frame, so it is not a change of the row.
+            row = self._key_row(key, item)
+            relaid = {**row, "input": None} != {**self._key_row(key, previous), "input": None}
             self.items[key] = item
-            if geometry:
-                try:
+            try:
+                if source != previous.source:
+                    # The row goes with the swap: the keyer draws it from the frame it draws the new
+                    # source, so an on-air key never shows the old source in the new one's place.
+                    self.avp.executeCommandsFromString(f"node.object.set {self.node_name} key_sources " + json.dumps(
+                        {"slot": self.layer[key], "input": self.inputs[source], "swap": swap, "timeout_ms": timeout_ms,
+                         **({"layer": row} if relaid else {})}))
+                elif relaid:
                     self.avp.executeCommandsFromString(f"node.object.set {self.node_name} layers " + json.dumps(self._layers()))
-                except Exception:
-                    self.items[key] = replace(previous, source=item.source)   # the source switched; the layer did not
-                    raise
+            except Exception:
+                self.items[key] = previous   # the keyer refused it: it draws what it drew
+                raise
             self.labels[key] = label
         return self.state()
 

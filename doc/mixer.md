@@ -997,7 +997,11 @@ and mask bits are 0 the program, 1..K the keys in show order, K+1 the fade to bl
 fade, take and Next Transition mask is per key whatever it draws. `mixer.dsk {"key", "source"}`
 switches a key's input (`key_slots.hpp`): on air, the old source stays until the new one has a
 frame for the tick, at most `timeout_ms`, so no output frame lacks the key. Each key's layer is the
-shared layer model's (`layer_model.py`), its opacity its envelope times the item's. A key frame the
+shared layer model's (`layer_model.py`), its opacity its envelope times the item's. Where a key is
+drawn may depend on its source (position and scale take the source's size, fit `cover` its crop, a
+flattened scene's 1:1 copy an even place), so a switch that changes the key's row carries it
+(`key_sources` `layer`) and the keyer draws the new row from the frame it draws the new source; a
+geometry change sent while a swap waits joins that swap. No frame shows one source in the other's place. A key frame the
 canvas cannot draw is dropped and reported on the key (`error`); only a bad program frame stops the
 keyer. A source's queue is 6 frames, 2 for a flattened scene, whose pool is small.
 

@@ -58,8 +58,9 @@ class MixerKeyer : public CudaRectCompositor, public IReturnsObjects {
     // with the whole canvas (`bounded_keys`): per layer, none unless the node names them.
     std::vector<bool> bounded_layer_;
     // Which input each key draws (under masks_mutex_), how long an on-air swap may wait for its
-    // new source, and what this program frame draws per layer (render thread; -1: nothing).
-    avp::mixer::KeySlots slots_;
+    // new source, the layer row that switches with it, and what this program frame draws per layer
+    // (render thread; -1: nothing). Lock order: masks_mutex_, then layers_mutex_.
+    avp::mixer::BasicKeySlots<LayerSpec> slots_;
     std::vector<int> draw_input_;
     // Alpha occupancy (AvpRectLayer::occ): reduced per input when the frame a key with a large
     // rectangle draws changes, so a mostly transparent full-canvas graphic costs what it shows.
@@ -389,6 +390,7 @@ public:
             }
         }
         bool keyed = false, bounded = true;   // bounded: every key drawn on this frame allows it
+        std::vector<std::pair<size_t, LayerSpec>> relaid;   // rows that switch with their key's input on this frame
         {
             // A swap on air takes over once its source has a frame for this tick (KeySlots).
             std::lock_guard<std::mutex> lock(masks_mutex_);
@@ -398,12 +400,17 @@ public:
                 if (!isKeyLayer(l) && !(ftb_layer_ && l == *ftb_layer_)) continue;
                 const auto &slot = slots_.slots[l];
                 if (slot.pending) slots_.resolve(l, held_valid_[*slot.pending], now, keyVisible(l));
+                if (auto row = slots_.takeLayer(l)) relaid.emplace_back(l, std::move(*row));
                 if (!slot.input || !held_valid_[*slot.input] || !(key_opacity_[l] > 0.f)) continue;
                 draw_input_[l] = int(*slot.input);
                 sources[*slot.input] = &held_[*slot.input];
                 keyed = true;
                 bounded = bounded && bounded_layer_[l];
             }
+        }
+        if (!relaid.empty()) {
+            std::lock_guard<std::mutex> lock(layers_mutex_);
+            for (auto &[l, row] : relaid) default_layers_.at(l) = std::move(row);
         }
         if (avp::SyncTrace::enabled()) {
             // As mixer_compositor's trace: a key that is drawn gives its frame's timestamp, one held
@@ -534,9 +541,11 @@ public:
             // raced the render thread and blanked keys that stay on air.
             wakeInputs();
         } else if (key == "key_sources") {
-            // {"slot": <key layer>, "input": <pool input> | null, "swap": "ready" | "cut", "timeout_ms": 0..5000}:
-            // the key draws another source. "ready" (the default) keeps an on-air key on its old
-            // source until the new one has a frame for the tick, at most timeout_ms (default 1000).
+            // {"slot": <key layer>, "input": <pool input> | null, "swap": "ready" | "cut", "timeout_ms": 0..5000,
+            // "layer"?: <layer row>}: the key draws another source. "ready" (the default) keeps an on-air
+            // key on its old source until the new one has a frame for the tick, at most timeout_ms
+            // (default 1000). "layer" is the key's row for the new source, drawn from the frame the
+            // new source is (KeySlots::takeLayer); without it the key keeps its row.
             const Parameters &slot_value = value.at("slot"), &input_value = value.at("input");
             if (!slot_value.is_number_integer() || !isKeyLayer(slot_value.get<size_t>()))
                 throw Error("mixer_keyer: key_sources slot must name a key layer");
@@ -550,19 +559,31 @@ public:
             const double timeout_ms = value.value("timeout_ms", 1000.0);
             if ((swap != "ready" && swap != "cut") || !(timeout_ms >= 0 && timeout_ms <= 5000))
                 throw Error("mixer_keyer: key_sources swap must be ready or cut and timeout_ms 0 to 5000");
+            std::optional<LayerSpec> layer;
+            if (value.contains("layer") && !value.at("layer").is_null()) {
+                Parameters rows = Parameters::array();
+                rows.push_back(value.at("layer"));
+                layer = avp::mixer::parseLayersArray(rows).front();
+            }
             {
                 std::lock_guard<std::mutex> lock(masks_mutex_);
                 const size_t slot = slot_value.get<size_t>();
-                slots_.assign(slot, input, swap == "cut" ? avp::mixer::KeySlots::Swap::Cut : avp::mixer::KeySlots::Swap::WhenReady,
-                              avp::monotonicNowNs(), int64_t(timeout_ms * 1e6), keyVisible(slot));
+                slots_.assign(slot, input, swap == "cut" ? avp::mixer::KeySwap::Cut : avp::mixer::KeySwap::WhenReady,
+                              avp::monotonicNowNs(), int64_t(timeout_ms * 1e6), keyVisible(slot), std::move(layer));
             }
             avp::timeline::mark("key source");
             wakeInputs();
         } else if (key == "layers") {
             // Key geometry: the whole array again, layer for layer (the masks and slots are by layer).
+            // The row of a key whose swap still waits describes its new source: it switches with it.
             if (!value.is_array() || value.size() != key_fade_.size())
                 throw Error("mixer_keyer: layers must keep one entry per layer (" + std::to_string(key_fade_.size()) + ")");
-            CudaRectCompositor::setObject(key, value);
+            auto rows = avp::mixer::parseLayersArray(value);
+            std::lock_guard<std::mutex> masks(masks_mutex_);
+            std::lock_guard<std::mutex> layers(layers_mutex_);
+            for (size_t l = 0; l < rows.size(); ++l)
+                if (l != program_layer_ && slots_.deferLayer(l, rows[l])) rows[l] = default_layers_.at(l);
+            default_layers_ = std::move(rows);
         } else {
             CudaRectCompositor::setObject(key, value);
         }
