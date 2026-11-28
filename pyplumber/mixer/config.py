@@ -11,6 +11,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 import json
+import logging
 import math
 import re
 import shutil
@@ -120,7 +121,10 @@ DEFAULT_MAX_COMPOSITOR_LAYERS = 640
 DEFAULT_FADE_SECONDS = 0.5
 DEFAULT_TRANSITION = "cut"
 FEEDS = ("dirty", "clean")
-MAX_DSK_KEYS = 4          # the downstream keyer stays one small pass: program + up to four keys
+# Downstream keys: no fixed number. What limits them is their cost (key_budget.py) and the keyer's
+# layers: the program, one per key slot and the fade to black within its 256 (max_layers).
+MAX_DSK_SLOTS = 254
+DEFAULT_DSK_SLOTS = 16    # dsk.max_keys unless the show has more keys
 MAX_KEY_FADE_SECONDS = 10.0   # mixer_keyer rejects fade_inputs duration_ms above 10000
 MAX_DPB_SIZE = 16             # H.264/HEVC allow at most 16 reference frames
 # A CUarray decoder's pool (decode_storage "cuarray"): NVDEC registers at most 32 surfaces, and
@@ -520,13 +524,22 @@ class Scene:
 
 @dataclass(frozen=True)
 class DskKey:
-    """One downstream key: a source with alpha (a browser page, or an alpha video or NDI source)
-    drawn over the finished program."""
+    """One downstream key: a layer of a source with alpha (a browser page, an alpha clip or NDI
+    source, a flattened scene) drawn over the finished program, placed and transformed like any
+    scene item (layer_model.Item, always blended). The keyer composes only the rectangles its
+    keys cover, so a key costs what it covers."""
     id: str
-    source: str
-    dst: Rect
-    on: bool = False
-    bounded: bool = False   # compose only this key's rectangle while every visible key allows it
+    item: Item
+    on: bool = False        # on air at start (the key's envelope; the item itself is always drawn)
+    label: str = ""         # the Keys panel's name; "" names it by its id
+
+    @property
+    def source(self) -> str:
+        return self.item.source
+
+    @property
+    def dst(self) -> Rect:
+        return self.item.dst
 
 
 @dataclass(frozen=True)
@@ -585,6 +598,9 @@ class MixerConfig:
     dsk_keys: Tuple[DskKey, ...] = ()
     dsk_fade_seconds: float = DEFAULT_DSK_FADE_SECONDS   # what a key change fades over unless the command says; 0 cuts
     dsk_fade_curve: str = DEFAULT_FADE_CURVE
+    dsk_max_keys: int = 0                 # key slots the show may use; 0 without keys
+    dsk_sources: Tuple[str, ...] = ()     # the keyer's pool: every source a key may draw, in input order
+    dsk_budget: Any = None                # key_budget.Estimate of the keys, all on
     browser_frame_queue: Optional[int] = None
     max_compositor_layers: int = DEFAULT_MAX_COMPOSITOR_LAYERS
     audio: Any = None   # audio_processors.AudioSection: routing and extras for audio_mixer's own channels
@@ -622,7 +638,8 @@ class MixerConfig:
             "h265" if "hevc" in codec(r) else "h264"
             for r in self.renditions if r.target == "janus" and r.feed == "dirty"))
         keys = {"dsk_keys": [{"id": k.id, "source": k.source} for k in self.dsk_keys],
-                "dsk_fade_seconds": self.dsk_fade_seconds, "dsk_fade_curve": self.dsk_fade_curve} if self.dsk_keys else {}
+                "dsk_fade_seconds": self.dsk_fade_seconds, "dsk_fade_curve": self.dsk_fade_curve,
+                **self.dsk_settings()} if self.dsk_keys else {}
         # The keyer splits off the clean feed, so it exists only with keys.
         from .janus import janus_mountpoint_id
         from .audio_processors import processors_settings
@@ -680,6 +697,22 @@ class MixerConfig:
                 "wipes": wipes, **keys,
                 **({"aux_buses": [b.id for b in self.aux_buses]} if self.aux_buses else {}),
                 **({"preview_outputs": previews} if previews else {})}
+
+    def dsk_settings(self) -> Dict[str, Any]:
+        """What a Keys panel needs beyond the keys: how many it may have, the sources a key may be
+        switched to (the keyer's pool), the estimated cost, and per kind the pool sources no scene
+        draws (the key-only sources, counted once beside the scenes' sources)."""
+        used = {item.source for scene in self.scenes for item in scene.items}
+        pool = [self.source(i) for i in self.dsk_sources]
+        only: Dict[str, int] = {}
+        for s in pool:
+            if s.id not in used:
+                only[s.kind] = only.get(s.kind, 0) + 1
+        return {"dsk_max_keys": self.dsk_max_keys,
+                "dsk_sources": [{"id": s.id, "kind": s.kind, "alpha_label": s.alpha_label, "label": s.id,
+                                 "width": s.width, "height": s.height, "on_demand": False} for s in pool],
+                "dsk_only_sources": only,
+                **({"dsk_budget": self.dsk_budget.settings()} if self.dsk_budget else {})}
 
     @property
     def alias_counts(self) -> Dict[str, int]:
@@ -1084,6 +1117,9 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
     dsk_doc = doc.get("dsk", {})
     keyed = {k.get("source") for k in dsk_doc.get("keys", []) if isinstance(k, dict)} if isinstance(dsk_doc, dict) and \
         isinstance(dsk_doc.get("keys", []), list) else set()
+    # A scene the keyer's pool names explicitly is built too, so a key can be switched to it live.
+    if isinstance(dsk_doc, dict) and isinstance(dsk_doc.get("sources"), list):
+        keyed |= {s for s in dsk_doc["sources"] if isinstance(s, str)}
     scenes, flattened = _parse_scenes(doc["scenes"], ids, keyed, (canvas_w, canvas_h, working_format), fps, latency_ms)
     sources = list(ids.values())   # with the flattened scenes that are built, after the declared sources
     if len(sources) > MAX_SOURCES:
@@ -1111,7 +1147,8 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
     from .audio_processors import parse_audio   # it raises this module's ConfigError
     return replace(cfg, aux_buses=parse_aux_buses(doc.get("aux_buses", []), cfg),
                    audio=parse_audio(doc.get("audio")),
-                   **_parse_dsk(doc.get("dsk", {}), ids, canvas_w, canvas_h, {f.id: f for f in flattened}))
+                   **_parse_dsk(doc.get("dsk", {}), ids, (canvas_w, canvas_h, working_format), fps,
+                                {f.id: f for f in flattened if f.built}, {sc.id: sc for sc in scenes}, alpha_layer))
 
 
 def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, int, str], fps, latency_ms):
@@ -1181,12 +1218,24 @@ def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, i
     return [parsed[i] for i in range(len(names))], tuple(flattened)
 
 
-def _parse_dsk(dsk: Any, sources: Dict[str, Source], canvas_w: int, canvas_h: int, flattened=None) -> Dict[str, Any]:
+_DSK_KEY_FIELDS = ("id", "on", "label", "bounded")   # a key's own; the rest is its layer (layer_model.parse_item)
+
+
+def _parse_dsk(dsk: Any, sources: Dict[str, Source], canvas: Tuple[int, int, str], fps, flattened=None, scenes=None,
+               alpha_layer: str = "bgra") -> Dict[str, Any]:
     """Keys are ordinary sources, so scenes may use them too; each one here is
     alpha-blended over the finished program, above transitions and wipes.
-    Returns the MixerConfig dsk_* fields."""
+    A key is a layer of the shared model with every option a scene item has; it defaults to the
+    whole canvas, stretched (a flattened scene: where it was authored, 1:1). The keyer's pool,
+    `sources`, is what keys may be switched to while the show runs: every source with alpha
+    unless the show names them. Returns the MixerConfig dsk_* fields."""
+    from . import key_budget   # it raises this module's ConfigError
     if not isinstance(dsk, dict) or not isinstance(dsk.get("keys", []), list):
         raise ConfigError("dsk must be an object with a keys list")
+    flattened = flattened or {}
+    canvas_w, canvas_h = canvas[:2]
+    placements = {sid: Rect(*f.origin, f.width, f.height) for sid, f in flattened.items()}
+    placements.update({sid: Rect(0, 0, canvas_w, canvas_h) for sid in sources if sid not in placements})
     keys: List[DskKey] = []
     for i, k in enumerate(dsk.get("keys", [])):
         where = f"dsk.keys[{i}]"
@@ -1195,22 +1244,39 @@ def _parse_dsk(dsk: Any, sources: Dict[str, Source], canvas_w: int, canvas_h: in
         source = sources.get(k.get("source"))
         if source is None or not source.has_alpha:
             raise ConfigError(f"{where}: source must have alpha (a browser page, a flattened scene, or a source with alpha)")
-        on = k.get("on", False)
-        if not isinstance(on, bool):
-            raise ConfigError(f"{where}: on must be a boolean")
-        # A flattened scene is keyed where it was authored, 1:1, unless the key places it, and
-        # composed within the rectangles its graphics cover.
-        flat = (flattened or {}).get(source.id)
-        bounded = k.get("bounded", flat is not None)
-        if not isinstance(bounded, bool):
+        on, label = k.get("on", False), k.get("label", "")
+        if not isinstance(on, bool) or not isinstance(label, str):
+            raise ConfigError(f"{where}: on must be a boolean and label a string")
+        if not isinstance(k.get("bounded", True), bool):   # accepted, and every key is bounded now
             raise ConfigError(f"{where}: bounded must be a boolean")
-        dst = _rect(k["dst"], where + ".dst") if "dst" in k else (
-            Rect(*flat.origin, flat.width, flat.height) if flat else Rect(0, 0, canvas_w, canvas_h))
-        keys.append(DskKey(str(k["id"]), source.id, dst, on, bounded))
+        layer = {name: value for name, value in k.items() if name not in _DSK_KEY_FIELDS}
+        # A key drew its whole source stretched over its rectangle before keys had a fit.
+        layer.setdefault("fit", "stretch")
+        item = parse_item(layer, where, sources, canvas=canvas, force_blend=True, placements=placements)
+        keys.append(DskKey(str(k["id"]), item, on, label))
         _unique(keys, where)
-    if len(keys) > MAX_DSK_KEYS:
-        raise ConfigError(f"dsk: at most {MAX_DSK_KEYS} keys")
-    return {"dsk_keys": tuple(keys),
+    named = dsk.get("sources")
+    if named is not None and (not isinstance(named, list) or any(not isinstance(s, str) for s in named)):
+        raise ConfigError("dsk.sources must be a list of source ids")
+    for sid in named or ():
+        if sid not in sources or not sources[sid].has_alpha:
+            raise ConfigError(f"dsk.sources: '{sid}' is not a source with alpha")
+    pool = list(dict.fromkeys([*(named if named is not None else [s.id for s in sources.values() if s.has_alpha]),
+                               *(k.source for k in keys)]))
+    max_keys = dsk.get("max_keys", max(DEFAULT_DSK_SLOTS, len(keys)))
+    if type(max_keys) is not int or not len(keys) <= max_keys <= MAX_DSK_SLOTS:
+        raise ConfigError(f"dsk.max_keys must be an integer from the number of keys ({len(keys)}) to {MAX_DSK_SLOTS}")
+    gpu_factor, budget_ms = dsk.get("gpu_factor", key_budget.DEFAULT_GPU_FACTOR), dsk.get("budget_ms")
+    if not _finite_number(gpu_factor) or gpu_factor <= 0 or budget_ms is not None and (not _finite_number(budget_ms) or budget_ms <= 0):
+        raise ConfigError("dsk.gpu_factor and dsk.budget_ms must be positive numbers")
+    shares = {sid: key_budget.content_share((scenes or {})[sid], f) for sid, f in flattened.items() if sid in (scenes or {})}
+    budget = key_budget.estimate(keys, sources, canvas_w, canvas_h, fps, shares=shares, alpha_layer=alpha_layer,
+                                 gpu_factor=float(gpu_factor), budget_ms=budget_ms)
+    warning = key_budget.check(budget, len(keys))
+    if warning:
+        logging.getLogger("mixer").warning("%s", warning)
+    return {"dsk_keys": tuple(keys), "dsk_max_keys": max_keys if keys else 0, "dsk_sources": tuple(pool) if keys else (),
+            "dsk_budget": budget if keys else None,
             "dsk_fade_seconds": key_fade_seconds(dsk.get("fade_seconds", DEFAULT_DSK_FADE_SECONDS), "dsk.fade_seconds"),
             "dsk_fade_curve": fade_curve(dsk.get("fade_curve", DEFAULT_FADE_CURVE), "dsk.fade_curve")}
 

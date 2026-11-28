@@ -3,7 +3,6 @@
 import math
 import random
 
-from pyplumber.mixer.config import MAX_DSK_KEYS
 from pyplumber.mixer.gui.storage import write_atomic as write_atomic
 
 
@@ -16,12 +15,45 @@ DSK_WINDOWS = {"lower_third": (1016, 172), "ticker": (1920, 80), "bug_left": (15
 DSK_PAGES = tuple(DSK_WINDOWS)
 
 
-def validate_dsk(pages, clean_feed):
-    if (not isinstance(pages, list) or len(set(pages)) != len(pages) or len(pages) > MAX_DSK_KEYS
+# Where a Setup key row places its source: the page windows' places (dsk_rects in prepare_demo),
+# or the whole canvas, the source fitted into it.
+DSK_PLACES = ("full", *DSK_PAGES)
+# What a key row may name: a generated browser source or alpha clip by its index among the show's
+# sources of that kind ("browser:2", "alpha:0"), or "combo:pages", the selected pages keyed as one
+# flattened scene (a combo) instead of one key each.
+DSK_REF_KINDS = {"browser": "browser", "alpha": "alpha"}
+COMBO_PAGES = "combo:pages"
+
+
+def validate_dsk(pages, clean_feed, rows=()):
+    """The recipe's keys: *pages*, the demo pages each keyed (or, with a combo row, keyed as one);
+    *rows*, keys of other alpha sources ({"source": ref, "place": DSK_PLACES, "on": bool})."""
+    if (not isinstance(pages, list) or len(set(pages)) != len(pages)
             or any(page not in DSK_PAGES for page in pages)):
-        raise ValueError(f"dsk must list up to {MAX_DSK_KEYS} distinct pages from {', '.join(DSK_PAGES)}")
-    if not isinstance(clean_feed, bool) or clean_feed and not pages:
-        raise ValueError("clean_feed must be a boolean and needs at least one dsk page")
+        raise ValueError(f"dsk must list distinct pages from {', '.join(DSK_PAGES)}")
+    if not isinstance(rows, (list, tuple)) or len(rows) > 16:
+        raise ValueError("dsk_keys must be a list of at most 16 key rows")
+    for i, row in enumerate(rows):
+        kind, _, number = row.get("source", "").partition(":") if isinstance(row, dict) else ("", "", "")
+        if (not isinstance(row, dict) or set(row) - {"source", "place", "on"} or not isinstance(row.get("on", False), bool)
+                or row.get("place", "full") not in DSK_PLACES
+                or not (row.get("source") == COMBO_PAGES or kind in DSK_REF_KINDS and number.isdecimal())):
+            raise ValueError(f"dsk_keys[{i}] must be {{source: browser:<n> | alpha:<n> | {COMBO_PAGES}, place: "
+                             f"{' | '.join(DSK_PLACES)}, on: bool}}")
+    combos = sum(row["source"] == COMBO_PAGES for row in rows)
+    if combos > 1 or combos and not pages:
+        raise ValueError(f"{COMBO_PAGES} combines the selected dsk pages into one key: once, with pages selected")
+    if not isinstance(clean_feed, bool) or clean_feed and not pages and not rows:
+        raise ValueError("clean_feed must be a boolean and needs at least one key")
+
+
+def dsk_ref_source(ref, source_ids):
+    """The source id a key row's *ref* ("browser:<n>", "alpha:<n>") names among *source_ids*."""
+    kind, _, number = ref.partition(":")
+    ids = [sid for sid in source_ids if sid.startswith(f"{DSK_REF_KINDS.get(kind, '?')}_")]
+    if not number.isdecimal() or int(number) >= len(ids):
+        raise ValueError(f"{ref!r} is not one of the show's {len(ids)} {kind} sources")
+    return ids[int(number)]
 
 
 

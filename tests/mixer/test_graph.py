@@ -2236,20 +2236,22 @@ def test_dsk_keys_the_program_after_the_mixer_with_one_small_program_clocked_pas
     app, nodes = _dsk_app(tmp_path, monkeypatch, [{"id": "sdr", "port": 5004}])
     keyer = nodes["dsk_comp"]
     assert keyer["type"] == "mixer_keyer"
-    # The last input is the fade to black: nothing feeds it; the keyer holds a black frame there.
-    assert keyer["src"] == ["mixer_final_out", "dsk_key_bug", "dsk_key_strap", "dsk_ftb"]
-    assert keyer["subscriptions"] == ["", "dsk_key_bug", "dsk_key_strap", ""]
-    assert keyer["ftb_input"] == 3 and keyer["mixer"] == "mixer"
-    assert [(edge, size) for edge, size in app.avp.edges.plans if edge.startswith("dsk_key_")] == [
-        ("dsk_key_bug", 2), ("dsk_key_strap", 2)]
+    # One input per source of the keyer's pool (here the page both keys share), then the fade
+    # to black: nothing feeds it; the keyer holds a black frame there.
+    assert keyer["src"] == ["mixer_final_out", "dsk_src_0", "dsk_ftb"]
+    assert keyer["subscriptions"] == ["", "dsk_src_0", ""]
+    assert keyer["ftb_input"] == 2 and keyer["ftb_layer"] == 3 and keyer["mixer"] == "mixer"
+    assert keyer["key_sources"] == [1, 1]   # both keys draw the page's one input
+    assert [(edge, size) for edge, size in app.avp.edges.plans if edge.startswith("dsk_")] == [("dsk_src_0", 2)]
     assert keyer["clock_input"] == 0 and "latency_ms" not in keyer
     assert keyer["max_layers"] == 4 and keyer["metadata_key"] == "dsk_layers_v1"
-    assert keyer["layers"][3] == {"input": 3, "dst_x": 0, "dst_y": 0, "dst_w": 1920, "dst_h": 1080, "z": 3, "blend": True}
+    assert keyer["layers"][3] == {"input": 2, "dst_x": 0, "dst_y": 0, "dst_w": 1920, "dst_h": 1080, "z": 3, "blend": True}
     assert keyer["layers"][0] == {"dst_x": 0, "dst_y": 0, "dst_w": 1920, "dst_h": 1080}
-    assert keyer["layers"][1] == {"input": 1, "dst_x": 1700, "dst_y": 40, "dst_w": 160, "dst_h": 90, "z": 1, "blend": True}
+    assert keyer["layers"][1] == {"input": 1, "dst_x": 1700, "dst_y": 40, "dst_w": 160, "dst_h": 90, "z": 1, "blend": True,
+                                  "fit": "stretch"}
     assert keyer["layers"][2]["dst_w"] == 1920 and keyer["layers"][2]["blend"] is True
-    assert keyer["active_inputs"] == 0b011   # program plus the key declared on
-    assert FakeMixer.instances[-1].aux_routes == [("page", "dsk_key_bug"), ("page", "dsk_key_strap")]
+    assert keyer["active_inputs"] == 0b011   # program plus the key declared on (mask bits are layers)
+    assert FakeMixer.instances[-1].aux_routes == [("page", "dsk_src_0")]
     # Keys need their alpha even when no scene blends the page.
     assert nodes["input_1_to_cuda"]["drop_alpha"] is False
     # No clean rendition: no split, the only encoder reads the keyed program.
@@ -2257,12 +2259,13 @@ def test_dsk_keys_the_program_after_the_mixer_with_one_small_program_clocked_pas
     assert nodes["scale_sdr"]["src"] == "program_measured"
 
 
-def test_dsk_composes_the_whole_canvas_unless_a_key_says_its_rectangle_is_enough(tmp_path, monkeypatch):
+def test_dsk_composes_every_key_within_its_rectangle(tmp_path, monkeypatch):
     _, nodes = _dsk_app(tmp_path, monkeypatch, [{"id": "sdr", "port": 5004}])
-    assert nodes["dsk_comp"]["bounded_keys"] == []
+    assert nodes["dsk_comp"]["bounded_keys"] is True and nodes["dsk_comp"]["max_viewports"] == 3
+    # The old per-key opt-in is accepted and changes nothing.
     keys = [{**key, "bounded": i == 1} for i, key in enumerate(DSK_KEYS["keys"])]
     _, nodes = _dsk_app(tmp_path, monkeypatch, [{"id": "sdr", "port": 5004}], dsk={**DSK_KEYS, "keys": keys})
-    assert nodes["dsk_comp"]["bounded_keys"] == [2]   # the second key's input; input 0 is the program
+    assert nodes["dsk_comp"]["bounded_keys"] is True
 
 
 def test_dsk_clean_and_dirty_renditions_each_keep_sdr_and_hdr(tmp_path, monkeypatch):
@@ -2486,7 +2489,7 @@ def test_mixer_fade_rejects_an_unknown_curve():
 
 @pytest.mark.parametrize("dsk,message", [
     ({"keys": [{"id": "k", "source": "cam"}]}, "source must have alpha"),
-    ({"keys": [{"id": f"k{i}", "source": "page"} for i in range(5)]}, "at most 4 keys"),
+    ({"keys": [{"id": f"k{i}", "source": "page"} for i in range(5)], "budget_ms": 0.5}, "estimated at"),
     ({"keys": [{"id": "k", "source": "page"}, {"id": "k", "source": "page"}]}, "duplicate"),
     ({"keys": [{"id": "k", "source": "page", "on": 1}]}, "on must be a boolean"),
     ({"keys": [{"id": "k", "source": "page", "bounded": "lower"}]}, "bounded must be a boolean"),

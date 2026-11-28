@@ -41,8 +41,8 @@ def test_a_flattened_scene_used_by_a_key_is_a_source_under_its_own_id():
     # Its own size: the items' bounds, even, not the canvas. The rotated bug widens them a little.
     assert flat.origin == (0, 20) and flat.width == 1920 and flat.height == 1048 - 20
     key, = cfg.dsk_keys
-    # Keyed where it was authored, 1:1, and only within its rectangles.
-    assert (key.dst.x, key.dst.y, key.dst.w, key.dst.h) == (0, 20, flat.width, flat.height) and key.bounded
+    # Keyed where it was authored, 1:1 (the keyer composes every key within its rectangles).
+    assert (key.dst.x, key.dst.y, key.dst.w, key.dst.h) == (0, 20, flat.width, flat.height)
 
 
 def test_naming_a_scene_as_a_key_source_turns_its_flattening_on():
@@ -179,16 +179,20 @@ def test_graph_renders_the_flattened_scene_in_its_own_compositor(native_boundary
     # node: no colour stage, which would hand on frames without their alpha planes.
     fan_out = nodes["mixer_otm_graphics"]
     assert fan_out["src"] == "mixer_flat_graphics_out" and fan_out["group"] == "mixer_flat_graphics"
-    assert fan_out["dst"][:2] == ["mixer_graphics_a", "mixer_graphics_b"] and "dsk_key_GFX" in fan_out["dst"]
+    keyer = nodes["dsk_comp"]
+    pool_edge = keyer["src"][keyer["key_sources"][0]]   # the keyer's input for the key's source
+    assert fan_out["dst"][:2] == ["mixer_graphics_a", "mixer_graphics_b"] and pool_edge in fan_out["dst"]
     assert not any(n.get("src") == "mixer_flat_graphics_out" and n["name"] != "mixer_otm_graphics" for n in nodes.values())
     # A pad on both slots, after the declared sources, and a mixer.source like any other.
     assert nodes["mixer_comp_a"]["src"][-1] == "mixer_graphics_a"
     # (pad 5: the scene shows the bug twice, so that source has two pads, as on any take of the scene)
     assert any(e.startswith("mixer.source mixer graphics mixer_otm_graphics 5") for e in app.avp.events)
     # The keyer draws it where it was authored and has room for its content rectangles.
-    keyer = nodes["dsk_comp"]
-    assert keyer["layers"][1] == {"input": 1, "dst_x": 0, "dst_y": 20, "dst_w": 1920, "dst_h": 1028, "z": 1, "blend": True}
-    assert keyer["bounded_keys"] == [1] and keyer["max_layers"] == len(keyer["layers"]) + 16
+    assert keyer["layers"][1] == {"input": keyer["key_sources"][0], "dst_x": 0, "dst_y": 20, "dst_w": 1920, "dst_h": 1028,
+                                  "z": 1, "blend": True, "fit": "stretch"}
+    assert keyer["bounded_keys"] is True and keyer["max_layers"] == len(keyer["layers"]) + 16
+    # Its frames come from a small pool: the keyer queues two of them, not six.
+    assert keyer["key_queue"][keyer["key_sources"][0]] == 2
     # The scene that shows it draws one blended layer.
     scene = next(json.loads(e.split(" ", 3)[3]) for e in app.avp.events if e.startswith("mixer.scene mixer over "))
     assert scene["sources"]["graphics"]["blend"] is True

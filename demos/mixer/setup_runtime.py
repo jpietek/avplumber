@@ -44,6 +44,7 @@ class SetupSettings(TypedDict):
     weights: list[int]
     encodes: dict[str, dict[str, Any]]
     dsk: list[str]
+    dsk_keys: list[dict[str, Any]]   # keys of the show's other alpha sources, and the pages as one combo (demo_recipe.validate_dsk)
     clean_feed: bool
     extra_aux: int
     browser_motion: str
@@ -54,7 +55,7 @@ class SetupSettings(TypedDict):
 
 DEFAULT_SETTINGS = SetupSettings(orientation="portrait", fps=60, bit_depth=10, chroma="422",
                                  source_count=16, scene_count=32, layout="balanced", weights=[8, 4, 2, 0, 2, 0, 0, 0, 0, 0],
-                                 encodes={}, dsk=[], clean_feed=False, extra_aux=0, browser_motion="static",
+                                 encodes={}, dsk=[], dsk_keys=[], clean_feed=False, extra_aux=0, browser_motion="static",
                                  decode_mix="profile", source_thumbnails=False, alpha_format="prores4444")
 # The source types a show is mixed of, by their index in "weights". The table is fixed: a new type
 # is appended, and saved settings with fewer weights have none of the later types.
@@ -148,7 +149,7 @@ def current_settings(profile, settings):
     encodes = {**programs, "extra": dict(defaults["aux"]), **encodes}
     encodes = {o: {"codec": "hevc_nvenc" if o == "hdr" else "h264_nvenc", **e} if isinstance(e, dict) else e
                for o, e in encodes.items()}
-    return {"extra_aux": 0, "browser_motion": "static", "decode_mix": "profile", "source_thumbnails": False,
+    return {"extra_aux": 0, "browser_motion": "static", "decode_mix": "profile", "source_thumbnails": False, "dsk_keys": [],
             "alpha_format": DEFAULT_SETTINGS["alpha_format"],
             **{k: v for k, v in settings.items() if k not in ("browser_frame_queue", "browser_ring_size", "bitrate_kbps")},
             "encodes": encodes, **({"weights": [*weights, *[0] * (len(SOURCE_TYPES) - len(weights))]}
@@ -224,7 +225,8 @@ def recipe_for(profile, settings):
                 if key == "fps" else settings[key] not in choices or key == "bit_depth" and type(settings[key]) is not int):
             raise ValueError(f"Unsupported {key}")
     dsk = settings["dsk"]
-    validate_dsk(dsk, settings["clean_feed"])
+    # Only the pages are sources of their own; the rows key sources the show has anyway.
+    validate_dsk(dsk, settings["clean_feed"], settings["dsk_keys"])
     # Key pages are sources too: they take their share of the same budget. A show above the
     # limit of its rate and canvas is scaled down to it, not refused: switching 110 SDR inputs
     # at 30 fps to a 10-bit canvas keeps the mix at the capacity of the new mode.
@@ -332,7 +334,7 @@ def recipe_for(profile, settings):
                         if counts[index] == 1 and index in (0, 5):
                             source["pattern"] = "bars"
                         break
-    recipe["dsk"], recipe["clean_feed"] = dsk, settings["clean_feed"]
+    recipe["dsk"], recipe["dsk_keys"], recipe["clean_feed"] = dsk, settings["dsk_keys"], settings["clean_feed"]
     if settings["source_thumbnails"]:
         # 1080p banks: 240x135 cells, at least the size the web UI and the desktop show a cell at in
         # their default layouts; the 1024x576 default's 128x72 cells are enlarged there and blur.
