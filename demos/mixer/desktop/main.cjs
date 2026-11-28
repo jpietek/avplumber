@@ -40,13 +40,19 @@ function openView(key, address = origin + views[key].route, background = false) 
     return existing;
   }
   // Never larger than the work area: at 250 % scaling a 3840x2160 screen is 1536x864, so the Mixer's
-  // 900 would put the window's bottom, and menus opening there, below the screen. workspace.bounds
+  // 900 would put the window's bottom, and menus opening there, below the screen. The size is the
+  // window's own: the window manager adds its title bar on top, so leave room for one. workspace.bounds
   // clamps a restored position only; a first run, or Wayland (no positions), gets the raw size.
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
   const bounds = workspace.bounds(key, view);
+  const titleBar = 48;
+  // The Mixer is one page that must fit without scrolling: give it the whole work area when its
+  // size does not fit, and let the window manager place the title bar. A size the operator restored
+  // to one that fits is kept.
+  const maximize = key === 'mixer' && (bounds.width > area.width || bounds.height + titleBar > area.height);
   const win = new BrowserWindow({
-    title: view.title, ...bounds, width: Math.min(bounds.width, area.width), height: Math.min(bounds.height, area.height),
-    backgroundColor: '#15191c', show: false,
+    title: view.title, ...bounds, width: Math.min(bounds.width, area.width), height: Math.min(bounds.height, area.height - titleBar),
+    backgroundColor: '#15191c', show: false, icon: path.join(__dirname, 'icon.png'),
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false,
       preload: path.join(__dirname, 'preload.cjs') }
   });
@@ -60,7 +66,7 @@ function openView(key, address = origin + views[key].route, background = false) 
   for (const event of ['move', 'resize', 'maximize', 'unmaximize']) win.on(event, remember);
   win.on('close', remember);
   win.once('ready-to-show', () => {
-    if (maximized) win.maximize();
+    if (maximized || maximize) win.maximize();
     if (background) win.showInactive();
     else win.show();
     if (key === 'mixer') {

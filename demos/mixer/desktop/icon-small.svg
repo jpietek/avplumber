@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- icon.svg redrawn on the 16 px pixel grid: its 3x3 multiviewer blurs below 24 px. -->
+  <rect x="0" y="0" width="16" height="16" rx="3.5" fill="#7c86c4"/>
+  <rect x="0.75" y="0.75" width="14.5" height="14.5" rx="2.75" fill="#1c2036"/>
+  <rect x="2" y="2" width="7" height="7" fill="#ff2b3a"/>
+  <rect x="3" y="3" width="5" height="3" fill="#4a7dff"/>
+  <rect x="6" y="3" width="1" height="1" fill="#ffd84a"/>
+  <rect x="3" y="6" width="5" height="2" fill="#1fcf7a"/>
+  <rect x="10" y="2" width="4" height="3" fill="#ff6a4d"/>
+  <rect x="10" y="6" width="4" height="3" fill="#2ee66b"/>
+  <rect x="11" y="7" width="2" height="1" fill="#22b8ff"/>
+  <rect x="2" y="10" width="3" height="4" fill="#7fd84a"/>
+  <rect x="6" y="10" width="3" height="4" fill="#ffb42a"/>
+  <rect x="10" y="10" width="4" height="4" fill="#c25cf0"/>
+</svg>
