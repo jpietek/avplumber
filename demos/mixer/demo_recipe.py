@@ -176,11 +176,15 @@ def scenes(sources, width, height, count, weights, seed, alpha_background=None, 
                 "fit": "contain", **({"blend": True} if blend else {}),
                 **({"filter": scale_filter} if scale_filter else {})}
 
+    by_id = {s["id"]: s for s in sources}
+
     def random_box(source, minimum, maximum):
+        """A box over the scene's background: a source with alpha blends, or a page (a panel on a
+        transparent body) would cover the layers beneath with black around its graphic."""
         fraction = rng.uniform(minimum, maximum)
         w, h = max(2, int(width * fraction) & ~1), max(2, int(height * fraction) & ~1)
         return item(source, rng.randrange((width - w) // 2 + 1) * 2,
-                    rng.randrange((height - h) // 2 + 1) * 2, w, h)
+                    rng.randrange((height - h) // 2 + 1) * 2, w, h, blend=has_alpha(by_id[source]))
 
     def key_items(index):
         """The upstream keys of the keyed scene *index*, named key1.. for mixer.item, blending

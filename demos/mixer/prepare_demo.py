@@ -489,9 +489,11 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg", *, vpx_ffmp
         keys.append({"id": page, "source": f"dsk_{page}", "dst": {"x": x, "y": y, "w": w, "h": h}, "on": True})
     if combo:
         # The pages as one graphics scene, flattened and keyed as one: one key pass for all of them,
-        # and each page an item mixer.item takes in and out.
+        # and each page an item mixer.item takes in and out. Each page blends, as its own key would:
+        # drawn opaque (a page item's default), its whole window is a black box in the combo.
         scene_list.append({"id": "graphics", "flatten": True, "label": "Graphics",
-                           "items": [{"id": k["id"], "source": k["source"], "dst": k["dst"], "fit": "stretch"} for k in keys]})
+                           "items": [{"id": k["id"], "source": k["source"], "dst": k["dst"], "fit": "stretch",
+                                      "blend": True} for k in keys]})
         keys = [{"id": "graphics", "source": "graphics", "label": "Graphics", "on": True}]
     flattened = [scene["id"] for scene in scene_list if scene.get("flatten")]   # what scene:<n> indexes
     for i, row in enumerate(r for r in rows if r["source"] != COMBO_PAGES):
