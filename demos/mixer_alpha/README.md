@@ -93,7 +93,9 @@ folders. `prepare` removes the folders and stingers of other versions, and the f
 The pack's 11 sources are inputs of the show, and Setup counts them in its limits. With the format
 gallery there are 27. The pack also adds 7 keys and 11 scenes (12 with the gallery). At a show's
 source limit, the pack's sources come out of the show's own: the 192-input desktop show keeps 192
-inputs and three thumbnail banks, as 177 sources, 4 key pages and the 11 graphics. The
+inputs and three thumbnail banks, as 177 sources, 4 key pages and the 11 graphics. A scene count
+above what the pack leaves is lowered the same way. Where the pack's graphics would take every
+source the instance has room for at the rate, Setup refuses the pack and says so. The
 `graphics_pack.cost` function supplies the figures that the Setup page shows.
 
 - **NVDEC:** the LIVE bug is a key and fill pair of H.264 files, two NVDEC decodes, which come
