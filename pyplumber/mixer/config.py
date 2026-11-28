@@ -41,6 +41,10 @@ def layer_filter(name: str) -> Dict[str, Any]:
 
 
 TRANSITIONS = ("cut", "fade", "wipe", "move")
+# How deep scenes may sit inside scenes (an item naming a scene, scene_refs.py): a scene with no
+# such item has depth 0. Each level multiplies the layers a deep chain can add to one compositor.
+DEFAULT_SCENE_MAX_DEPTH = 4
+SCENE_MAX_DEPTH_LIMIT = 8
 # Compositor/transition working formats: the semiplanar family only. NV12 is the
 # 8-bit default; P010/P210 are 10-bit 4:2:0/4:2:2. Planar layouts are excluded on
 # purpose: the compositor cannot promote 8-bit sources or draw the RGBA wipe
@@ -606,6 +610,7 @@ class MixerConfig:
     audio: Any = None   # audio_processors.AudioSection: routing and extras for audio_mixer's own channels
     # flatten.Flattened per flattened scene; a built one is also a source of kind "scene" in `sources`.
     flattened: Tuple[Any, ...] = ()
+    scene_max_depth: int = DEFAULT_SCENE_MAX_DEPTH   # canvas.scene_max_depth (scene_refs.py)
 
     def __post_init__(self):
         if type(self.max_compositor_layers) is not int or not 1 <= self.max_compositor_layers <= 2_147_483_647:
@@ -716,12 +721,15 @@ class MixerConfig:
 
     @property
     def alias_counts(self) -> Dict[str, int]:
-        """Highest number of times each source appears within one scene."""
+        """Highest number of times each source appears within one scene, scenes drawn inline in
+        it included."""
+        from . import scene_refs
+        show = scene_refs.of(self)
         counts = {s.id: 1 for s in self.sources}
         for scene in self.scenes:
             seen: Dict[str, int] = {}
-            for item in scene.items:
-                seen[item.source] = seen.get(item.source, 0) + 1
+            for source in scene_refs.leaf_sources(show, scene):
+                seen[source] = seen.get(source, 0) + 1
             for source, n in seen.items():
                 counts[source] = max(counts[source], n)
         return counts
@@ -1051,6 +1059,9 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
     input_routing = canvas.get("input_routing", "input")
     if input_routing not in INPUT_ROUTINGS:
         raise ConfigError(f"canvas.input_routing must be one of {', '.join(INPUT_ROUTINGS)}")
+    scene_max_depth = canvas.get("scene_max_depth", DEFAULT_SCENE_MAX_DEPTH)
+    if type(scene_max_depth) is not int or not 1 <= scene_max_depth <= SCENE_MAX_DEPTH_LIMIT:
+        raise ConfigError(f"canvas.scene_max_depth must be a whole number from 1 to {SCENE_MAX_DEPTH_LIMIT}")
     latency_ms = canvas.get("latency_ms")
     if latency_ms is not None:
         try:
@@ -1120,7 +1131,8 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
     # A scene the keyer's pool names explicitly is built too, so a key can be switched to it live.
     if isinstance(dsk_doc, dict) and isinstance(dsk_doc.get("sources"), list):
         keyed |= {s for s in dsk_doc["sources"] if isinstance(s, str)}
-    scenes, flattened = _parse_scenes(doc["scenes"], ids, keyed, (canvas_w, canvas_h, working_format), fps, latency_ms)
+    scenes, flattened = _parse_scenes(doc["scenes"], ids, keyed, (canvas_w, canvas_h, working_format), fps, latency_ms,
+                                      scene_max_depth)
     sources = list(ids.values())   # with the flattened scenes that are built, after the declared sources
     if len(sources) > MAX_SOURCES:
         raise ConfigError(f"at most {MAX_SOURCES} sources per show, flattened scenes included: each is a compositor pad "
@@ -1143,7 +1155,9 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
                        source_fan_out=source_fan_out, decoded_frames_ahead=decoded_frames_ahead,
                        raw_pool_frames=raw_pool_frames, decoder_pool_budget_mib=decoder_pool_budget_mib,
                        decoder_park_limit=decoder_park_limit, out_color=out_color, flattened=flattened,
-                       wipe_color=wipe_color, **_parse_control(doc.get("control", {}), wipes))
+                       scene_max_depth=scene_max_depth, wipe_color=wipe_color, **_parse_control(doc.get("control", {}), wipes))
+    from . import scene_refs
+    scene_refs.check_budgets(cfg)
     from .audio_processors import parse_audio   # it raises this module's ConfigError
     return replace(cfg, aux_buses=parse_aux_buses(doc.get("aux_buses", []), cfg),
                    audio=parse_audio(doc.get("audio")),
@@ -1151,12 +1165,15 @@ def parse(doc: Dict[str, Any]) -> MixerConfig:
                                 {f.id: f for f in flattened if f.built}, {sc.id: sc for sc in scenes}, alpha_layer))
 
 
-def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, int, str], fps, latency_ms):
+def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, int, str], fps, latency_ms,
+                  max_depth: int = DEFAULT_SCENE_MAX_DEPTH):
     """The show's scenes and its flattened scenes (flatten.Flattened). A flattened scene that a
     key or another scene uses joins *ids* as a source of kind "scene" under its own id, so that
     everything that takes a source takes it. *keyed*: what the downstream keys name as sources;
-    naming a scene turns its flattening on."""
+    naming a scene turns its flattening on. An item may name a scene that is not flattened: its
+    items are drawn inline (scene_refs.py). *max_depth*: canvas.scene_max_depth."""
     from . import flatten as flat   # it raises this module's ConfigError
+    from . import scene_refs
     if not isinstance(docs, list):
         raise ConfigError("scenes must be a list")
     names: List[str] = []
@@ -1168,29 +1185,30 @@ def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, i
             raise ConfigError(f"scenes[{i}]: duplicate scene id '{names[-1]}'")
         if not isinstance(sc.get("flatten", False), bool):
             raise ConfigError(f"scenes[{i}]: flatten must be a boolean")
-    # A name that is a source is that source; otherwise an item may name a scene.
-    uses = {name: [it.get("source") for it in sc["items"]
-                   if isinstance(it, dict) and it.get("source") in names and it.get("source") not in ids]
-            for name, sc in zip(names, docs)}
+    uses = scene_refs.uses(docs, names, ids)
     flat_ids = {name for name, sc in zip(names, docs) if sc.get("flatten", False) or (name in keyed and name not in ids)}
     for name in sorted(flat_ids & set(ids)):
         raise ConfigError(f"scene '{name}' is flattened, which makes its id a source id, and a source is called that already")
-    levels = flat.check_nesting(uses, flat_ids)
-    for name, used in uses.items():
-        for other in used:
-            if other not in flat_ids:
-                # Flattening stays the operator's choice: nothing here asks for it. Scene re-entry
-                # replaces this refusal by drawing the child's layers in the parent's.
-                raise ConfigError(f"scene '{name}' draws scene '{other}', which is not flattened: its layers would be "
-                                  f"drawn inline in '{name}', which is not in this version")
-    referenced = set(keyed) | {other for used in uses.values() for other in used}
-    parsed: Dict[int, Scene] = {}
-    flattened = []
-    placed: Dict[str, Rect] = {}   # a flattened scene's canvas on the program's: where an item without a box draws it
+    levels = scene_refs.check(uses, flat_ids, max_depth=max_depth)
+    used_by_items = {other for used in uses.values() for other in used}
+    referenced = set(keyed) | used_by_items
+    parsed: Dict[str, Scene] = {}
+    flattened: Dict[str, Any] = {}
+    placed: Dict[str, Rect] = {}   # a used scene's canvas on the program's: where an item without a box draws it
+    # Scenes drawn inline, as items place them: never sources (no pad, no input, no picker entry).
+    inline: Dict[str, Source] = {}
+    show = scene_refs.Show(parsed, ids, canvas)
 
     def parse_scene(i: int) -> Scene:
         sc, where = docs[i], f"scenes[{i}]"
-        items = [parse_item(it, f"{where}.items[{j}]", ids, canvas=canvas, placements=placed)
+        for j, it in enumerate(sc["items"]):
+            if isinstance(it, dict) and it.get("source") in uses[names[i]]:
+                # A scene is drawn for its alpha, inline or flattened alike, so that switching its
+                # flatten never changes what is valid; debug reads one source's metadata.
+                if it.get("blend", True) is not True or it.get("debug", False):
+                    raise ConfigError(f"{where}.items[{j}]: an item of scene '{it['source']}' blends and has no debug "
+                                      "(give the scene an opaque background item instead)")
+        items = [parse_item(it, f"{where}.items[{j}]", {**ids, **inline}, canvas=canvas, placements=placed)
                  for j, it in enumerate(sc["items"])]
         named = [item.id for item in items if item.id]
         if len(set(named)) != len(named):
@@ -1199,23 +1217,24 @@ def _parse_scenes(docs: Any, ids: Dict[str, Source], keyed, canvas: Tuple[int, i
         if pin not in flat.PINS or not isinstance(label, str):
             raise ConfigError(f"{where}: pin must be one of {flat.PINS[1:]} and label a string")
         size = sc.get("size")
+        if size is not None and (names[i] in flat_ids or names[i] in used_by_items):
+            size = flat.declared_size(size, f"scene '{names[i]}'")
         return Scene(names[i], tuple(items), names[i] in flat_ids, tuple(size) if isinstance(size, list) else size, pin, label)
 
-    # Flattened scenes first: their size, which an item or a key placing one needs, comes from their
-    # own items, and those are plain sources (flatten.MAX_DEPTH).
-    for i, name in enumerate(names):
-        if name not in flat_ids:
-            continue
-        parsed[i] = parse_scene(i)
-        flattened.append(flat.derive(parsed[i], size=parsed[i].size, canvas=canvas[:2], fps=fps, latency_ms=latency_ms,
-                                     level=levels[name], built=name in referenced))
-        if flattened[-1].built:
-            ids[name] = Source(name, "scene", name, flattened[-1].width, flattened[-1].height)
-            placed[name] = Rect(*flattened[-1].origin, flattened[-1].width, flattened[-1].height)
-    for i, name in enumerate(names):
-        if i not in parsed:
-            parsed[i] = parse_scene(i)
-    return [parsed[i] for i in range(len(names))], tuple(flattened)
+    # Children first: the size of a scene, which an item placing it needs, comes from its own items.
+    for name in scene_refs.children_first(names, uses):
+        i = names.index(name)
+        parsed[name] = parse_scene(i)
+        if name in flat_ids:
+            flattened[name] = flat.derive(show, parsed[name], size=parsed[name].size, canvas=canvas[:2], fps=fps,
+                                          latency_ms=latency_ms, level=levels[name], built=name in referenced)
+            if flattened[name].built:
+                ids[name] = Source(name, "scene", name, flattened[name].width, flattened[name].height)
+                placed[name] = Rect(*flattened[name].origin, flattened[name].width, flattened[name].height)
+        elif name in used_by_items:
+            placed[name] = show.frame(parsed[name])
+            inline[name] = Source(name, "scene", name, placed[name].w, placed[name].h)
+    return [parsed[n] for n in names], tuple(flattened[n] for n in names if n in flattened)
 
 
 _DSK_KEY_FIELDS = ("id", "on", "label", "bounded")   # a key's own; the rest is its layer (layer_model.parse_item)
@@ -1524,10 +1543,7 @@ def with_probed_sizes(cfg: MixerConfig, probe=probe_video_size) -> MixerConfig:
 
 
 def scene_layers(cfg: MixerConfig, scene: Scene) -> Dict[str, Dict[str, Any]]:
-    """Compositor layers keyed by mixer source name; item order is z-order."""
-    layers: Dict[str, Dict[str, Any]] = {}
-    seen: Dict[str, int] = {}
-    for z, item in enumerate(scene.items):
-        seen[item.source] = seen.get(item.source, 0) + 1
-        layers[alias_name(item.source, seen[item.source])] = item_layer(cfg, item, z, scene_id=scene.id)
-    return layers
+    """Compositor layers keyed by mixer source name; item order is z-order, and the items of a
+    scene drawn inline take its item's place (scene_refs.py)."""
+    from . import scene_refs
+    return scene_refs.scene_layers(scene_refs.of(cfg), scene)
