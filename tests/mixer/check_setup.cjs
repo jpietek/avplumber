@@ -507,6 +507,40 @@ const { chromium } = require('playwright');
     assert.equal(keyed.weights.reduce((a,b)=>a+b,0),keyed.source_count);
     await reset({...low,weights:low.weights.slice(0,9)});
     assert.deepEqual((await apply()).weights,low.weights);
+    // A show set up with more sources than its 8-bit 4:2:2 canvas takes: recipe_for lowers source_count and
+    // keeps the weights, now proportions. The page loads the counts the planner made from them (two alpha
+    // clips keyed by two rows), not the Balanced mix, which has none: nothing to apply on load.
+    const scaled = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c', [
+      'import json',
+      'from demos.mixer import gpu_spec, setup_runtime as sr',
+      'from demos.mixer.instance_profiles import geforce_profile',
+      'p = geforce_profile(gpu_spec.GpuSpec("GPU", "12.0", 16303, 11200, 2, 2, True))',
+      's = {**sr.desktop_preset(96, p), "fps": 25, "bit_depth": 8, "chroma": "422", "source_count": 92,',
+      '     "weights": [40, 0, 0, 20, 16, 8, 0, 0, 0, 8], "alpha_format": "prores4444",',
+      '     "dsk": ["lower_third", "ticker", "bug_left", "bug_right"], "clean_feed": True,',
+      '     "dsk_keys": [{"source": "alpha:0", "place": "lower_third", "on": False}, {"source": "alpha:1", "place": "bug_right", "on": False}]}',
+      'saved = sr.recipe_for(p, s)["setup"]',
+      'counts = sr.source_counts(sr.for_mode(p, 8, "422"), saved["source_count"], saved["weights"], 25, len(saved["dsk"]))',
+      'print(json.dumps({"profile": p, "saved": saved, "counts": counts}))'].join('\n')],
+      {cwd: path.join(__dirname, '../..')}));
+    assert.notEqual(scaled.saved.weights.reduce((a,b)=>a+b,0),scaled.saved.source_count,'the fixture saves proportions');
+    assert.equal(scaled.counts[9],scaled.profile.alpha_clips[25],'the planner caps the alpha clips at the desktop CPUs');
+    profiles.geforce=scaled.profile;
+    await reset(scaled.saved);
+    await page.waitForFunction(()=>document.getElementById('change-heading').textContent==='Changes to apply');
+    assert.ok(await pending.isHidden(),`no change on load: ${await text('change-list')}`);
+    assert.deepEqual(await page.locator('#source-controls input[type=number]').evaluateAll(f=>f.map(i=>Number(i.value))),
+      [0,1,4,2,3,6,5,7,8,9].map(i=>scaled.counts[i]),'the form shows the planner’s counts');
+    assert.ok(await page.locator('#source-removal').isHidden());
+    // Lowering the clips below a key's flags the row, says what Apply would remove, and blocks it.
+    await count('alpha').fill('1');
+    assert.equal(await text('source-removal'),`Apply removes sources the running show has: Alpha clip ${scaled.counts[9]} → 1.`);
+    assert.equal(await page.locator('#dsk-rows select[aria-invalid="true"]').count(),1);
+    assert.equal(await text('error'),'A key uses Alpha clip 2, which this setup does not have: add the source or remove the key.');
+    assert.equal(await page.locator('#apply').isDisabled(),true);
+    await page.locator('#dsk-rows .dsk-row').nth(1).locator('button').click();
+    assert.equal(await text('error'),'');
+    assert.deepEqual((await apply()).dsk_keys,[scaled.saved.dsk_keys[0]]);
     // The alpha DSK demo: a button loads its preset, the fixed show's controls lock, the setting
     // round-trips, and Generic show returns to the counts on the page.
     const alphaPreset = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c',

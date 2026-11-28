@@ -196,8 +196,9 @@ for limits in geforce["mode_limits"].values():
 INSTANCE_PROFILES[InstanceType.GEFORCE] = geforce
 
 # Alpha clips (ProRes 4444, QuickTime Animation...) are decoded by libavcodec on the host's CPUs,
-# four threads a clip, beside the show: by rate, how many Setup offers. Conservative figures, not
-# yet measured beside a full show on these instances; a desktop has the cores for twice as many.
+# four threads a clip, beside the show: by rate, how many Setup offers, on every canvas (no mode_limits
+# entry: the decode does not depend on the canvas format, the GPU's conversion is a small share). Conservative
+# figures, not yet measured beside a full show on these instances; a desktop has the cores for twice as many.
 for _type, _profile in INSTANCE_PROFILES.items():
     _profile["alpha_clips"] = ({25: 4, 30: 4, 50: 2, 60: 2} if _type is InstanceType.GEFORCE
                                else {25: 2, 30: 2, 50: 1, 60: 1})
@@ -238,6 +239,8 @@ def geforce_profile(spec):
         profile["canvas"]["decoder_pool_budget_mib"] = int(profile["canvas"]["decoder_pool_budget_mib"] * shares["memory"])
     profile["nvenc"]["budget_pct"] = round(profile["nvenc"]["budget_pct"] * shares["encode"])
     profile["nvenc"]["max_outputs"] = 12
+    # The desktop's CPUs decode the alpha clips, whatever the GPU: its own figures, not the reference instance's.
+    profile["alpha_clips"] = dict(INSTANCE_PROFILES[InstanceType.GEFORCE]["alpha_clips"])
     profile["reference_profile"] = reference.value
     profile["scaled_from"] = {"name": spec.name, "nvdec": spec.nvdec, "nvenc": spec.nvenc,
                               "free_mib": spec.free_mib, "known": spec.known, "reference": reference.value,
