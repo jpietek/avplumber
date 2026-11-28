@@ -18,10 +18,14 @@ DSK_PAGES = tuple(DSK_WINDOWS)
 # Where a Setup key row places its source: the page windows' places (dsk_rects in prepare_demo),
 # or the whole canvas, the source fitted into it.
 DSK_PLACES = ("full", *DSK_PAGES)
-# What a key row may name: a generated browser source or alpha clip by its index among the show's
-# sources of that kind ("browser:2", "alpha:0"), or "combo:pages", the selected pages keyed as one
-# flattened scene (a combo) instead of one key each.
-DSK_REF_KINDS = {"browser": "browser", "alpha": "alpha"}
+# What a Setup row may name, ``<kind>:<n>``: the n-th of the show's generated sources or flattened
+# scenes of a kind, in show order ("browser:2", "alpha:0", "scene:0"); what each kind is called.
+REF_KINDS = {"browser": "browser sources", "alpha": "alpha clips", "scene": "flattened scenes"}
+# A key row may also name "combo:pages", the selected pages keyed as one flattened scene (a combo)
+# instead of one key each. That combo is the only scene Setup flattens, so "scene:0" is it: another
+# key of the same combo, one render and one blend more. Generated scenes are opaque full-canvas
+# layouts, never keys.
+DSK_REF_KINDS = tuple(REF_KINDS)
 COMBO_PAGES = "combo:pages"
 
 
@@ -38,22 +42,40 @@ def validate_dsk(pages, clean_feed, rows=()):
         if (not isinstance(row, dict) or set(row) - {"source", "place", "on"} or not isinstance(row.get("on", False), bool)
                 or row.get("place", "full") not in DSK_PLACES
                 or not (row.get("source") == COMBO_PAGES or kind in DSK_REF_KINDS and number.isdecimal())):
-            raise ValueError(f"dsk_keys[{i}] must be {{source: browser:<n> | alpha:<n> | {COMBO_PAGES}, place: "
-                             f"{' | '.join(DSK_PLACES)}, on: bool}}")
+            raise ValueError(f"dsk_keys[{i}] must be {{source: {' | '.join(f'{k}:<n>' for k in DSK_REF_KINDS)} | "
+                             f"{COMBO_PAGES}, place: {' | '.join(DSK_PLACES)}, on: bool}}")
     combos = sum(row["source"] == COMBO_PAGES for row in rows)
     if combos > 1 or combos and not pages:
         raise ValueError(f"{COMBO_PAGES} combines the selected dsk pages into one key: once, with pages selected")
+    if not combos and any(row["source"].startswith("scene:") for row in rows):
+        raise ValueError(f"scene:<n> keys a flattened scene; the only one Setup makes is the pages combo ({COMBO_PAGES})")
     if not isinstance(clean_feed, bool) or clean_feed and not pages and not rows:
         raise ValueError("clean_feed must be a boolean and needs at least one key")
 
 
-def dsk_ref_source(ref, source_ids):
-    """The source id a key row's *ref* ("browser:<n>", "alpha:<n>") names among *source_ids*."""
-    kind, _, number = ref.partition(":")
-    ids = [sid for sid in source_ids if sid.startswith(f"{DSK_REF_KINDS.get(kind, '?')}_")]
+def resolve_ref(ref, named):
+    """The id a Setup row's *ref* (``<kind>:<n>``) stands for: the n-th of *named*[kind], the ids of
+    the show's sources or scenes of each kind the row may name, in show order."""
+    kind, _, number = ref.partition(":") if isinstance(ref, str) else ("", "", "")
+    if kind not in named:
+        raise ValueError(f"{ref!r} names none of the show's {' or '.join(REF_KINDS[k] for k in named)}")
+    ids, what = named[kind], REF_KINDS[kind]
     if not number.isdecimal() or int(number) >= len(ids):
-        raise ValueError(f"{ref!r} is not one of the show's {len(ids)} {kind} sources")
+        raise ValueError(f"{ref!r} is not one of the show's {len(ids)} {what} ({kind}:0 to {kind}:{len(ids) - 1})"
+                         if ids else f"{ref!r}: the show has no {what}")
     return ids[int(number)]
+
+
+def generated(source_ids, kind):
+    """The generated sources of *kind* ("browser", "alpha") among *source_ids*: prepare_demo names them <kind>_<n>."""
+    return [sid for sid in source_ids if sid.startswith(f"{kind}_")]
+
+
+def dsk_ref_source(ref, source_ids, flattened=()):
+    """The source id a key row's *ref* names: among *source_ids* for "browser:<n>" and "alpha:<n>",
+    among the show's *flattened* scene ids for "scene:<n>"."""
+    return resolve_ref(ref, {"browser": generated(source_ids, "browser"), "alpha": generated(source_ids, "alpha"),
+                             "scene": list(flattened)})
 
 
 

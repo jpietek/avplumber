@@ -14,7 +14,7 @@ import time
 from typing import Any, Literal, TypedDict
 
 from . import gpu_spec, ndi_senders, prepare_demo
-from .demo_recipe import DSK_PAGES, allocate, validate_dsk
+from .demo_recipe import DSK_PAGES, allocate, generated, resolve_ref, validate_dsk
 from .instance_profiles import INSTANCE_PROFILES, InstanceType, geforce_profile, mxl_sources
 from pyplumber.composition.nodes import MAX_INPUTS
 from pyplumber.mixer.color import TRANSFER_TAGS
@@ -73,12 +73,7 @@ def alpha_ref(index: int) -> str:
 
 def resolve_alpha_ref(ref: str, source_ids) -> str:
     """The source id ``alpha:<n>`` stands for among the show's *source_ids*: its n-th alpha clip."""
-    kind, _, number = ref.partition(":")
-    clips = [sid for sid in source_ids if sid.startswith(f"{SOURCE_TYPES[ALPHA_WEIGHT]}_")]
-    if kind != "alpha" or not number.isdecimal() or int(number) >= len(clips):
-        raise ValueError(f"{ref!r} is not one of the show's {len(clips)} alpha clips (alpha:0 to alpha:{len(clips) - 1})"
-                         if clips else f"{ref!r}: the show has no alpha clips")
-    return clips[int(number)]
+    return resolve_ref(ref, {"alpha": generated(source_ids, SOURCE_TYPES[ALPHA_WEIGHT])})
 # What the SDR 4:2:0 group's clips are coded as: the profile's choice (the qualified show; HLG clips
 # are always HEVC), H.264 with the same low-delay references, or a mix of both codecs and reference
 # structures, cycled per source by prepare_demo (hevc and h264 low delay, then hevc and h264 with

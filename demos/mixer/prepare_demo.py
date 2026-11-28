@@ -449,10 +449,13 @@ def plan(recipe, media_dir, runtime_media_dir=None, ffmpeg="ffmpeg"):
         scene_list.append({"id": "graphics", "flatten": True, "label": "Graphics",
                            "items": [{"id": k["id"], "source": k["source"], "dst": k["dst"], "fit": "stretch"} for k in keys]})
         keys = [{"id": "graphics", "source": "graphics", "label": "Graphics", "on": True}]
+    flattened = [scene["id"] for scene in scene_list if scene.get("flatten")]   # what scene:<n> indexes
     for i, row in enumerate(r for r in rows if r["source"] != COMBO_PAGES):
-        # Another alpha source of the show, in a page's place or over the whole canvas, fitted.
+        # Another alpha source of the show, or another key of the combo, in a page's place or over the
+        # whole canvas, fitted.
         x, y, w, h = rects.get(row.get("place", "full"), (0, 0, width, height))
-        keys.append({"id": f"key_{i + 1}", "source": dsk_ref_source(row["source"], declared), "dst": {"x": x, "y": y, "w": w, "h": h},
+        keys.append({"id": f"key_{i + 1}", "source": dsk_ref_source(row["source"], declared, flattened),
+                     "dst": {"x": x, "y": y, "w": w, "h": h},
                      "fit": "contain", "on": row.get("on", False)})
     renditions = recipe["renditions"]
     if recipe.get("clean_feed"):

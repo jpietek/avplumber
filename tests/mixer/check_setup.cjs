@@ -449,6 +449,16 @@ const { chromium } = require('playwright');
     const high=await apply();
     assert.deepEqual(high.weights,presets[192].weights);
     assert.equal(high.source_count+high.dsk.length,192);
+    // A key row may key the pages combo again elsewhere (scene:0), offered and kept while the combo is on.
+    const combo=[{source:'scene:0',place:'bug_right',on:false},{source:'combo:pages',place:'full',on:true}];
+    await reset({...low,dsk:['lower_third','ticker'],dsk_keys:combo});
+    const keySource=page.locator('#dsk-rows select[aria-label="Key source"]');
+    assert.equal(await keySource.inputValue(),'scene:0');
+    assert.equal(await keySource.locator('option:checked').textContent(),'Graphics combo, again');
+    assert.deepEqual((await apply()).dsk_keys,combo);
+    await page.locator('#dsk-combo').uncheck();
+    await page.locator('#dsk-add').click();
+    assert.equal(await keySource.nth(1).locator('option[value="scene:0"]').count(),0,'no combo to key again');
     assert.equal(await extraAux.getAttribute('max'),'8');
     await sources.fill('8');
     assert.equal((await apply()).source_count,8);

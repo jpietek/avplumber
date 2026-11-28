@@ -306,8 +306,26 @@ def test_setup_combines_the_pages_into_one_graphics_combo(tmp_path):
     assert cfg.dsk_budget.keys[0].mpx < cfg.canvas_w * cfg.canvas_h / 1e6 / 2
 
 
-@pytest.mark.parametrize("rows", [[{"source": "alpha:9"}], [{"source": "nope:0"}], [{"source": "alpha:0", "place": "middle"}],
-                                  [{"source": "combo:pages"}], [{"source": "alpha:0", "on": 1}]])
-def test_setup_key_rows_are_validated(tmp_path, rows):
-    with pytest.raises((ValueError, mixer_config.ConfigError)):
+def test_setup_keys_the_combo_again_elsewhere_by_scene_ref(tmp_path):
+    """scene:0 is the pages combo: a second key of it renders nothing more, it blends it once more."""
+    pages = ["lower_third", "ticker"]
+    cfg = _setup_show(tmp_path, dsk=pages, dsk_keys=[{"source": "combo:pages", "place": "full", "on": True},
+                                                     {"source": "scene:0", "place": "bug_right", "on": False}])
+    combo, again = cfg.dsk_keys
+    flat, = cfg.flattened
+    assert combo.source == again.source == flat.id and cfg.dsk_sources.count(flat.id) == 1
+    assert again.item.fit == "contain" and not again.on and again.dst != combo.dst
+
+
+@pytest.mark.parametrize("rows, message", [
+    ([{"source": "alpha:9"}], "alpha clips"), ([{"source": "nope:0"}], "must be"),
+    ([{"source": "alpha:0", "place": "middle"}], "must be"), ([{"source": "combo:pages"}], "with pages selected"),
+    ([{"source": "alpha:0", "on": 1}], "must be"), ([{"source": "scene:0"}], "only one Setup makes is the pages combo")])
+def test_setup_key_rows_are_validated(tmp_path, rows, message):
+    with pytest.raises((ValueError, mixer_config.ConfigError), match=message):
         _setup_show(tmp_path, dsk_keys=rows)
+
+
+def test_setup_names_a_scene_ref_past_the_show_s_flattened_scenes(tmp_path):
+    with pytest.raises(ValueError, match=r"'scene:1' is not one of the show's 1 flattened scenes \(scene:0 to scene:0\)"):
+        _setup_show(tmp_path, dsk=["ticker"], dsk_keys=[{"source": "combo:pages"}, {"source": "scene:1"}])
