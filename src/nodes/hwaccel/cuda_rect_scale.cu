@@ -408,20 +408,53 @@ struct AreaFilter {
     }
 };
 
+// A YUVA layer (AVP_RECT_KIND_YUVA) over what is below: `P` its premultiplied sample, `a` its alpha
+// in 0..1 from the same taps, `o` the layer's weight (opacity, times the coverage of an affine
+// edge), `k` the plane's black. Written so that o = 1 with a = 1 gives P and with a = 0 (where P is
+// k) gives `below`, both exactly: an opaque alpha layer equals the same planes drawn as YUV, and a
+// transparent sample leaves the canvas as it was.
+__device__ __forceinline__ float yuva_over(float P, float o, float a, float k, float below) {
+    return o * P + ((1.f - o) * k + (1.f - o * a) * (below - k));
+}
+// A YUVA layer's alpha plane beside its colour plane `P`: the same rect, one lane.
+__device__ __forceinline__ LanePlane yuva_alpha_plane(const AvpRectLayer &L, int plane, const LanePlane &P) {
+    return {L.alpha_src[plane], false, L.alpha_pitch[plane], P.sx, P.sy, P.sw, P.sh, 1, P.bytes, P.shift, nullptr};
+}
+// The *_flatten entries (kAlphaOut) keep the coverage of each lane group beside its colour: a layer
+// of weight `w` leaves w + (1 - w) x what was there, the alpha of "over". `cov` is null elsewhere.
+__device__ __forceinline__ void cover(float *cov, int p, float w) {
+    if (cov) cov[p] = w + (1.f - w) * cov[p];
+}
+
 // The lane groups of one thread from such a layer: sample, promote or demote (`gain`), limit to
 // the canvas codes (a cubic overshoots, and a demoted 1023 would round to 256) and round as a
-// stored sample.
+// stored sample. With `yuva` the layer is an alpha layer: `A` is its alpha plane, taken with the
+// same taps, and the sample is blended with weight `gain` over black `k` instead of written.
+// `A` and `yuva` are two arguments, not a pointer that may be null: a plane chosen while the kernel
+// runs has to live in memory, and the sm_120 compiler then keeps every tap of every unrolled sample
+// there (13 kB of stack and 34 s for one small entry, where it needs 2 s; no end within 5.5 GB
+// for a full one). Everything a sampler reads must stay a value the compiler can keep in registers.
 template <int kPx, int kLanes, class Filter>
 __device__ __forceinline__ void draw_filtered(float (*acc)[kLanes], const LanePlane &P, const Filter &F,
-                                              int X0, int ldx, int ldw, float gain, float maxv) {
+                                              int X0, int ldx, int ldw, float gain, float maxv, float *cov,
+                                              const LanePlane &A, bool yuva, float k) {
 #pragma unroll
     for (int p = 0; p < kPx; ++p) {
         const int ox = X0 + p - ldx;
         if (ox < 0 || ox >= ldw) continue;
         const auto column = F.column(P, ox, ldw);
+        float a = 1.f;
+        if (yuva) {
+            a = min(max(F.sample(A, column, 0) / maxv, 0.f), 1.f);
+            if (a <= 0.f) continue;   // premultiplied: nothing there
+        }
 #pragma unroll
-        for (int c = 0; c < kLanes; ++c)
-            acc[p][c] = stored_code(min(max(F.sample(P, column, c) * gain, 0.f), maxv));
+        for (int c = 0; c < kLanes; ++c) {
+            const float s = F.sample(P, column, c);
+            if (yuva) acc[p][c] = stored_code(min(max(yuva_over(min(max(s, 0.f), maxv), gain, a, k, acc[p][c]), 0.f), maxv));
+            else acc[p][c] = stored_code(min(max(s * gain, 0.f), maxv));
+        }
+        cover(cov, p, yuva ? gain * a : 1.f);
     }
 }
 
@@ -565,9 +598,16 @@ __device__ __forceinline__ float sample_alpha_tex(unsigned long long tex, int sx
 // entries set it. 1 compiles what the scaler's defaults use (the limited bilinear of DEMOTE, the
 // cubic at A = 0, 4 samples); 2 adds the 4x4 cubic and 8 samples, whose registers would
 // otherwise slow every path of the lean entries. kAffine=true also draws layers whose table entry
-// has `affine` set (draw_affine_*); only the *_affine entries set it.
+// has `affine` set (draw_affine_*); only the *_affine entries set it. kYuva=true also draws alpha
+// layers (AVP_RECT_KIND_YUVA): only the entries made for tables that hold one set it, so every
+// other entry keeps the code and the registers it had (the second sample per lane group cost the
+// lean entry 23 registers when it was compiled into all of them). kAlphaOut=true may also write
+// the coverage the layers left: when the table slot after the last layer (AvpRectAlphaOut) names
+// alpha planes, the canvas is itself an alpha layer; it then starts from video black whatever the
+// clear value is, premultiplied over that black. With the slot empty the entry draws as the others
+// do. Only composite_planes_flatten sets it.
 template <bool kRgb, int kLanes, bool kChroma, bool kOpacity = false, bool kArrays = false, int kFilters = 0,
-          bool kAffine = false>
+          bool kAffine = false, bool kAlphaOut = false, bool kYuva = false>
 __device__ __forceinline__ void composite_body(
     const AvpRectLayer *__restrict__ layers, int n,
     unsigned char *dst_y, int y_pitch, unsigned char *dst_uv, int uv_pitch,
@@ -600,12 +640,21 @@ __device__ __forceinline__ void composite_body(
     if (X0 >= pw || Y >= ph) return;
     const int bw = 1 << sub_x, bh = 1 << sub_y;
     const float maxv = 256.f * dst_scale - 1.f;
+    // The black a YUVA layer is premultiplied over: the plane's code for no light, no colour.
+    const float black = (kChroma ? 128.f : 16.f) * dst_scale;
     // acc[p][0] is luma or lane 0; acc[p][1..] the other lanes of the group.
     float acc[px][lanes];
+    float coverage[px];
+    float *const cov = kAlphaOut ? coverage : nullptr;
+    // Where this launch writes the coverage; null: an ordinary canvas.
+    unsigned char *const alpha_out =
+        kAlphaOut ? (unsigned char *)((const AvpRectAlphaOut *)(layers + n))->dst[plane] : nullptr;
 #pragma unroll
-    for (int p = 0; p < px; ++p)
+    for (int p = 0; p < px; ++p) {
+        coverage[p] = 0.f;
 #pragma unroll
-        for (int c = 0; c < lanes; ++c) acc[p][c] = kChroma ? float(clear_uv) : float(clear_y);
+        for (int c = 0; c < lanes; ++c) acc[p][c] = alpha_out ? black : kChroma ? float(clear_uv) : float(clear_y);
+    }
 
     for (int w = 0; w < words; ++w) {
         unsigned int bits = hit[w];
@@ -617,45 +666,49 @@ __device__ __forceinline__ void composite_body(
             const int oy = Y - ldy;
             if (oy < 0 || oy >= ldh || X0 + px <= ldx || X0 >= ldx + ldw) continue;
 
+            // A YUVA layer is in the canvas's storage like a YUV one; its `mul` is its opacity.
+            const bool yuva = kYuva && L.kind == AVP_RECT_KIND_YUVA;
+            const bool same = L.kind == AVP_RECT_KIND_YUV || yuva;
             if (kAffine && L.affine) {
-                if (L.kind == AVP_RECT_KIND_YUV || L.kind == AVP_RECT_KIND_PROMOTE || L.kind == AVP_RECT_KIND_DEMOTE) {
-                    const bool same = L.kind == AVP_RECT_KIND_YUV;
+                if (same || L.kind == AVP_RECT_KIND_PROMOTE || L.kind == AVP_RECT_KIND_DEMOTE) {
                     const LanePlane P = {L.src[plane], kArrays && L.yuv_texture, L.src_pitch[plane], L.sx[plane], L.sy[plane],
                                          L.sw[plane], L.sh[plane], lanes, same ? dst_sb : L.src_bytes,
                                          same ? dst_shift : L.src_shift, L.yuv_lut ? L.lut[plane] : nullptr};
-                    draw_affine_yuv<px, lanes>(acc, L, P, plane, X0, Y, ldx, ldw, same ? 1.f : L.mul, maxv);
+                    draw_affine_yuv<px, lanes, kYuva>(acc, L, P, plane, X0, Y, ldx, ldw, same ? 1.f : L.mul, maxv, cov, black);
                 } else if (kRgb) {
                     draw_affine_rgb<px, lanes, kChroma, kOpacity>(acc, L, X0, Y, ldx, ldw, sub_x, sub_y, canvas_w, canvas_h,
-                                                                  transfer, white, peak, dst_scale, maxv);
+                                                                  transfer, white, peak, dst_scale, maxv, cov);
                 }
                 continue;
             }
 
-            if (L.kind == AVP_RECT_KIND_YUV || L.kind == AVP_RECT_KIND_PROMOTE ||
-                (kFilters && L.kind == AVP_RECT_KIND_DEMOTE)) {
+            if (same || L.kind == AVP_RECT_KIND_PROMOTE || (kFilters && L.kind == AVP_RECT_KIND_DEMOTE)) {
                 const unsigned long long src = L.src[plane];
                 const int pitch = L.src_pitch[plane];
                 const int sx = L.sx[plane], sy = L.sy[plane], sw = L.sw[plane], sh = L.sh[plane];
-                const int bytes = L.kind == AVP_RECT_KIND_YUV ? dst_sb : L.src_bytes;
-                const int shift = L.kind == AVP_RECT_KIND_YUV ? dst_shift : L.src_shift;
+                const int bytes = same ? dst_sb : L.src_bytes;
+                const int shift = same ? dst_shift : L.src_shift;
                 const float mul = L.mul;
                 if (kFilters && (L.yuv_lut || L.filter != AVP_RECT_FILTER_BILINEAR || L.kind == AVP_RECT_KIND_DEMOTE)) {
                     // One branch per layer and thread; the sample loops below it are fixed.
                     const LanePlane P = {src, kArrays && L.yuv_texture, pitch, sx, sy, sw, sh, lanes, bytes, shift,
                                          L.yuv_lut ? L.lut[plane] : nullptr};
                     const float gain = L.kind == AVP_RECT_KIND_YUV ? 1.f : mul;
+                    // An alpha layer's own plane and whether this is one, for the filter that draws it.
+                    const LanePlane A = yuva_alpha_plane(L, plane, P);
+                    const bool alpha = kFilters > 1 && yuva;
                     if (L.filter == AVP_RECT_FILTER_BILINEAR)
-                        draw_filtered<px, lanes>(acc, P, BilinearFilter(P, oy, ldh), X0, ldx, ldw, gain, maxv);
+                        draw_filtered<px, lanes>(acc, P, BilinearFilter(P, oy, ldh), X0, ldx, ldw, gain, maxv, cov, A, alpha, black);
                     else if (L.filter == AVP_RECT_FILTER_BICUBIC_A0)
-                        draw_filtered<px, lanes>(acc, P, CubicA0Filter(P, oy, ldh), X0, ldx, ldw, gain, maxv);
+                        draw_filtered<px, lanes>(acc, P, CubicA0Filter(P, oy, ldh), X0, ldx, ldw, gain, maxv, cov, A, alpha, black);
                     else if (L.filter == AVP_RECT_FILTER_MULTISAMPLE4)
-                        draw_filtered<px, lanes>(acc, P, MultisampleFilter<4>(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv);
+                        draw_filtered<px, lanes>(acc, P, MultisampleFilter<4>(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv, cov, A, alpha, black);
                     else if (kFilters > 1 && L.filter == AVP_RECT_FILTER_BICUBIC)
-                        draw_filtered<px, lanes>(acc, P, CubicFilter(P, oy, ldh, L.filter_param), X0, ldx, ldw, gain, maxv);
+                        draw_filtered<px, lanes>(acc, P, CubicFilter(P, oy, ldh, L.filter_param), X0, ldx, ldw, gain, maxv, cov, A, alpha, black);
                     else if (kFilters > 1 && L.filter == AVP_RECT_FILTER_AREA)
-                        draw_filtered<px, lanes>(acc, P, AreaFilter(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv);
+                        draw_filtered<px, lanes>(acc, P, AreaFilter(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv, cov, A, alpha, black);
                     else if (kFilters > 1)
-                        draw_filtered<px, lanes>(acc, P, MultisampleFilter<8>(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv);
+                        draw_filtered<px, lanes>(acc, P, MultisampleFilter<8>(P, oy, ldw, ldh), X0, ldx, ldw, gain, maxv, cov, A, alpha, black);
                     continue;
                 }
                 const RowTaps taps = row_taps(sy, sh, oy, ldh);
@@ -663,18 +716,30 @@ __device__ __forceinline__ void composite_body(
                 for (int p = 0; p < px; ++p) {
                     const int ox = X0 + p - ldx;
                     if (ox < 0 || ox >= ldw) continue;
+                    float a = 1.f;
+                    if (yuva) {
+                        // Divided, not multiplied by a reciprocal: a full alpha code is exactly 1.
+                        a = sample_lane(L.alpha_src[plane], false, L.alpha_pitch[plane], sx, sw, 1, 0, bytes, shift,
+                                        ox, ldw, taps) / maxv;
+                        if (a <= 0.f) continue;   // premultiplied: nothing there
+                    }
 #pragma unroll
                     for (int c = 0; c < lanes; ++c) {
                         float sv = sample_lane(src, kArrays && L.yuv_texture, pitch, sx, sw,
                                                lanes, c, bytes, shift, ox, ldw, taps);
                         if (L.kind == AVP_RECT_KIND_PROMOTE) sv *= mul;
-                        acc[p][c] = stored_code(sv);
+                        // Limited above: the layer's and the canvas's own roundings can add up to a
+                        // code past white, which a stored sample would wrap to black.
+                        acc[p][c] = stored_code(yuva ? fminf(yuva_over(sv, mul, a, black, acc[p][c]), maxv) : sv);
                     }
+                    cover(cov, p, yuva ? mul * a : 1.f);
                 }
                 continue;
             }
 
-            if (!kRgb) continue;   // host never puts RGB entries in a YUV-only table
+            // The host never puts RGB entries in a YUV-only table, nor an alpha layer in one
+            // whose entry does not draw it; neither may be read as packed pixels here.
+            if (!kRgb || L.kind < AVP_RECT_KIND_RGB) continue;
             // Packed RGB(A): plane 0 is one luma sample; plane 1 is one chroma block of bw x bh luma
             // positions averaged, skipping positions outside the rect or the canvas. A filter other
             // than bilinear (only in the *_filter entries) samples each position through
@@ -720,6 +785,7 @@ __device__ __forceinline__ void composite_body(
                         convert_graphic_rgb(rgb, transfer, white, peak);
                         const float luma = graphic_luma(rgb, transfer) * dst_scale;
                         acc[p][0] = stored_code(min(max(luma, 0.f), maxv));
+                        cover(cov, p, 1.f);
                     } else {
                         if (premultiplied)
                             for (int c = 0; c < 3; ++c)
@@ -730,6 +796,7 @@ __device__ __forceinline__ void composite_body(
                         // by the sampled alpha, so a fading key keeps its colours.
                         const float w = kOpacity ? a * opacity : a;
                         acc[p][0] = stored_code(min(max(w * luma + (1.f - w) * acc[p][0], 0.f), maxv));
+                        cover(cov, p, w);
                     }
                     continue;
                 }
@@ -781,6 +848,7 @@ __device__ __forceinline__ void composite_body(
                     cb *= dst_scale; cr *= dst_scale;
                     acc[p][0] = stored_code(min(max(cb, 0.f), maxv));
                     acc[p][1] = stored_code(min(max(cr, 0.f), maxv));
+                    cover(cov, p, 1.f);
                 } else {
                     if (cnt == 0 || sum_a <= 0.f) continue;
                     // The colour is alpha-weighted, so opacity scales only the block coverage.
@@ -790,15 +858,25 @@ __device__ __forceinline__ void composite_body(
                     cb *= dst_scale; cr *= dst_scale;
                     acc[p][0] = stored_code(min(max(a * cb + (1.f - a) * acc[p][0], 0.f), maxv));
                     acc[p][1] = stored_code(min(max(a * cr + (1.f - a) * acc[p][1], 0.f), maxv));
+                    // The weight the block's colour was blended with: what makes Ac the coverage
+                    // of this chroma pair and not the mean of its luma samples' alpha.
+                    cover(cov, p, a);
                 }
             }
         }
     }
 
+    const int valid = min(px, pw - X0);
+    if (kAlphaOut && alpha_out) {
+        // One alpha code per lane group, rounded once: A beside luma, Ac beside the chroma pairs.
+        unsigned char *alpha_row = alpha_out + Y * ((const AvpRectAlphaOut *)(layers + n))->pitch[plane] + X0 * dst_sb;
+#pragma unroll
+        for (int p = 0; p < px; ++p)
+            if (p < valid) store_sample(alpha_row + p * dst_sb, dst_sb, dst_shift, coverage[p] * maxv);
+    }
     // Store: the group's samples in one aligned vector write for the two common layouts
     // (4 luma samples; 2 chroma pairs), scalar stores otherwise (tail groups, packed canvases).
     unsigned char *row = kChroma ? dst_uv + Y * uv_pitch : dst_y + Y * y_pitch;
-    const int valid = min(px, pw - X0);
     if (valid == px && lanes <= 2) {
         if (dst_sb == 1) {
             uchar4 out;
@@ -844,6 +922,17 @@ __device__ __forceinline__ void composite_body(
     layers, n, dst_y, y_pitch, dst_uv, uv_pitch, canvas_w, canvas_h, chroma_w, chroma_h, \
     dst_sb, dst_shift, dst_scale, sub_x, sub_y, clear_y, clear_uv, transfer, white, peak
 
+// The entries come in two groups, and a translation unit may ask for one of them
+// (-DAVP_RECT_ENTRIES=...; both when it says nothing). The driver compiles a module whole when it
+// is first loaded, in time and memory that grow with its size, so a kernel test that draws with a
+// few entries compiles their group only.
+#define AVP_RECT_ENTRIES_CANVAS 1   // every entry that draws tables without an alpha layer
+#define AVP_RECT_ENTRIES_ALPHA 2    // composite_planes_yuva, _yuva_rgb, _flatten and _flatten_chroma
+#ifndef AVP_RECT_ENTRIES
+#define AVP_RECT_ENTRIES (AVP_RECT_ENTRIES_CANVAS | AVP_RECT_ENTRIES_ALPHA)
+#endif
+
+#if AVP_RECT_ENTRIES & AVP_RECT_ENTRIES_CANVAS
 // Semiplanar YUV canvas, any layer kind (gridDim.z = 2: luma, chroma).
 extern "C" __global__ void __launch_bounds__(256) composite_planes(AVP_COMPOSITE_ARGS) {
     if (blockIdx.z) composite_body<true, 2, true>(AVP_COMPOSITE_PASS);
@@ -928,3 +1017,37 @@ extern "C" __global__ void __launch_bounds__(256) composite_planes_affine(AVP_CO
     if (blockIdx.z) composite_body<true, 2, true, true, true, 2, true>(AVP_COMPOSITE_PASS);
     else composite_body<true, 1, false, true, true, 2, true>(AVP_COMPOSITE_PASS);
 }
+
+#endif   // AVP_RECT_ENTRIES_CANVAS
+
+#if AVP_RECT_ENTRIES & AVP_RECT_ENTRIES_ALPHA
+// Tables holding an alpha layer (AVP_RECT_KIND_YUVA, a flattened scene or a converted alpha input);
+// the host launches these only for such tables, so every entry above keeps its code.
+// Lean: alpha layers drawn bilinear beside YUV and PROMOTE layers from either storage. A program
+// with a flattened key, a scene with a flattened item over cameras: the common cases.
+extern "C" __global__ void __launch_bounds__(256) composite_planes_yuva(AVP_COMPOSITE_ARGS) {
+    if (blockIdx.z) composite_body<false, 2, true, false, true, 0, false, false, true>(AVP_COMPOSITE_PASS);
+    else composite_body<false, 1, false, false, true, 0, false, false, true>(AVP_COMPOSITE_PASS);
+}
+// The same beside packed RGB(A) layers and faded keys (a browser key and a flattened key together).
+extern "C" __global__ void __launch_bounds__(256) composite_planes_yuva_rgb(AVP_COMPOSITE_ARGS) {
+    if (blockIdx.z) composite_body<true, 2, true, true, true, 0, false, false, true>(AVP_COMPOSITE_PASS);
+    else composite_body<true, 1, false, true, true, 0, false, false, true>(AVP_COMPOSITE_PASS);
+}
+// Everything, alpha layers under any filter and transformed too, and a canvas that is itself an
+// alpha layer (a flattened scene): with the slot after the layers naming alpha planes
+// (AvpRectAlphaOut) the colour planes are premultiplied over video black and the coverage is written
+// beside them; with the slot empty it is one more full entry. One pair for both: a flatten pass
+// runs once per scene and tick whoever uses the result and composes only the rectangles its layers
+// cover, and a filtered or rotated alpha layer on an ordinary canvas is rare.
+// A pair, one entry per plane, each launched with gridDim.z = 1: both planes in one entry would be
+// the largest function of the module, and what the driver needs to compile the module on a cold
+// cache follows its largest function (2.1 GB for the one entry against 0.8 GB for each of the
+// pair, where the largest so far, composite_planes_affine, takes 1.6 GB; ptxas, sm_120).
+extern "C" __global__ void __launch_bounds__(256) composite_planes_flatten(AVP_COMPOSITE_ARGS) {
+    composite_body<true, 1, false, true, true, 2, true, true, true>(AVP_COMPOSITE_PASS);
+}
+extern "C" __global__ void __launch_bounds__(256) composite_planes_flatten_chroma(AVP_COMPOSITE_ARGS) {
+    composite_body<true, 2, true, true, true, 2, true, true, true>(AVP_COMPOSITE_PASS);
+}
+#endif   // AVP_RECT_ENTRIES_ALPHA
