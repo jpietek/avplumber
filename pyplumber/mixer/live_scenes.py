@@ -234,8 +234,8 @@ class LiveScenes:
             for k in plan.start:
                 flatten.start_flatten(self.mixer, plan.cfg, k)
                 started.append(k)
-            if started:   # its items' fade state, which every compositor keeps
-                self.items.set({"resync": True})
+            if started:   # its items' commanded state; only the new nodes: a fade drawing elsewhere goes on
+                self.items.set({"resync": True, "nodes": [self.mixer.flatten_slot_node(k) for k in started]})
             revision = f"edit{edit_id}"
             for name, layers in plan.layers.items():
                 self.mixer.set_flattened_layers(name, layers, revision)

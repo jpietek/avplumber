@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import threading
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .config import ConfigError, fade_curve, key_fade_seconds, scene_keys
 
@@ -46,15 +46,18 @@ class ItemStates:
     def _on(self, key: str) -> bool:
         return self.state.get(key, {}).get("on", self.described[key].on)
 
-    def _send(self, command: Dict[str, Any]) -> List[str]:
-        """*command* to every compositor; the names of those that took it."""
+    def _send(self, command: Dict[str, Any], nodes: Optional[List[str]] = None) -> List[str]:
+        """*command* to every compositor, or to *nodes* only; the names of those that took it. A
+        compositor of all that refuses it is skipped (resync brings it up to date); one of *nodes*
+        that refuses it raises, as the caller named it because it must have the state."""
         took = []
-        for node in self.mixer.compositors:
+        for node in self.mixer.compositors if nodes is None else nodes:
             try:
                 self.avp.executeCommandsFromString(f"node.object.set {node} layer_fades {json.dumps(command)}")
                 took.append(node)
-            except Exception:   # a bus not built yet, or stopped: resync() brings it up to date
-                pass
+            except Exception:   # a bus not built yet, or stopped: resync brings it up to date
+                if nodes is not None:
+                    raise
         return took
 
     def on_air(self) -> Dict[str, str]:
@@ -81,14 +84,15 @@ class ItemStates:
         `on` fades the item in or out over `fade_seconds` (the show's key fade unless given; 0
         cuts); `opacity` (0..1) applies at once, a slider sends steps; `reset` returns the item to
         what the show describes. {"resync": true} sends every compositor the whole state again,
-        without fades, for one that started after a command."""
+        without fades, for one that started after a command; with {"nodes": [...]} only those
+        (compositors just started: one drawing a fade already must not have it cut)."""
         bus = request.get("bus")
         request = self._bus_scene(request)
         if request.get("resync"):
             with self.lock:
                 nodes: List[str] = []
                 for key, state in self.state.items():
-                    nodes = self._send({"key": key, "seconds": 0, **state})
+                    nodes = self._send({"key": key, "seconds": 0, **state}, request.get("nodes"))
                 return {"resync": True, "keys": len(self.state), "nodes": len(nodes)}
         key = f"{request.get('scene')}/{request.get('item')}"
         if key not in self.described:

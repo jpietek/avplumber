@@ -189,6 +189,20 @@ def test_flatten_on_starts_a_node_on_a_free_slot_before_the_tables_that_read_it(
     assert avp.call("mixer.scene_edit_status", {})["slots"]["free"] == 2
 
 
+def test_a_started_flatten_node_alone_gets_the_commanded_item_states(live):
+    avp = live()
+    edit(avp, scene="two", add={"source": "pack", "place": "top_left"})
+    avp.call("mixer.item", {"scene": "pack", "item": "bug", "on": False, "fade_seconds": 1})
+    avp.call("mixer.item", {"scene": "gfx", "item": "lt", "on": False, "fade_seconds": 1})
+    status, events = edit(avp, scene="pack", flatten=True)
+    assert status["last"]["state"] == "applied"
+    # Cuts (seconds 0) go to the new node only: a fade running on a scene slot or AUX bus goes on.
+    cuts = [e.split(" ", 3)[1] for e in events if " layer_fades " in e and '"seconds": 0' in e]
+    assert sorted(cuts) == ["mixer_flat1", "mixer_flat1"]
+    started = events.index("node.started mixer_flat1")
+    assert all(events.index(e) > started for e in events if e.startswith("node.object.set mixer_flat1 layer_fades "))
+
+
 def test_a_scene_added_flattened_takes_a_slot_and_one_added_inline_takes_its_layers(live):
     avp = live()
     status, events = edit(avp, scene="wide", add={"source": "gfx", "place": "full"})
