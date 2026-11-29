@@ -46,8 +46,8 @@
   /* A long reason gives way like the counts; its title keeps all of it. */
   .conn { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-size: 12px; font-weight: 600; }
   .tools { display: flex; gap: 6px; align-items: center; flex: none; }
-  .keyhint { position: relative; border-radius: 6px; padding: 5px 9px; background: var(--cap); color: var(--muted); font: 700 11px var(--mono); outline: none; cursor: default; }
-  .keyhint:hover, .keyhint:focus-visible { color: var(--text); }
+  .keyhint { position: relative; border-radius: 6px; padding: 5px 9px; background: var(--cap); color: var(--muted); font: 700 11px var(--mono); outline: none; cursor: pointer; }
+  .keyhint:hover, .keyhint:focus-visible, .keyhint[aria-expanded="true"] { color: var(--text); }
   .keyhint:hover > .tip, .keyhint:focus-visible > .tip { display: block; }
   .tip kbd { font: 600 11px var(--mono); color: var(--text); }
   /* A meter: its label and value over a bar, amber from 75% and red past 85%; a hover or the focus shows its tip. */
@@ -84,6 +84,20 @@
   .links { display: flex; gap: 4px; }
   .links a { color: var(--muted); text-decoration: none; font-weight: 600; font-size: 12px; padding: 5px 9px; border-radius: 6px; background: var(--cap); }
   .links a:hover { color: var(--text); }
+  /* The help: a click on ? (its hover lists the shortcuts) opens a layer over the whole page (placeHelp): each part on
+     screen ringed, a callout at it with its name and how it is used, a line from a callout outside its part to the part. */
+  .helpmap { position: fixed; inset: 0; z-index: 60; background: rgb(5 7 10 / .6); outline: none; cursor: default; }
+  .helpmap svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .helpmap line { stroke: var(--accent); stroke-width: 2; }
+  .helpmap circle { fill: var(--accent); }
+  .helpmap .ring { position: absolute; box-sizing: border-box; border: 1.5px dashed rgb(245 165 36 / .75); border-radius: 8px; pointer-events: none; }
+  .helpmap .call { position: absolute; box-sizing: border-box; width: min(214px, calc(100vw - 16px)); padding: 5px 8px 6px; border-radius: 8px;
+                   background: var(--panel-hi); border: 1px solid rgb(245 165 36 / .8); box-shadow: 0 8px 22px rgb(0 0 0 / .6);
+                   font: 11.5px/1.35 var(--ui); color: var(--text); }
+  .helpmap .call b { display: block; margin-bottom: 1px; font: 700 10px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
+  .helpmap kbd { font: 600 10px var(--mono); color: var(--text); background: var(--well); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
+  .helpmap .foot { position: absolute; margin: 0; padding: 5px 10px; border-radius: 7px; background: var(--panel-hi); border: 1px solid var(--edge);
+                   font: 11.5px var(--ui); color: var(--muted); white-space: nowrap; }
 
   /* ---------- shared controls ---------- */
   .seg { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--well); box-shadow: inset 0 0 0 1px var(--edge); }
@@ -695,7 +709,8 @@
   </div>
   <div class="tools">
     <span class="seg small" id="viewer-count" role="group" aria-label="Number of viewers"><button type="button" data-n="1">1</button><button type="button" data-n="2">2</button></span>
-    <span class="keyhint" id="hint" tabindex="0" aria-label="Keyboard shortcuts">⌨</span>
+    <span class="keyhint" id="hint" tabindex="0" role="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="helpmap" aria-keyshortcuts="? F1"
+          aria-label="Help: what each part does (? or F1); the keyboard shortcuts on a hover">?</span>
     <nav class="links"><a href="/wall" target="_blank" rel="noopener" title="Every output side by side">Outputs ↗</a><a href="/levels" target="_blank" rel="noopener" title="Per-source audio levels">Levels ↗</a><a id="graph-link" target="_blank" rel="noopener" title="The processing graph" hidden>Graph ↗</a><a id="setup-link" href="/setup/" hidden>Setup</a></nav>
   </div>
 </header>
@@ -780,6 +795,8 @@
     <button class="rt" id="skeys-rate" type="button" data-focus="skeys-rate"></button><button class="mini" id="skeys-close" type="button" aria-label="Close" title="Close (Esc)"></button></header>
   <div class="sc-body" id="skeys"></div>
 </section>
+<!-- The help over the page (showHelp); placeHelp fills it. -->
+<div class="helpmap" id="helpmap" role="dialog" aria-modal="true" aria-label="What each part of the mixer does" tabindex="-1" hidden></div>
 
 <script src="/outputs.js"></script>
 <script>
@@ -3533,7 +3550,7 @@ function render() {
   if (state.setup_revision !== editsRevision) loadSetupEdits();
   observeCuts(); renderLatency(); renderHint();
 }
-// Every shortcut, in the strip's ⌨ tip; Shift and a digit only while there are slots to assign.
+// Every shortcut, in the tip of the strip's ?; Shift and a digit only while there are slots to assign.
 function renderHint() {
   const slots = slotsOf(gridAux()).length;
   setTip($("hint"), "Keyboard shortcuts", [
@@ -3603,6 +3620,165 @@ async function refresh() {
     if (waiting || unsure || theirs || parking || (mixOn() && mix.heldX === null)) readyPoll ??= setTimeout(() => { readyPoll = null; refresh(); }, waiting || parking ? 150 : 250);
   }
 }
+
+/* ---------- help ---------- */
+// A click on the strip's ? (its hover lists the shortcuts), ? or F1: a layer over the page that names each part shown in a switcher's words and says how it is
+// used; Escape, ? or F1 again, or a click on the layer closes it. While it is open the mixer takes no click and no
+// shortcut. A part hidden, folded away or outside the window has no callout.
+const helpKey = (key) => `<kbd>${key}</kbd>`;
+const seen = (node) => (node?.checkVisibility() ? node : null);
+// [part, name, what it does and how (this page's own HTML)] of every part the page shows now.
+function helpAreas() {
+  const tp = $("tp"), keyIcon = [...$("scenes").querySelectorAll(".tkey"), $("pvw-keys"), $("pgm-keys")].find((icon) => icon.checkVisibility());
+  const shown = viewers.filter((v) => !v.el.hidden), slotsOn = viewers.filter(showsSlots).length > 1;
+  const sentence = (parts) => `${parts.filter(Boolean).join(". ")}.`;
+  const areas = [
+    [$("stats"), "Health", "Cut latency (LAT), GPU, encoder, decoder, VRAM and CPU load. Hover a meter: its details. Amber or red: under strain."],
+    [$("top").querySelector(".tools"), "Monitors · tools", sentence(["1 / 2: monitors", "?: this help; hover: the shortcuts", "Outputs ↗: all outputs",
+      "Levels ↗: audio levels per source", seen($("graph-link")) && "Graph ↗: the processing graph", seen($("setup-link")) && "Setup: the show's setup"])],
+    [$("pgm-format").textContent && $("pgm-format"), "Canvas", "The program's format: lines, rate, bit depth, chroma (4:2:2, 4:2:0) and SDR, HLG or PQ. Hover: the frame size."],
+    [$("buses").querySelector(".pgm"), "PGM · Program", sentence(["On air; its tile lit red", seen($("ftb")) && "FTB: fade to black at the rate; again: back"])],
+    [$("buses").querySelector(".pvw"), "PVW · Preview", `What Cut or Auto takes next; its tile lit green. ${helpKey("← →")} ${helpKey("↑ ↓")} browse. Direct ${helpKey("⇧D")}: a pick cuts straight to PGM.`],
+    [$("next"), "Next transition", "What the next take changes: BKGD the scene, 1, 2… the keys armed. A red dot: on air; armed, the take removes it."],
+    [$("keys-card"), "DSK · Downstream keys", `Click a key: on or off air at its rate; Shift: a cut. Rate tag: click for presets, wheel a frame, F2 types. All or ${helpKey("K")}: every key. Dirty feed only.`],
+    [$("slots-card"), "Multiviewer slots", sentence(["Click a slot, then a scene tile; × empties it",
+      seen($("slot-keys")) && `${helpKey($("slot-keys").textContent)}: the selected scene into a slot`])],
+    [tp.querySelector(".takes"), "Cut · Auto", `Cut ${helpKey("C")}: PVW to PGM now, ending a running mix. Auto ${helpKey("Space")}: the selected transition at its rate.`],
+    [tp.querySelector(".tbar"), "T-bar", sentence(["Drag to mix by hand: the far end completes, back to the start cancels",
+      seen($("tbar-turn")) && "↻: upright or flat"])],
+    [tp.querySelector(".side"), "Rate · curve", "Fade, dip, move and FTB rate: 15 frames, 1:15 seconds:frames. Type, −/+, wheel or a preset; the icons pick its curve."],
+    [tp.querySelector(".types"), "Transition", `What Auto runs: Fade ${helpKey("F")}, Dip ${helpKey("D")} (black, white, a colour), Move ${helpKey("M")}, or a Wipe clip ${helpKey("W")} such as a stinger; W again: the next.`],
+    [$("auto-ctl"), "Auto again", "Auto pressed during its own mix: Halt holds it (Auto again runs on), Complete finishes it."],
+    [$("scenes-card").querySelector(":scope > header"), "Scene filters · pages", sentence([seen($("chips")) && "Filters: one family of scenes",
+      `‹ › ${helpKey("&lt; &gt;")}: pages`, seen($("scene-card-open")) && `Scene ${helpKey("I")}: the selected scene's card`])],
+    [$("scenes"), "Scene tiles", sentence([`Click: to PVW (Direct on: to PGM). ${helpKey("1–9")}: the numbered tiles`, "Red: on PGM, green: on PVW",
+      $("scenes").querySelector(".tip") && "Hover: what it shows"])],
+    [keyIcon, "USK · Scene keys", `The scene's upstream keys, lit while one is on. Click or ${helpKey("U")}: switch them, set opacity. They go and come with the scene.`],
+    [$("skeys-pop"), "USK · Keys of the scene", "A switch per key (Shift: a cut) and its opacity; the rate tag: what a switch fades over."],
+    [$("scene-card"), "Scene card", "The selected scene: its flatten, what uses it, what it holds, what can be added live."],
+    [$("split"), "Divider", "Drag: the deck's and the monitors' widths. Double-click: the default."],
+  ];
+  shown.forEach((v, i) => {
+    const name = shown.length > 1 ? `Monitor ${i + 1}` : "Monitor", hint = v.pager.querySelector("kbd");
+    areas.push([v.head, `${name} · menus`, sentence(["Output menu: what it shows", seen(v.layouts.root) && "Layout: the bus's, for every controller",
+      seen(v.pager) && `‹ ›${seen(hint) ? ` ${helpKey("[ ]")}` : ""}: pages or Thumbnails banks`,
+      seen(v.mute) && "Speaker: program audio here, muted at first", seen(v.open) && "↗: the player", seen(v.close) && "×: close"])]);
+    areas.push([v.screen, name, sentence([v.frame.title,
+      v.ovl.querySelector(".box") && "Red, green box: the PGM, PVW cell",
+      slotsOn && v.grid && gridViewer() !== v && "Click: edit its slots",
+      `Double-click or ${helpKey("Enter")}: full screen`, !localMonitors && "Below: its stream's RTT, FPS, buffer"])]);
+  });
+  return areas.filter(([part]) => seen(part || null));
+}
+// A part's box inside the window, null when too little of it shows.
+function helpBox(node, vw, vh) {
+  const r = node.getBoundingClientRect(), x = Math.max(r.left, 0), y = Math.max(r.top, 0), right = Math.min(r.right, vw), bottom = Math.min(r.bottom, vh);
+  return right - x >= 4 && bottom - y >= 4 ? {x, y, r: right, b: bottom} : null;
+}
+const boxAt = (x, y, w, h) => ({x, y, r: x + w, b: y + h});
+const overlapOf = (a, b) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.y, b.y));
+const gapOf = (a, b) => Math.hypot(Math.max(0, a.x - b.r, b.x - a.r), Math.max(0, a.y - b.b, b.y - a.b));
+const areaOf = (a) => (a.r - a.x) * (a.b - a.y);
+// Where a callout w × h may go, in order of preference: inside a part with room for it (its corners, its middle),
+// then under, over, right of and left of it.
+function helpSpots(a, w, h, gap) {
+  const cx = (a.x + a.r - w) / 2, cy = (a.y + a.b - h) / 2, roomy = a.r - a.x >= w + 2 * gap && a.b - a.y >= h + 2 * gap;
+  const inside = [[a.x + gap, a.y + gap], [a.r - gap - w, a.y + gap], [a.x + gap, a.b - gap - h], [a.r - gap - w, a.b - gap - h],
+                  [cx, a.y + gap], [cx, cy], [cx, a.b - gap - h]];
+  const outside = [[a.x, a.b + gap], [cx, a.b + gap], [a.r - w, a.b + gap], [a.x, a.y - gap - h], [cx, a.y - gap - h], [a.r - w, a.y - gap - h],
+                   [a.r + gap, a.y], [a.r + gap, cy], [a.r + gap, a.b - h], [a.x - gap - w, a.y], [a.x - gap - w, cy], [a.x - gap - w, a.b - h]];
+  // Then anywhere along its edges, a little further out each round, and, with room, inside it, in steps of a few lines:
+  // where the spots above are taken.
+  const step = 24, along = (from, to) => Array.from({length: Math.max(0, Math.floor((to - from) / step)) + 1}, (_, i) => from + i * step);
+  const edges = [gap, gap + 30, gap + 70, gap + 120].flatMap((d) => [...along(a.x - w, a.r).flatMap((x) => [[x, a.b + d], [x, a.y - d - h]]),
+                                                                    ...along(a.y - h, a.b).flatMap((y) => [[a.r + d, y], [a.x - d - w, y]])]);
+  const within = roomy ? along(a.x + gap, a.r - gap - w).flatMap((x) => along(a.y + gap, a.b - gap - h).map((y) => [x, y])) : [];
+  return {roomy, spots: roomy ? [...inside, ...outside, ...within, ...edges] : [...outside, ...edges]};
+}
+// The callouts, each at the spot of the least overlap with the callouts placed and the parts it would hide (the small
+// ones most), near its part, inside the window; a callout off its part has a line to it. Again when the window or what
+// the page shows changes (helpSignature).
+let helpSignature = "", helpTimer = 0;
+function placeHelp() {
+  const layer = $("helpmap");
+  if (layer.hidden) return;
+  const {clientWidth: vw, clientHeight: vh} = document.documentElement, margin = 8, gap = 10;
+  const areas = helpAreas().map(([part, name, text]) => ({name, text, box: helpBox(part, vw, vh)})).filter((a) => a.box);
+  const signature = JSON.stringify([vw, vh, areas.map((a) => [a.name, a.text, Object.values(a.box).map(Math.round)])]);
+  if (signature === helpSignature) return;
+  helpSignature = signature;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), foot = el("p", "foot");
+  svg.setAttribute("aria-hidden", "true");
+  foot.innerHTML = `${helpKey("Esc")}, ${helpKey("?")} or ${helpKey("F1")} closes · the mixer takes no click or key while this is open`;
+  const rings = areas.map(({box}) => {
+    const ring = el("div", "ring");
+    Object.assign(ring.style, {left: `${box.x - 2}px`, top: `${box.y - 2}px`, width: `${box.r - box.x + 4}px`, height: `${box.b - box.y + 4}px`});
+    return ring;
+  });
+  const calls = areas.map(({name, text}) => { const call = el("div", "call"); call.innerHTML = `<b>${name}</b>${text}`; return call; });
+  layer.replaceChildren(svg, ...rings, ...calls, foot);
+  const footBox = boxAt(Math.max(margin, vw - margin - foot.offsetWidth), vh - margin - foot.offsetHeight, foot.offsetWidth, foot.offsetHeight);
+  Object.assign(foot.style, {left: `${footBox.x}px`, top: `${footBox.y}px`});
+  const placed = [footBox], boxes = areas.map((a) => a.box), small = boxes.filter((box) => areaOf(box) < 214 * 80 || Math.min(box.r - box.x, box.b - box.y) < 60);
+  // The parts with room for their callout inside first, then the others: a smaller part's callout would take that room.
+  const sized = areas.map((a, i) => ({i, a: a.box, ...helpSpots(a.box, calls[i].offsetWidth, calls[i].offsetHeight, gap)}));
+  const order = sized.sort((p, q) => q.roomy - p.roomy || areaOf(p.a) - areaOf(q.a));
+  for (const {i, a, roomy, spots} of order) {
+    const call = calls[i], w = call.offsetWidth, h = call.offsetHeight;
+    let best = null, least = Infinity;
+    spots.forEach(([x, y], n) => {
+      const box = boxAt(Math.min(Math.max(x, margin), vw - margin - w), Math.min(Math.max(y, margin), vh - margin - h), w, h);
+      let score = n + 4 * Math.max(0, gapOf(box, a) - gap);
+      for (const other of placed) score += 40 * overlapOf(box, other);
+      for (const other of boxes) if (other !== a || !roomy) score += (small.includes(other) ? 0.4 : 0.1) * overlapOf(box, other);
+      if (score < least) [best, least] = [box, score];
+    });
+    placed.push(best);
+    Object.assign(call.style, {left: `${best.x}px`, top: `${best.y}px`});
+    if (overlapOf(best, a)) continue;
+    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+    const px = clamp((best.x + best.r) / 2, a.x, a.r), py = clamp((best.y + best.b) / 2, a.y, a.b);
+    const line = document.createElementNS(svg.namespaceURI, "line"), dot = document.createElementNS(svg.namespaceURI, "circle");
+    Object.entries({x1: px, y1: py, x2: clamp(px, best.x, best.r), y2: clamp(py, best.y, best.b)}).forEach(([k, v]) => line.setAttribute(k, v));
+    Object.entries({cx: px, cy: py, r: 3}).forEach(([k, v]) => dot.setAttribute(k, v));
+    svg.append(line, dot);
+  }
+}
+function showHelp(open) {
+  const layer = $("helpmap");
+  if (open === !layer.hidden) return;
+  layer.hidden = !open;
+  $("hint").setAttribute("aria-expanded", String(open));
+  clearInterval(helpTimer);
+  helpSignature = "";
+  if (!open) { layer.replaceChildren(); restFocus(); return; }
+  placeHelp();
+  helpTimer = setInterval(placeHelp, 1000);   // the show changes under it: keys, slots, a monitor's menus
+  layer.focus({preventScroll: true});
+}
+// Not a click in its tip: that is read, not pressed. Enter on it too; Space stays Auto.
+$("hint").onclick = (e) => { if (!e.target.closest(".tip")) showHelp(true); };
+$("hint").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); showHelp(true); } });
+$("helpmap").onclick = () => showHelp(false);
+// Not a press outside the Scene card or a menu, which would close them under the help.
+$("helpmap").addEventListener("pointerdown", (e) => e.stopPropagation());
+addEventListener("resize", placeHelp);
+addEventListener("scroll", placeHelp, {passive: true});
+// Before every other key handler: ? (not while typing) and F1 open or close the help; while it is open, Escape closes
+// it and no other key reaches the mixer.
+addEventListener("keydown", (e) => {
+  const open = !$("helpmap").hidden, typing = e.target.closest?.('input:not([type="range"]), textarea, select, [contenteditable]:not([contenteditable="false"]), .menu');
+  if (e.key === "F1" || (e.key === "?" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!e.repeat) showHelp(!open);
+    return;
+  }
+  if (!open) return;
+  e.stopImmediatePropagation();
+  if (!e.ctrlKey && !e.metaKey && !e.altKey) e.preventDefault();
+  if (e.key === "Escape") showHelp(false);
+}, true);
 
 /* ---------- controls ---------- */
 $("cut").onclick = () => takeButton("cut");

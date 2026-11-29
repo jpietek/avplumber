@@ -24,7 +24,7 @@ const {launch, openPage, bigShow} = require('./page_fixture.cjs');
     const shown = await hints();
     for (const k of ['← →', '⇧D', 'D', 'K', '⇧1–8', 'C', 'Space', 'F', 'W', '1–9', '< >'])
       assert(shown.includes(k), `a ${k} hint shows where it acts: ${JSON.stringify(shown)}`);
-    assert.equal(await page.locator('#hint').evaluate((h) => h.firstChild.textContent), '⌨', 'the ⌨ button in the strip holds the shortcuts');
+    assert.equal(await page.locator('#hint').evaluate((h) => h.firstChild.textContent), '?', 'the ? in the strip holds the shortcuts (its click: the help)');
     assert.equal(await text('#hint-tip h4'), 'Keyboard shortcuts');
     assert.equal(await page.locator('#top a[href="/wall"]').textContent(), 'Outputs ↗');
     assert(await page.locator('#setup-link').isVisible(), 'Setup shows when the mixer allows it');
