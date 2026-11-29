@@ -461,8 +461,9 @@
     #chips button, .scenes .pager { flex: none; } }
   #chips:empty { display: none; }   /* a single family needs no filter */
   #chips .mono { color: var(--faint); }
-  /* Filters that do not fit give way in turn (renderPages): the header's title, count and key hints, then the counts of
-     the filters not chosen (still in their titles); what is left scrolls, faded at the edge. */
+  /* Filters that do not fit give way in turn (renderPages): the page count (in the page box's title), the header's title
+     and key hints, then the counts of the filters not chosen (still in their titles); what is left scrolls, faded. */
+  .scenes > header.no-count .pager .count { display: none; }
   .scenes > header.tight > .lbl, .scenes > header.tight > kbd.k, .scenes > header.tight .pager .count, .scenes > header.tight .pager kbd.hint { display: none; }
   #chips.tight button:not([aria-pressed="true"]) .mono { display: none; }
   #chips.cut { mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
@@ -651,6 +652,95 @@
                  color: #fff; background: repeating-conic-gradient(rgb(255 255 255 / .22) 0 25%, rgb(255 255 255 / .08) 0 50%) 0 0 / 6px 6px; }
   .ovl .tag i.alpha-badge { color: #fff; }
   .ovl p { position: absolute; inset: 45% 10px auto; margin: 0; text-align: center; color: var(--muted); font-size: 12.5px; }
+
+  /* ---------- minimised panels ---------- */
+  /* Every panel folds to its title line (minimisable in the script): the − at the line's end, or a double-click on the
+     line. Folded beside an open panel of its row (Program or Preview, Keys or Slots, the upright transition panel beside
+     the scenes) it stands as a narrow strip, its title turned, and the open one takes the row; otherwise it is a
+     one-line bar. The room it leaves goes to its neighbours: the deck's height to the scenes, or to the Keys and Slots
+     cards while the scenes are folded; the window's width to the deck while every viewer is folded. */
+  .pmin { flex: none; width: 20px; height: 20px; padding: 0; display: inline-grid; place-items: center; background: none; color: var(--faint); }
+  .pmin:hover { color: var(--text); background: var(--cap); }
+  .pmin svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; }
+  #slots-card > header > .pmin { margin-left: auto; }
+  /* A Slots card narrower than its title line (a column of slots): the key hint gives way to the − (its title says it). */
+  #slots-card > header { container-type: inline-size; }
+  @container (max-width: 150px) { #slot-keys { display: none; } }
+  @container (max-width: 240px) { #slots-card > header:has(> .pager:not([hidden])) > #slot-keys { display: none; } }
+  .panel.min > :not(header) { display: none; }
+  .panel.min > header { padding-block: 6px; border-bottom: 0; }
+  /* Program and Preview: FTB or Direct and the − at the title line's end. Folded, a bar of the title, the scene and
+     FTB or Direct. */
+  .bus > .row:first-child > .t { margin-right: auto; }
+  .bus > .row > .pmin { margin-left: -4px; }
+  .bus.min { display: flex; align-items: center; gap: 10px; padding-block: 6px; }
+  .bus.min > .row:first-child { display: contents; }
+  .bus.min > :not(.row:first-child, .name), .bus.min .fmt { display: none; }
+  .bus.min > .name { order: 1; flex: 1 1 0; min-width: 0; font-size: 14px; }
+  .bus.min > .row > :not(.t) { order: 2; }
+  .buses:has(> .pgm.min):has(> .pvw:not(.min)) { grid-template-columns: auto minmax(0, 1fr); }
+  .buses:has(> .pvw.min):has(> .pgm:not(.min)) { grid-template-columns: minmax(0, 1fr) auto; }
+  /* Keys and Slots: folded, the card is as tall as its title line; both folded, they share the row. */
+  .row2 > .panel.min { height: auto; }
+  #deck:not(.upright:has(> #scenes-card.min)) > #row2:has(> #keys-card.min):has(> #slots-card:not(.min, [hidden])) { grid-template-columns: auto minmax(0, 1fr); }
+  #row2:not(.single):not(:has(> .panel:not(.min))) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  /* The Slots card beside folded Keys spans the row in as few rows of slots as that takes (slotsPanel), up to the room. */
+  #deck:not(:has(> #scenes-card.min)) > #row2:has(> #keys-card.min:not([hidden])) > #slots-card { height: auto; max-height: calc(var(--room) + 56px); }
+  #deck:not(:has(> #scenes-card.min)) > #row2:has(> #keys-card.min:not([hidden])) > #slots-card > .slots { flex: 0 1 auto; }
+  /* A strip: the − over the title, turned to read upwards; as tall as the open panel beside it. */
+  .buses:has(> .bus:not(.min)) > .bus.min, #deck:not(.upright:has(> #scenes-card.min)) > #row2:has(> .panel:not(.min, [hidden])) > .panel.min {
+    width: 30px; height: auto; box-sizing: border-box; contain: size; overflow: hidden; display: flex; flex-direction: column; align-items: center; padding: 6px 0; }
+  .buses:has(> .bus:not(.min)) > .bus.min > .row:first-child, #deck:not(.upright:has(> #scenes-card.min)) > #row2:has(> .panel:not(.min, [hidden])) > .panel.min > header {
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 8px; height: auto; min-height: 0; padding: 0; contain: none; container-type: normal; }
+  .buses:has(> .bus:not(.min)) > .bus.min > :not(.row:first-child), .buses:has(> .bus:not(.min)) > .bus.min > .row > :not(.t, .pmin),
+  .buses:has(> .bus:not(.min)) > .bus.min .t > *, #deck:not(.upright:has(> #scenes-card.min)) > #row2:has(> .panel:not(.min, [hidden])) > .panel.min > header > :not(.lbl, .pmin) { display: none; }
+  .buses:has(> .bus:not(.min)) > .bus.min .t, #deck:not(.upright:has(> #scenes-card.min)) > #row2:has(> .panel:not(.min, [hidden])) > .panel.min > header > .lbl {
+    writing-mode: vertical-rl; rotate: 180deg; margin: 0; min-height: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .buses:has(> .bus:not(.min)) > .bus.min .pmin, #deck:not(.upright:has(> #scenes-card.min)) > #row2:has(> .panel:not(.min, [hidden])) > .panel.min .pmin { order: -1; margin: 0; }
+  /* The transition panel: its − beside the turn icon; folded, a bar of its name, the mix's LEDs and percentage (upright,
+     a strip beside the scenes). Cut, Auto and the other shortcuts work as ever. */
+  #tp > .tp-name { display: none; }
+  #tp > .pmin { position: absolute; top: 5px; right: 28px; width: 18px; height: 18px; }
+  @media not ((width > 1150px) and (height >= 660px)) { #tp > .pmin { right: 6px; } }
+  #tp.min { display: flex; align-items: center; gap: 12px; padding: 6px 8px 6px 14px; }
+  #tp.min > .tp-name { display: block; }
+  #tp.min > .tbar { display: flex; flex: 1 1 0; min-width: 0; align-items: center; gap: 10px; }
+  #tp.min .track, #tp.min #tbar-turn { display: none; }
+  #tp.min .leds { flex: 1 1 0; min-width: 0; }
+  #tp.min > .pmin { position: static; display: inline-grid; }
+  /* The scenes: folded, the bar of the filters and pages; 1–9 and the arrows still pick from the page last shown. */
+  .scenes.min { flex: none; min-height: 0; }
+  /* The scenes folded: the Keys and Slots cards take the deck's height. */
+  #deck:has(> #scenes-card.min) > #row2:not([hidden]):has(> .panel:not(.min, [hidden])) { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  #deck:has(> #scenes-card.min) > #row2 > .panel:not(.min) { height: auto; }
+  /* Upright, beside the transition panel's column, Keys stand over Slots so each keeps the column's width: the open Keys
+     card takes the height, the Slots card under it as few rows as it takes (slotsPanel); folded, either is a bar. */
+  #deck.upright:has(> #scenes-card.min) > #row2:has(> .panel:not(.min, [hidden])) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  #deck.upright:has(> #scenes-card.min) > #row2:has(> #keys-card.min) { grid-template-rows: auto minmax(0, 1fr); }
+  #deck.upright:has(> #scenes-card.min) > #row2:has(> #keys-card:not(.min, [hidden])) > #slots-card { max-height: calc(var(--room) + 56px); }
+  #deck.upright:has(> #scenes-card.min) > #row2:has(> #keys-card:not(.min, [hidden])) > #slots-card > .slots { flex: 0 1 auto; }
+  @media (width > 1150px) and (height >= 660px) {
+    #deck.upright > #tp.min { width: 34px; padding: 8px 0; flex-direction: column; gap: 8px; }
+    #deck.upright > #tp.min > .tp-name { writing-mode: vertical-rl; rotate: 180deg; }
+    #deck.upright > #tp.min > .pmin { order: -1; }
+    #deck.upright > #tp.min > .tbar { flex-direction: column; min-height: 0; gap: 6px; }
+    #deck.upright > #tp.min .leds { flex: 1 1 0; height: auto; min-height: 0; margin: 0; }
+    #deck.upright > #tp.min .pct { font-size: 10px; min-width: 0; line-height: 1; }
+    /* Upright with the scenes folded: the transition panel stands beside the Keys and Slots cards too, which take the
+       column's height. */
+    #deck.upright:has(> #scenes-card.min) { grid-template-rows: auto auto auto minmax(0, 1fr); }
+    #deck.upright:has(> #scenes-card.min):has(> #row2:not([hidden]) > .panel:not(.min, [hidden])) { grid-template-rows: auto minmax(0, 1fr) auto auto; }
+    #deck.upright:has(> #scenes-card.min) > :not(.buses) { grid-column: 1; }
+    #deck.upright:has(> #scenes-card.min) > #tp { grid-column: 2; grid-row: 2 / -1; }
+    #deck.upright > #scenes-card.min { align-self: start; }
+  }
+  /* Viewers: folded, the header only, the other viewer takes the column; every viewer folded, the deck takes the
+     window's width and the folded viewers sit side by side under it. */
+  .viewer.min { flex: none; }
+  .main:not(:has(.viewer:not(.min, [hidden]))) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; row-gap: 10px; }
+  .main:not(:has(.viewer:not(.min, [hidden]))) > .split { display: none; }
+  .main:not(:has(.viewer:not(.min, [hidden]))) > .wall { flex-direction: row; }
+  .main:not(:has(.viewer:not(.min, [hidden]))) .viewer.min { flex: 1 1 0; min-width: 0; }
 
   /* A narrower window: the meters tighten before anything leaves the strip. */
   @media (max-width: 1400px) { .meters { gap: 3px; } .m { padding: 3px 3px; column-gap: 5px; } .m b { font-size: 11px; } .links a { padding: 5px 7px; } .top { gap: 10px; } }
@@ -1777,8 +1867,9 @@ allTag.title = "The rate of every key without its own · click: next preset (cut
 $("all-take").onclick = toggleAllKeys;
 // The Keys and Slots cards page in their fixed room (.row2): a page is as many rows as the room holds, in the
 // columns `columns(items, rows, width, gap)` gives; the rest stay in the card, hidden, a page away on its pager
-// (pagerControls, as a viewer's). `marks` dresses the pager for what the other pages hold.
-function panelPages(grid, {unit, noun, columns, marks}) {
+// (pagerControls, as a viewer's). `marks` dresses the pager for what the other pages hold. `fit` gives the room's height
+// in px while the card is only as tall as its rows (null otherwise): the page is then measured in that room.
+function panelPages(grid, {unit, noun, columns, marks, fit}) {
   const panel = {pager: pagerControls(false), page: 0, size: Infinity};
   const [prev, pg, next] = panel.pager.children;
   panel.pg = pg;
@@ -1797,7 +1888,7 @@ function panelPages(grid, {unit, noun, columns, marks}) {
   panel.show = () => {
     const items = [...grid.children], cs = getComputedStyle(grid), gap = parseFloat(cs.columnGap) || 0;
     const w = grid.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-    const h = grid.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const h = fit?.() ?? grid.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
     if (w <= 0 || h <= 0) return;   // hidden: measured when shown
     const rows = Math.max(1, Math.floor((h + gap) / (parseFloat(cs.gridAutoRows) + gap)));
     const cols = Math.max(1, columns(items.length, rows, w, gap));
@@ -1834,11 +1925,17 @@ const keysPanel = panelPages($("keys"), {unit: "Keys", noun: "keys", columns: (n
 }});
 // Slots: as many columns as show them all in the room's rows, in at most half the row beside the keys (less the gap
 // and the card's padding and borders; the whole row alone); the card is as wide as these columns (.row2), so it never
-// stretches across room the keys could use.
+// stretches across room the keys could use. Beside the folded Keys card, or under the open one (upright with the scenes
+// folded), it spans the row in as few rows as that takes (the stylesheet makes it as tall as they are).
+function slotsFit() {
+  const keys = $("keys-card"), folded = keys.classList.contains("min"), scenesFolded = $("scenes-card").classList.contains("min");
+  return !keys.hidden && (scenesFolded ? $("deck").classList.contains("upright") && !folded : folded);
+}
 const slotsPanel = panelPages($("slots"), {unit: "Slots", noun: "slots", columns: (n, rows, width, gap) => {
-  const row = $("row2"), room = row.classList.contains("single") ? width : (row.clientWidth - 10) / 2 - 22;
+  if (slotsFit()) return Math.min(fitColumns(width, 100, gap), n);
+  const row = $("row2"), room = row.classList.contains("single") || $("keys-card").classList.contains("min") ? width : (row.clientWidth - 10) / 2 - 22;
   return Math.min(fitColumns(room, 100, gap), Math.ceil(n / rows));
-}});
+}, fit: () => (slotsFit() ? parseFloat(getComputedStyle($("row2")).getPropertyValue("--room")) : null)});
 function renderKeys() {
   const keys = state.dsk || [];
   settleRates(keys);
@@ -2218,9 +2315,10 @@ function renderPages(pages) {
   // Whether the buttons fit depends on the header's width and the filters, so both are in the signature.
   if (!changed(box, [pages, scenePage, $("scenes-card").clientWidth, filters.dataset.signature])) return;
   const fits = () => filters.scrollWidth <= filters.clientWidth;
-  header.classList.remove("tight");
+  header.classList.remove("tight", "no-count");
+  box.title = $("count").textContent;   // the count, also where it gave way
   filters.classList.remove("tight", "cut");
-  // Up to 9 pages get buttons where they fit without squeezing the filters, otherwise "p / N".
+  // Up to 9 pages get buttons where they fit without squeezing the filters (the count giving way first), otherwise "p / N".
   if (pages <= 9) {
     rebuild(box, Array.from({length: pages}, (_, i) => {
       const b = el("button", "", String(i + 1));
@@ -2231,9 +2329,13 @@ function renderPages(pages) {
       return b;
     }));
     if (fits()) return;
+    header.classList.add("no-count");
+    if (fits()) return;
+    header.classList.remove("no-count");
   }
   box.replaceChildren(el("span", "mono", `${scenePage + 1} / ${pages}`));
-  for (const giveWay of [() => header.classList.add("tight"), () => filters.classList.add("tight"), () => filters.classList.add("cut")]) {
+  for (const giveWay of [() => header.classList.add("no-count"), () => header.classList.add("tight"), () => filters.classList.add("tight"),
+                         () => filters.classList.add("cut")]) {
     if (fits()) break;
     giveWay();
   }
@@ -3092,7 +3194,7 @@ let closedOut = null;            // the output of the viewer the 1 button hid: 2
 const savedViewers = store.get("viewers", null);
 const validSaved = Array.isArray(savedViewers) && savedViewers.length >= 1 && savedViewers.length <= 2 &&
                    savedViewers.every((v) => typeof v === "string");
-const saveViewers = () => store.set("viewers", viewers.map((v) => v.out));
+const saveViewers = () => { store.set("viewers", viewers.map((v) => v.out)); store.set("minViewers", viewers.map((v) => v.el.classList.contains("min"))); };
 // The option of an output, or null when the mixer no longer offers it. A thumbnail bank's output (saved as
 // "thumbnails2") is that bank's option, with `entry`, the Thumbnails entry of the menu; a bank the show no longer has
 // (thumbnails3 after it shrank to two banks: the ids of pyplumber/mixer/thumbnail.py) is the entry's last bank.
@@ -3160,6 +3262,8 @@ function addViewer(out) {
   v.close.type = "button";
   v.close.onclick = () => { viewersTouched = true; closedOut = null; viewers.splice(viewers.indexOf(v), 1); v.el.remove(); saveViewers(); redraw(); };
   v.head.append(v.tally, v.dd.root, el("span", "edit-mark", "· slots"), v.layouts.root, v.pager, el("span", "sp"), v.mute, v.open, v.close);
+  minimisable(v.el, v.head, "this viewer", {before: v.close, folded: !viewersTouched && store.get("minViewers", [])[viewers.length] === true,
+                                            toggled: saveViewers});
   v.screen = el("div", "screen");
   v.frame = monitorSurface();
   if (!localMonitors) v.frame.allowFullscreen = true;
@@ -3349,7 +3453,8 @@ function layoutWall() {
   // width; the choice is kept for a larger window. The picture gets what is left between the header and the
   // stats row, inside the card's borders; the two halves have the gaps around the divider between them.
   const chrome = viewers[0].head.offsetHeight + viewers[0].statsRow.offsetHeight + 2;
-  const fitsTwo = stacked || (($("wall").clientHeight - 20) / 2 - chrome) * aspectOf(viewers[0]) + 20 >= MIN_VIEWER;
+  const fitsTwo = stacked || viewers.slice(0, 2).some((v) => v.el.classList.contains("min")) ||
+                  (($("wall").clientHeight - 20) / 2 - chrome) * aspectOf(viewers[0]) + 20 >= MIN_VIEWER;
   const two = $("viewer-count").children[1];
   two.disabled = !fitsTwo;
   two.title = fitsTwo ? "" : "Window too small for two viewers";
@@ -3364,9 +3469,11 @@ function layoutWall() {
   });
   markKeyPager();
   // The divider between two viewers follows the first; their shares of the column, once set, are kept in this browser.
-  const shown = viewers.filter((v) => !v.el.hidden), share = shown.length > 1 ? store.get("share", null) : null;
+  // A folded viewer has no share: the open one takes the column.
+  const shown = viewers.filter((v) => !v.el.hidden && !v.el.classList.contains("min")), share = shown.length > 1 ? store.get("share", null) : null;
   $("vsplit").hidden = shown.length < 2;
   if (shown.length > 1 && shown[0].el.nextElementSibling !== $("vsplit")) shown[0].el.after($("vsplit"));
+  viewers.forEach((v) => (v.el.style.flex = ""));
   shown.forEach((v, i) => (v.el.style.flex = share === null ? "" : `${i ? 1 - share : share} 1 0`));
 }
 // main also shrinks when the top bar wraps, e.g. while the connection error shows.
@@ -3712,10 +3819,71 @@ addEventListener("keydown", (e) => {
   e.preventDefault();
 });
 
+/* ---------- minimised panels ---------- */
+// Each panel folds to its title line and back (the stylesheet's .min): a click on its − at the line's end, or a
+// double-click on the line. This browser keeps which are folded ("minimised"; the viewers' in "minViewers"). The
+// shortcuts act on a folded panel as on an open one.
+const FOLD_ICONS = {open: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7"/></svg>',
+                    folded: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7M6 2.5v7"/></svg>'};
+function minimisable(panel, line, name, {holder = line, before = null, folded = false, toggled = () => {}} = {}) {
+  const button = el("button", "mini pmin");
+  button.type = "button";
+  const paint = () => {
+    const min = panel.classList.contains("min"), verb = min ? "Restore" : "Minimise";
+    button.innerHTML = min ? FOLD_ICONS.folded : FOLD_ICONS.open;
+    button.setAttribute("aria-expanded", String(!min));
+    button.setAttribute("aria-label", `${verb} ${name}`);
+    button.title = `${verb} ${name} (or double-click its title)`;
+  };
+  const toggle = () => {
+    panel.classList.toggle("min");
+    paint();
+    toggled();
+    foldedLayout();
+  };
+  button.onclick = () => { toggle(); restFocus(); if (document.activeElement === button) button.blur(); };
+  // Not on the line's own controls (a double-click on a pager arrow pages twice), and no word selected by it.
+  const own = (e) => e.target.closest("button, a, input, select, .pick, .seg, .pager, .allkeys");
+  line.addEventListener("dblclick", (e) => { if (!own(e)) toggle(); });
+  line.addEventListener("mousedown", (e) => { if (e.detail > 1 && !own(e)) e.preventDefault(); });
+  holder.insertBefore(button, before);
+  panel.classList.toggle("min", folded);
+  paint();
+}
+// After a fold: the viewers' column, the Keys and Slots pages (the Slots card's columns follow the Keys card's fold),
+// the popovers at their anchors. The scenes grid and the wipes follow their own size.
+function foldedLayout() {
+  layoutWall();
+  keysPanel.show();
+  slotsPanel.show();
+  if (state) renderNext();
+  placeSceneCard();
+  placeSceneKeys();
+}
+{
+  // The transition panel has no title line: its name shows while it is folded, its − beside the turn icon.
+  const tpName = el("span", "lbl tp-name", "Transition");
+  $("tp").prepend(tpName);
+  const bus = (kind) => document.querySelector(`.bus.${kind}`);
+  const panels = {
+    program: [bus("pgm"), bus("pgm").querySelector(".row"), "Program"],
+    preview: [bus("pvw"), bus("pvw").querySelector(".row"), "Preview"],
+    keys: [$("keys-card"), $("keys-card").querySelector("header"), "Keys"],
+    slots: [$("slots-card"), $("slots-card").querySelector("header"), "Slots"],
+    transition: [$("tp"), tpName, "the transition panel", {holder: $("tp")}],
+    scenes: [$("scenes-card"), $("scenes-card").querySelector("header"), "Scenes"],
+  };
+  const folded = new Set(store.get("minimised", []));
+  const save = () => store.set("minimised", Object.keys(panels).filter((key) => panels[key][0].classList.contains("min")));
+  for (const [key, [panel, line, name, options]] of Object.entries(panels))
+    minimisable(panel, line, name, {...options, folded: folded.has(key), toggled: save});
+}
+
 (validSaved ? savedViewers : ["program"]).forEach(addViewer);
-pageSize = measure();
+if (!$("scenes-card").classList.contains("min")) pageSize = measure();
 // On any resize: the page size, and whether the page buttons still fit beside the filters (renderScenes redraws only what changed).
-new ResizeObserver(() => { pageSize = measure(); renderScenes(); fitTileLabels(); }).observe($("scenes"));
+// Folded, the grid keeps the page it had: 1–9 still pick from it.
+new ResizeObserver(() => { if (!$("scenes-card").classList.contains("min")) pageSize = measure(); renderScenes(); fitTileLabels(); }).observe($("scenes"));
 restFocus();
 renderLatency(); renderHint();
 refresh();

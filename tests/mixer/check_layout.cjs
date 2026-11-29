@@ -446,7 +446,126 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
     // 1440x700 with an error line leaves no row: the fold is checked there at least.
     assert(foldsChecked.size, 'no keyed case folded the wipe group: the fold went unchecked');
     console.log(`folded wipe group checked at: ${[...foldsChecked].join('; ')}`);
-    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its canvas format and Graphics filter, the Scene card inside the window at every size, wipe buttons aligned and bounded, keyed shows with every panel combination: no overlap, the wipe group clear of Auto again, Cut and Auto or folded to a count that opens it, the key popover in the window');
+    // Folded panels: every panel's − folds it to its title line, at the operator's window (1440x790 CSS px at 250 %, also
+    // with a 780 or 600 px deck), 1920x1080 and 1280x720, flat and upright: all open, each folded alone, all folded and some mixes. No page scroll,
+    // no two panels over each other, each − inside its panel and every title line whole; a folded panel a one-line bar
+    // or a narrow strip, never a stretched empty box; the open scenes fill the deck's bottom with no fewer tiles a page
+    // than with every panel open; the open T-bar's track never smaller than with every panel open, Cut and Auto whole.
+    const FOLDS = {program: '.bus.pgm', preview: '.bus.pvw', keys: '#keys-card', slots: '#slots-card', transition: '#tp',
+                   scenes: '#scenes-card', viewer1: '#wall > .viewer:nth-of-type(1)', viewer2: '#wall > .viewer:nth-of-type(2)'};
+    const FOLD_KEYS = Object.keys(FOLDS);
+    let seed = 7;
+    const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const COMBOS = [[], ...FOLD_KEYS.map((key) => [key]), FOLD_KEYS, ['keys', 'scenes'], ['transition', 'scenes'], ['slots', 'viewer1'],
+                    ['program', 'keys', 'viewer1', 'viewer2'], ['preview', 'slots', 'transition'],
+                    ...Array.from({length: 6}, () => FOLD_KEYS.filter(() => random() < 0.4))];
+    const fold = (page, keys) => page.evaluate(([folds, keys]) => {
+      for (const [key, sel] of Object.entries(folds)) {
+        const panel = document.querySelector(sel);
+        if (panel && panel.classList.contains('min') !== keys.includes(key)) panel.querySelector('.pmin').click();
+      }
+    }, [FOLDS, keys]);
+    const measureFolds = (page) => page.evaluate((folds) => {
+      const box = (e) => { const r = e.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom}; };
+      const se = document.scrollingElement, panels = {};
+      for (const [key, sel] of Object.entries(folds)) {
+        const panel = document.querySelector(sel);
+        if (!panel?.checkVisibility()) continue;
+        const p = box(panel), button = panel.querySelector('.pmin');
+        const line = key === 'transition' ? panel : panel.querySelector('header') || panel.querySelector('.row');
+        // A title line's controls inside the panel (the transition panel: its − and turn icon).
+        const parts = key === 'transition' ? [button, $('tbar-turn')] : [...line.children];
+        const spill = parts.filter((e) => e.checkVisibility()).map(box).filter((r) => r.x < p.x - 0.5 || r.r > p.r + 0.5 || r.y < p.y - 0.5 || r.b > p.b + 0.5);
+        panels[key] = {box: p, min: panel.classList.contains('min'), button: button.checkVisibility() && box(button), spill};
+      }
+      const inside = (items, panel) => {
+        const p = box(panel);
+        return [...document.querySelectorAll(items)].filter((e) => e.checkVisibility()).map(box)
+          .filter((r) => r.x < p.x - 0.5 || r.y < p.y - 0.5 || r.r > p.r + 0.5 || r.b > p.b + 0.5).length;
+      };
+      return {scroll: [se.scrollWidth - se.clientWidth, se.scrollHeight - se.clientHeight], vw: innerWidth, vh: innerHeight, panels,
+              error: $('error').checkVisibility() && box($('error')), deck: box($('deck')),
+              track: $('tp').querySelector('.track').checkVisibility() && box($('tp').querySelector('.track')),
+              takes: ['cut', 'auto'].map((id) => $(id).checkVisibility() && box($(id))),
+              pageSize, tiles: [...$('scenes').children].filter((t) => t.checkVisibility()).length,
+              escaped: inside('#keys .key', $('keys-card')) + inside('#slots .slotc', $('slots-card')) + inside('#scenes .tile', $('scenes'))};
+    }, FOLDS);
+    const contains = (outer, inner) => inner.x >= outer.x - 0.5 && inner.y >= outer.y - 0.5 && inner.r <= outer.r + 0.5 && inner.b <= outer.b + 0.5;
+    const foldedChecked = [];
+    // A 600 px deck lies flat: upright, its scenes beside the panel would be a single column of tiles.
+    const FOLD_ROOMS = [[1440, 790, 2.5], [1440, 790, 2.5, 780], [1440, 790, 2.5, 600], [1920, 1080, 1], [1280, 720, 1]];
+    for (const [width, height, scale, deck] of FOLD_ROOMS) for (const upright of deck === 600 ? [false] : [false, true]) {
+      const show = alphaDemoShow({keys: 8, scenes: 256});
+      const {page, context, errors, commands} = await openPage(browser, {...show, viewport: {width, height}, scale,
+                                                                       storage: {...show.storage, tbarUpright: upright, ...(deck && {deck})}});
+      await page.waitForFunction(() => state && $('scenes').children.length && $('slots').children.length);
+      const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      let base;
+      for (const keys of COMBOS) {
+        const at = `folded ${width}x${height}${deck ? ` deck ${deck}` : ''} ${upright ? 'upright' : 'flat'}: ${keys.join(', ') || 'none'}`;
+        await fold(page, keys);
+        await settle();
+        const m = await measureFolds(page);
+        base ??= m;
+        assert.deepEqual(m.scroll, [0, 0], `${at}: the page scrolls`);
+        const shown = Object.entries(m.panels).map(([key, p]) => [key, p.box]).concat(m.error ? [['error', m.error]] : []);
+        for (let i = 0; i < shown.length; i++) for (let j = i + 1; j < shown.length; j++)
+          assert(!overlaps(shown[i][1], shown[j][1]), `${at}: ${shown[i][0]} and ${shown[j][0]} overlap ${JSON.stringify([shown[i][1], shown[j][1]])}`);
+        for (const [key, p] of Object.entries(m.panels)) {
+          assert.equal(p.min, keys.includes(key), `${at}: ${key} ${p.min ? 'folded' : 'open'}`);
+          assert(p.box.r <= m.vw + 0.5 && p.box.b <= m.vh + 0.5, `${at}: ${key} leaves the window ${JSON.stringify(p.box)}`);
+          assert(p.button && contains(p.box, p.button), `${at}: ${key}'s − not inside it ${JSON.stringify([p.box, p.button])}`);
+          assert.deepEqual(p.spill, [], `${at}: ${key}'s title line leaves the panel`);
+          // Folded: a bar of one line or a strip, nothing stretched open.
+          if (p.min) assert(p.box.h <= 46 || p.box.w <= 40, `${at}: ${key} folded to ${p.box.w}x${p.box.h}`);
+        }
+        assert.equal(m.escaped, 0, `${at}: keys, slots or tiles leave their panel`);
+        if (!keys.includes('transition')) {
+          const tp = m.panels.transition.box;
+          assert(m.track && contains(tp, m.track), `${at}: the T-bar's track not whole ${JSON.stringify([m.track, tp])}`);
+          for (const dim of ['w', 'h'])
+            assert(m.track[dim] >= base.track[dim] - 0.5, `${at}: the T-bar's track shrank: ${JSON.stringify(m.track)}, all open ${JSON.stringify(base.track)}`);
+          // The panel itself may reflow (a wider deck puts its controls on one row), Cut and Auto keep a key's size.
+          for (const take of m.takes) assert(take && contains(tp, take) && !overlaps(take, m.track) && take.w >= 60 && take.h >= 40,
+                                             `${at}: Cut or Auto out of the panel, over the T-bar or too small ${JSON.stringify(take)}`);
+        }
+        if (!keys.includes('scenes')) {
+          assert(m.tiles > 0 && m.pageSize >= base.pageSize, `${at}: ${m.pageSize} tiles a page, ${base.pageSize} with every panel open`);
+          assert(Math.abs(m.panels.scenes.box.b - m.deck.b) <= 1, `${at}: room left under the scenes`);
+        }
+      }
+      // The shortcuts with the transition panel and the scenes folded: C cuts, Space takes, 2 picks; restored, the
+      // T-bar is back as it was.
+      await fold(page, ['transition', 'scenes']);
+      for (const [key, check] of [['c', (c) => c.command === 'cut'], [' ', (c) => c.command !== 'cut' && c.command !== 'preview'], ['2', (c) => c.command === 'preview']]) {
+        const sent = commands.length;
+        await page.keyboard.press(key === ' ' ? 'Space' : key);
+        await page.waitForTimeout(100);
+        assert(commands.length > sent && check(commands.at(-1)), `folded ${width}x${height}: ${key} sent ${JSON.stringify(commands.slice(sent))}`);
+      }
+      // Kept in this browser: a reload folds what was folded.
+      await fold(page, ['keys', 'transition', 'viewer2']);
+      await page.reload();
+      await page.waitForFunction(() => state && $('scenes').children.length);
+      assert.deepEqual(await page.evaluate((folds) => Object.keys(folds).filter((k) => document.querySelector(folds[k])?.classList.contains('min')), FOLDS),
+                       ['keys', 'transition', 'viewer2'], `folded ${width}x${height}: the folds after a reload`);
+      // A double-click on a title line folds and restores; on its controls it does not.
+      await fold(page, []);
+      await page.locator('#slots-card > header > .lbl').dblclick();
+      assert(await page.locator('#slots-card').evaluate((p) => p.classList.contains('min')), 'a double-click on the Slots title folds it');
+      await page.locator('#slots-card > header > .lbl').dblclick();
+      assert(!await page.locator('#slots-card').evaluate((p) => p.classList.contains('min')), 'a double-click on the folded Slots title restores it');
+      await page.locator('#scenes-card .pager #pg-next').dblclick();
+      assert(!await page.locator('#scenes-card').evaluate((p) => p.classList.contains('min')), 'a double-click on the page arrow folds the scenes');
+      await settle();
+      const restored = await measureFolds(page);
+      assert(near(restored.track, base.track) && near(restored.panels.transition.box, base.panels.transition.box), `folded ${width}x${height}: the T-bar after the folds`);
+      assert.deepEqual(errors, []);
+      foldedChecked.push(`${width}x${height}${deck ? ` deck ${deck}` : ''} ${upright ? 'upright' : 'flat'}`);
+      await context.close();
+    }
+    console.log(`folded panels checked at: ${foldedChecked.join('; ')}, ${COMBOS.length} combinations each`);
+    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its canvas format and Graphics filter, the Scene card inside the window at every size, wipe buttons aligned and bounded, keyed shows with every panel combination: no overlap, the wipe group clear of Auto again, Cut and Auto or folded to a count that opens it, the key popover in the window, every panel folded and restored without page scroll, overlap or a smaller T-bar');
   } finally {
     await browser.close();
   }
