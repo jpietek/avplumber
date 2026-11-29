@@ -1,102 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">
-  <!-- AVPlumber Mixer, "Quad": a 2x2 multiviewer on a graphite panel. Preview (green tally) top left, program
-       (red tally) top right; every picture carries an under-monitor label bar, filled with its tally colour.
-       Geometry sits on the 32 px grid (16 units = 1 px). Shapes and gradients only: no clipPath, mask or filter,
-       which QtSvg ignores. Pictures are drawn once in a 176-unit tile and placed with <use>. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- AVPlumber Mixer: a multiviewer, preview (green tally) and program (red tally) over four sources,
+       on a graphite tile. Flat shapes and linear gradients only: no clipPath, mask or filter, which
+       some icon renderers (QtSvg) ignore. -->
   <defs>
     <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3b3f46"/>
-      <stop offset="1" stop-color="#1c1e22"/>
+      <stop offset="0" stop-color="#2a2e35"/>
+      <stop offset="1" stop-color="#121418"/>
     </linearGradient>
-    <linearGradient id="bevel" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity=".30"/>
-      <stop offset=".45" stop-color="#ffffff" stop-opacity=".05"/>
-      <stop offset="1" stop-color="#000000" stop-opacity=".45"/>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".18"/>
+      <stop offset=".5" stop-color="#ffffff" stop-opacity=".03"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
     </linearGradient>
-    <linearGradient id="lip" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#000000" stop-opacity=".6"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity=".16"/>
+    <linearGradient id="pvw" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3d4a5c"/>
+      <stop offset="1" stop-color="#252d39"/>
     </linearGradient>
-
-    <linearGradient id="studio-bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#4a6282"/>
-      <stop offset="1" stop-color="#1c2533"/>
+    <linearGradient id="pgm" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4b5d76"/>
+      <stop offset="1" stop-color="#2a3442"/>
     </linearGradient>
-    <radialGradient id="studio-glow" cx="104" cy="74" r="84" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#8aa3c2" stop-opacity=".55"/>
-      <stop offset="1" stop-color="#8aa3c2" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="dusk-sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#53647a"/>
-      <stop offset="1" stop-color="#b3a896"/>
+    <linearGradient id="src" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#343c48"/>
+      <stop offset="1" stop-color="#232931"/>
     </linearGradient>
-    <linearGradient id="dusk-land" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#363d45"/>
-      <stop offset="1" stop-color="#191c20"/>
-    </linearGradient>
-    <linearGradient id="pitch-grass" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3f5a49"/>
-      <stop offset="1" stop-color="#26382d"/>
-    </linearGradient>
-    <linearGradient id="city-sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1b2130"/>
-      <stop offset="1" stop-color="#3a4357"/>
-    </linearGradient>
-
-    <!-- Studio: a presenter against a lit backdrop, with a lower third. -->
-    <g id="studio">
-      <rect width="176" height="176" fill="url(#studio-bg)"/>
-      <rect width="176" height="176" fill="url(#studio-glow)"/>
-      <ellipse cx="108" cy="82" rx="17" ry="21" fill="#1a2231"/>
-      <path d="M50 176 C52 140 66 126 88 120 C96 118 100 114 100 98 L116 98 C116 114 120 118 128 120 C150 126 164 140 166 176 Z" fill="#1a2231"/>
-      <rect x="0" y="126" width="112" height="14" fill="#dfe5ec" fill-opacity=".8"/>
-      <rect x="0" y="126" width="6" height="14" fill="#8fa6c4"/>
-    </g>
-    <!-- Dusk: a flat horizon, as from a long lens or a drone. -->
-    <g id="dusk">
-      <rect width="176" height="104" fill="url(#dusk-sky)"/>
-      <rect y="104" width="176" height="72" fill="url(#dusk-land)"/>
-      <rect y="102" width="176" height="3" fill="#e2d3ba" fill-opacity=".55"/>
-    </g>
-    <!-- Sport: a pitch below dark stands. -->
-    <g id="pitch">
-      <rect width="176" height="60" fill="#1a1e25"/>
-      <rect y="44" width="176" height="6" fill="#a9b4c2" fill-opacity=".22"/>
-      <rect y="60" width="176" height="116" fill="url(#pitch-grass)"/>
-      <path d="M0 84 H176 M88 60 V176" stroke="#e8efe9" stroke-opacity=".28" stroke-width="3" fill="none"/>
-      <ellipse cx="88" cy="112" rx="38" ry="16" stroke="#e8efe9" stroke-opacity=".28" stroke-width="3" fill="none"/>
-    </g>
-    <!-- City at night. -->
-    <g id="city">
-      <rect width="176" height="176" fill="url(#city-sky)"/>
-      <path d="M0 176 V120 H18 V98 H38 V126 H52 V78 H74 V110 H90 V64 H108 V100 H124 V88 H142 V118 H156 V96 H176 V176 Z" fill="#0e1118"/>
-      <path d="M58 88 h4 v4 h-4 Z M66 96 h4 v4 h-4 Z M96 76 h4 v4 h-4 Z M96 92 h4 v4 h-4 Z M130 100 h4 v4 h-4 Z M26 108 h4 v4 h-4 Z" fill="#d8b878" fill-opacity=".6"/>
-    </g>
   </defs>
 
-  <rect x="24" y="24" width="464" height="464" rx="88" fill="url(#body)"/>
-  <rect x="26" y="26" width="460" height="460" rx="86" fill="none" stroke="url(#bevel)" stroke-width="4"/>
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#body)"/>
+  <rect x="25" y="25" width="462" height="462" rx="103" fill="none" stroke="url(#edge)" stroke-width="2"/>
 
-  <!-- Screen recess, 16 units around the pictures. -->
-  <rect x="56" y="56" width="400" height="400" rx="14" fill="#0b0c0e"/>
-  <rect x="55" y="55" width="402" height="402" rx="15" fill="none" stroke="url(#lip)" stroke-width="2"/>
+  <!-- Preview and program, 16:10, with tally borders and a label bar. -->
+  <rect x="72" y="128" width="176" height="128" rx="10" fill="url(#pvw)"/>
+  <rect x="264" y="128" width="176" height="128" rx="10" fill="url(#pgm)"/>
+  <rect x="76" y="132" width="168" height="120" rx="7" fill="none" stroke="#2fd158" stroke-width="8"/>
+  <rect x="268" y="132" width="168" height="120" rx="7" fill="none" stroke="#ff3b30" stroke-width="8"/>
+  <rect x="124" y="224" width="72" height="10" rx="5" fill="#2fd158" fill-opacity=".9"/>
+  <rect x="316" y="224" width="72" height="10" rx="5" fill="#ff3b30" fill-opacity=".9"/>
 
-  <use xlink:href="#dusk" transform="translate(72 72)"/>
-  <use xlink:href="#studio" transform="translate(264 72)"/>
-  <use xlink:href="#pitch" transform="translate(72 264)"/>
-  <use xlink:href="#city" transform="translate(264 264)"/>
+  <!-- Four sources. -->
+  <rect x="72" y="272" width="80" height="60" rx="8" fill="url(#src)"/>
+  <rect x="168" y="272" width="80" height="60" rx="8" fill="url(#src)"/>
+  <rect x="264" y="272" width="80" height="60" rx="8" fill="url(#src)"/>
+  <rect x="360" y="272" width="80" height="60" rx="8" fill="url(#src)"/>
+  <rect x="92" y="316" width="40" height="6" rx="3" fill="#8b96a5" fill-opacity=".7"/>
+  <rect x="188" y="316" width="40" height="6" rx="3" fill="#8b96a5" fill-opacity=".7"/>
+  <rect x="284" y="316" width="40" height="6" rx="3" fill="#8b96a5" fill-opacity=".7"/>
+  <rect x="380" y="316" width="40" height="6" rx="3" fill="#8b96a5" fill-opacity=".7"/>
 
-  <!-- Label bars with a text stub; tallied bars take the tally colour. -->
-  <rect x="72" y="220" width="176" height="28" fill="#27b34a"/>
-  <rect x="264" y="220" width="176" height="28" fill="#e2332b"/>
-  <rect x="72" y="412" width="176" height="28" fill="#000000" fill-opacity=".62"/>
-  <rect x="264" y="412" width="176" height="28" fill="#000000" fill-opacity=".62"/>
-  <rect x="130" y="231" width="60" height="6" rx="3" fill="#ffffff"/>
-  <rect x="322" y="231" width="60" height="6" rx="3" fill="#ffffff"/>
-  <rect x="130" y="423" width="60" height="6" rx="3" fill="#c3c9d1" fill-opacity=".75"/>
-  <rect x="322" y="423" width="60" height="6" rx="3" fill="#c3c9d1" fill-opacity=".75"/>
-
-  <!-- Tally borders. -->
-  <rect x="76" y="76" width="168" height="168" fill="none" stroke="#27b34a" stroke-width="8"/>
-  <rect x="268" y="76" width="168" height="168" fill="none" stroke="#e2332b" stroke-width="8"/>
+  <!-- T-bar track below: the mixer's one physical control. -->
+  <rect x="72" y="360" width="368" height="8" rx="4" fill="#0b0d10"/>
+  <rect x="72" y="360" width="232" height="8" rx="4" fill="#e8a33d"/>
+  <rect x="292" y="350" width="24" height="28" rx="6" fill="#e9edf2"/>
 </svg>
