@@ -91,7 +91,7 @@ def added_item(entry: Dict[str, Any], width: int, height: int, scene: bool = Fal
     """The show document's item for an ``added`` entry; *scene*: it names a scene, which ``full``
     leaves where it was authored (an item of a scene without a box). It always blends: it is an
     upstream key or a scene, never an opaque layer, whatever blend_default() gives its source (a
-    browser page is opaque by default), and only a blended item is a scene key (config.scene_keys)."""
+    video without alpha is opaque by default), and only a blended item is a scene key (config.scene_keys)."""
     item = {"id": entry["id"], "source": entry["source"], "blend": True}
     if not (scene and entry.get("place") == "full"):
         item["dst"] = place_box(entry.get("place", ""), width, height, entry.get("box"))

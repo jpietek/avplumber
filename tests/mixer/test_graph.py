@@ -1429,7 +1429,9 @@ def test_config_builds_one_chain_per_source_with_alias_fanout(tmp_path, monkeypa
         "default_wipe": "swoosh",
         "wipes": [{"id": "swoosh", "name": "swoosh", "path": "/media/swoosh.mov",
                    "duration_seconds": 0.0}],
-        "encode_by_codec": [{"codec": "h264", "sessions": 1, "fps": 60}]}
+        "encode_by_codec": [{"codec": "h264", "sessions": 1, "fps": 60}],
+        # The page blends by default: listed with the scene's keys, even as its bottom layer.
+        "scene_keys": {"pip": [{"id": "", "source": "page", "alpha_label": "web", "on": True, "opacity": 1.0, "z": 0}]}}
     # The settings name the compositor's inputs in the order the graph registered them.
     inputs = json.loads(application.avp.commands_registered["mixer.settings"](""))["inputs"]
     assert [source for source, _ in inputs] == [name.partition("#")[0] for name, _ in mixer.sources]

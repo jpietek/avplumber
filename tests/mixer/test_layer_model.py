@@ -73,12 +73,12 @@ def test_pad_insets_the_box_and_cover_fills_what_is_left():
     assert layers([{"source": "cam", "dst": {"x": 0, "y": 0, "w": 100, "h": 100}, "pad": 5}])["cam"]["dst_w"] == 90
 
 
-def test_blend_defaults_to_the_source_having_alpha_but_not_for_pages():
+def test_blend_defaults_to_the_source_having_alpha_and_for_pages():
     cfg = show([{"source": "logo", "dst": {"x": 0, "y": 0, "w": 300, "h": 100}},
                 {"source": "page", "dst": {"x": 0, "y": 0, "w": 800, "h": 200}},
                 {"source": "cam", "dst": {"x": 0, "y": 0, "w": 192, "h": 108}},
                 {"source": "logo", "dst": {"x": 0, "y": 0, "w": 300, "h": 100}, "blend": False}])
-    assert [item.blend for item in cfg.scenes[0].items] == [True, False, False, False]
+    assert [item.blend for item in cfg.scenes[0].items] == [True, True, False, False]
 
 
 @pytest.mark.parametrize("item,message", [

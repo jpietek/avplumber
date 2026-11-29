@@ -60,10 +60,10 @@ class Item:
 
 def blend_default(source) -> bool:
     """Whether an item of *source* blends unless it says otherwise: a source declared with alpha,
-    or a flattened scene, is drawn for its alpha. A browser page stays opaque until an item asks:
-    most pages are opaque, only an opaque page takes the compositor's hardware-filtered path, and
-    a page with transparent regions would start showing the layer beneath where it showed black."""
-    return source.alpha or source.kind == "scene"
+    a flattened scene or a browser page is drawn for its alpha. Pages are mostly graphics with a
+    transparent background, so they key over the layers beneath; an item with "blend": false
+    draws a page opaque (over black where it is transparent), on the hardware-filtered path."""
+    return source.alpha or source.kind in ("scene", "browser")
 
 
 def yuva_stored(alpha_layer: str, source) -> bool:

@@ -38,14 +38,14 @@ def layers(cfg, scene="a"):
 
 # ---------- the blend default (D-BLEND) and blend without alpha (D-BLENDERR) ----------
 
-def test_a_source_declared_with_alpha_blends_by_default_and_a_page_stays_opaque():
+def test_a_source_declared_with_alpha_or_a_page_blends_by_default():
     cfg = show({"id": "a", "items": [{"source": "cam", "dst": FULL}, {"source": "lt", "position": [40, 900]},
                                      {"source": "gfx", "dst": FULL}, {"source": "page", "dst": FULL}]})
     drawn = layers(cfg)
-    assert [drawn[name].get("blend", False) for name in ("cam", "lt", "gfx", "page")] == [False, True, True, False]
-    # A page keys when an item says so; an alpha source may still be drawn as its fill over black.
-    cfg = show({"id": "a", "items": [{"source": "page", "dst": FULL, "blend": True}, {"source": "lt", "position": [0, 0], "blend": False}]})
-    assert layers(cfg)["page"]["blend"] is True and "blend" not in layers(cfg)["lt"]
+    assert [drawn[name].get("blend", False) for name in ("cam", "lt", "gfx", "page")] == [False, True, True, True]
+    # An item may still draw a page or an alpha source opaque, its fill over black.
+    cfg = show({"id": "a", "items": [{"source": "page", "dst": FULL, "blend": False}, {"source": "lt", "position": [0, 0], "blend": False}]})
+    assert "blend" not in layers(cfg)["page"] and "blend" not in layers(cfg)["lt"]
 
 
 @pytest.mark.parametrize("item", [{"source": "cam", "dst": FULL, "blend": True}])
@@ -56,15 +56,15 @@ def test_blend_on_a_source_without_alpha_is_an_error(item):
 
 def test_items_without_the_new_fields_keep_their_layer_json():
     """Shows written before upstream keys: the same layers, except an item of a source declared with
-    alpha, which now blends (it was drawn as its colour over black before)."""
+    alpha or of a page, which now blends (it was drawn as its colour over black before)."""
     cfg = show({"id": "a", "items": [{"source": "cam", "dst": FULL}, {"source": "page", "dst": FULL},
                                      {"source": "lt", "dst": {"x": 0, "y": 900, "w": 600, "h": 120}}]})
     drawn = layers(cfg)
     assert drawn["cam"] == {"dst_x": 0, "dst_y": 0, "dst_w": 1920, "dst_h": 1080, "z": 0, "fit": "contain"}
-    assert drawn["page"] == {"dst_x": 0, "dst_y": 0, "dst_w": 1920, "dst_h": 1080, "z": 1, "fit": "contain"}
+    assert drawn["page"] == {"dst_x": 0, "dst_y": 0, "dst_w": 1920, "dst_h": 1080, "z": 1, "blend": True, "fit": "contain"}
     assert drawn["lt"] == {"dst_x": 0, "dst_y": 900, "dst_w": 600, "dst_h": 120, "z": 2, "blend": True, "fit": "contain"}
     assert "scene_keys" in cfg.settings()   # the alpha clip is a key now
-    assert "scene_keys" not in show({"id": "a", "items": [{"source": "cam", "dst": FULL}, {"source": "page", "dst": FULL}]}).settings()
+    assert "scene_keys" not in show({"id": "a", "items": [{"source": "cam", "dst": FULL}]}).settings()
 
 
 # ---------- settings.scene_keys ----------

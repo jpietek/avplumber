@@ -274,8 +274,8 @@ format, storage, mode and the last frame's copy, upload and conversion times.
 
 A still (`alpha.still`, by default any `.png`, `.tga`, `.tif`, `.webp`... file) is read, decoded
 and uploaded once; `repeat_last_frame` then sends the same GPU buffer at the canvas rate, so a
-consumer sees an unchanged frame. Every browser page keeps its alpha as well, whether or not a scene
-blends it when the show is built; drawn without `blend` it is opaque as before.
+consumer sees an unchanged frame. Every browser page keeps its alpha as well, and its items blend
+it by default; an item with `"blend": false` draws the page opaque, black where it is transparent.
 
 ### Key and fill pairs
 
@@ -1466,8 +1466,8 @@ reachable misses only).
 ## Upstream keys
 
 An upstream key is a scene item that blends a source with alpha (`blend`, on by default for a
-source declared with `alpha` and for a flattened scene; a browser page keys only when its item
-says so). It is a layer of its scene like any other, so whichever compositor draws the scene draws
+source declared with `alpha`, for a browser page and for a flattened scene; `"blend": false`
+draws it opaque). It is a layer of its scene like any other, so whichever compositor draws the scene draws
 the key: both scene slots, AUX and multiview cells, thumbnail banks. It therefore cuts, fades,
 dips and wipes with its scene, and a move glides a key that both scenes have, paired by source
 like every layer (an item's `id` is control identity only: it is sent as `fade_key`, never as

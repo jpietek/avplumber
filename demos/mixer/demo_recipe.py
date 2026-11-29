@@ -172,8 +172,11 @@ def scenes(sources, width, height, count, weights, seed, alpha_background=None, 
     result = []
 
     def item(source, x=0, y=0, w=width, h=height, blend=False, scale_filter="", item_id=""):
+        # A page blends by default; one that lies over nothing (a cell, a full screen) is drawn
+        # opaque, which looks the same over black, takes the hardware-filtered path and is no key.
+        opaque = not blend and by_id[source]["kind"] == "browser"
         return {**({"id": item_id} if item_id else {}), "source": source, "dst": {"x": x, "y": y, "w": w, "h": h},
-                "fit": "contain", **({"blend": True} if blend else {}),
+                "fit": "contain", **({"blend": True} if blend else {"blend": False} if opaque else {}),
                 **({"filter": scale_filter} if scale_filter else {})}
 
     by_id = {s["id"]: s for s in sources}
