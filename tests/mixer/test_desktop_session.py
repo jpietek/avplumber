@@ -4,6 +4,8 @@ from pathlib import Path
 import socket
 import subprocess
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "demos/mixer/desktop/session.sh"
 
 
@@ -31,16 +33,17 @@ def test_local_login_and_display(tmp_path, monkeypatch):
 DESKTOP = SCRIPT.parents[1] / "desktop.sh"
 
 
-def fake_docker(tmp_path, mixer):
+def fake_docker(tmp_path, mixer, compose='echo "$MIXER_MEDIA_DIR $MIXER_MONITOR_DIR"'):
     """A `docker` on PATH whose Compose project has *mixer* ("true /media/dir", "false ..." or None)
-    as its mixer container, and whose `compose` prints the media and monitor directories it gets."""
+    as its mixer container, and whose `compose` runs *compose*: by default it prints the media and
+    monitor directories it gets."""
     docker = tmp_path / "docker"
     state, _, media = (mixer or "").partition(" ")
     docker.write_text(f"""#!/bin/sh
 case "$1" in
     ps) [ -n "{state}" ] && echo 0123abcd ;;
     inspect) echo "{state} {media}" ;;
-    compose) echo "$MIXER_MEDIA_DIR $MIXER_MONITOR_DIR" ;;
+    compose) {compose} ;;
 esac
 """)
     docker.chmod(0o755)
@@ -69,3 +72,15 @@ def test_the_show_keeps_its_media_directory(tmp_path):
     assert dirs("false /srv/show") == ("/srv/show", "/srv/show/.desktop-monitors")
     assert dirs("true /srv/show", MIXER_MEDIA_DIR="/srv/other") == ("/srv/other", "/srv/other/.desktop-monitors")
     assert dirs(None)[0] == str(DESKTOP.parents[2] / "media/desktop")
+
+
+@pytest.mark.parametrize("cap, arch", [("12.0", "120"), ("8.6", "86"), ("[N/A]", "unset"), ("", "unset"), (None, "unset")])
+def test_the_cuda_arch_is_this_gpus_or_the_portable_set(tmp_path, cap, arch):
+    """nvidia-smi's compute capability, as digits; anything else, or a failing nvidia-smi (None),
+    builds the portable set, without an error."""
+    env = fake_docker(tmp_path, None, compose='echo "${MIXER_CUDA_NATIVE_ARCH-unset}"')
+    smi = tmp_path / "nvidia-smi"
+    smi.write_text("#!/bin/sh\nexit 9\n" if cap is None else f"#!/bin/sh\necho '{cap}'\n")
+    smi.chmod(0o755)
+    out = subprocess.run([str(DESKTOP), "ps"], env=env, capture_output=True, text=True, check=True).stdout.split()
+    assert out == [arch]

@@ -18,10 +18,12 @@ export MIXER_PUBLIC_BIND="${MIXER_PUBLIC_BIND:-127.0.0.1}"
 fail() { echo "Desktop mixer: $*" >&2; exit 1; }
 # This clone's images run on this machine's GPU 0: every build compiles the CUDA kernels for it
 # alone, not for every generation a portable image carries. MIXER_CUDA_NATIVE_ARCH= (empty)
-# builds the portable set; without nvidia-smi the portable set is built too.
+# builds the portable set; so does a host without nvidia-smi or whose nvidia-smi gives no compute
+# capability ("[N/A]").
 if [[ -z ${MIXER_CUDA_NATIVE_ARCH+set} ]] &&
-        cap=$(nvidia-smi -i 0 --query-gpu=compute_cap --format=csv,noheader 2>/dev/null); then
-    export MIXER_CUDA_NATIVE_ARCH="${cap//[. ]/}"
+        cap=$(nvidia-smi -i 0 --query-gpu=compute_cap --format=csv,noheader 2>/dev/null) &&
+        [[ $cap =~ ^[[:space:]]*([0-9]+)\.([0-9]+)[[:space:]]*$ ]]; then
+    export MIXER_CUDA_NATIVE_ARCH="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
 fi
 
 source "$repo/demos/mixer/desktop/session.sh"
