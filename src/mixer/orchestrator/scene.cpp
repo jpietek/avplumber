@@ -78,11 +78,15 @@ void MixerOrchestrator::defineScene(const std::string& name, const SceneDefiniti
 }
 
 namespace {
-/// The routes of both definitions: every source either draws, at the layer of `drawn` where both do.
-SceneDefinition unionOfRoutes(const SceneDefinition& drawn, const SceneDefinition& other) {
-    SceneDefinition both = drawn;
-    for (const auto& [name, layer] : other.sources) both.sources.emplace(name, layer);
-    for (const auto& [name, route] : other.routes) both.routes.emplace(name, route);
+/// Program while its edit is pending: every source either definition draws, at the layer of
+/// `drawn` (what the slot still shows, which a move or zoom planned now starts from) where both
+/// draw it; the routes, controls and size of `next`, whose staged composition waits for its
+/// inputs, and the routes only `drawn` has.
+SceneDefinition pendingProgram(const SceneDefinition& drawn, const SceneDefinition& next) {
+    SceneDefinition both = next;
+    both.sources = drawn.sources;
+    for (const auto& [name, layer] : next.sources) both.sources.emplace(name, layer);
+    for (const auto& [name, route] : drawn.routes) both.routes.emplace(name, route);
     return both;
 }
 }
@@ -121,7 +125,7 @@ void MixerOrchestrator::recomposeScenes(const std::vector<std::string>& names, i
         r.error.clear();
         // The selector follows it (followRecompose) with this graph, also before any take gave it one.
         state_->graph = nodes_;
-        state_->pgm_definition = unionOfRoutes(scene, drawn);
+        state_->pgm_definition = pendingProgram(drawn, scene);
         const auto* pgm = &state_->pgmScene();
         const auto* pvw = state_->pvw_slot_scene.empty() ? nullptr : &state_->scenes.at(state_->pvw_slot_scene);
         publishSourceRoutes(state_->pgm_is_slot_a ? pgm : pvw, state_->pgm_is_slot_a ? pvw : pgm);
