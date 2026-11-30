@@ -13,6 +13,8 @@ void checkInputIndex(int input_index) {
 }
 
 void MixerOrchestrator::defineSource(const std::string& name, const std::string& otm_node, int input_index) {
+    // Every take publishes the source's outputs to this node: one that does not exist would fail them all.
+    requireNodeWrapper(nodes_, otm_node, "mixer.source");
     std::lock_guard<std::mutex> lock(state_->mutex);
     checkInputIndex(input_index);
     MixerState::SourceInfo info;
