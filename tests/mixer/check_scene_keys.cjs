@@ -40,13 +40,14 @@ function keyedShow() {
     await page.waitForFunction(() => state && scenes.length && state.scene_keys);
     assert.equal(await page.locator('#skeys-card').count(), 0, 'no Scene keys card');
 
-    // The Keyed group comes from the data: random_007 is in it, though its name is a random scene's.
+    // Keyed is the overlay family: random_007 has keys but stays a random scene, with its key mark.
     const chips = await page.locator('#chips button').evaluateAll((all) => all.map((b) => b.textContent));
-    assert.deepEqual(chips, ['All 256', 'Random 47', 'Grid 96', 'Fullscreen 32', 'PiP 48', 'Keyed 33']);
+    assert.deepEqual(chips, ['All 256', 'Random 48', 'Grid 96', 'Fullscreen 32', 'PiP 48', 'Keyed 32']);
     await page.locator('#chips button', {hasText: 'Keyed'}).click();
     const listed = await page.evaluate(() => shownIds);
-    assert.equal(listed.length, 33);
-    assert.equal(listed.at(-1), 'random_007', 'the keyed scenes are listed together, by name');
+    assert.equal(listed.length, 32);
+    assert.ok(listed.every((id) => id.startsWith('alpha_overlay_')), 'only the overlay family is Keyed');
+    await page.locator('#chips button', {hasText: 'All'}).click();   // random_007 is a random scene's tile
     // The page of the tiles that has a scene; a tile's key icon: [its count, lit, its hover].
     const showTile = (id) => page.evaluate((id) => { scenePage = Math.floor(shownIds.indexOf(id) / pageSize); renderScenes(); }, id);
     const icon = (id) => page.locator(`#scenes .tile[data-scene="${id}"] .tkey`);

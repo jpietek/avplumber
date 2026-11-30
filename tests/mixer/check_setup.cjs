@@ -525,7 +525,7 @@ const { chromium } = require('playwright');
       '        "dsk": ["lower_third", "ticker", "bug_left", "bug_right"], "clean_feed": True, "dsk_keys": keys}',
       'pack = {"orientation": "landscape", "bit_depth": 8, "chroma": "420", "fps": 25, "scene_count": 32}',
       'def show(profile, **s):',
-      '    recipe = sr.recipe_for(profile, {**sr.desktop_preset(96, profile), "dsk": [], "clean_feed": False, "graphics_pack": "off", **s})',
+      '    recipe = sr.recipe_for(profile, {**sr.desktop_preset(96, profile), "dsk": [], "clean_feed": False, "graphics_pack": "off", "extra_aux": 0, **s})',
       '    return {"profile": profile, "saved": recipe["setup"], "counts": sr.show_counts(recipe)}',
       'print(json.dumps({',
       '  "scaled": show(big, **test),',   // the test show: capped total, weights saved as proportions

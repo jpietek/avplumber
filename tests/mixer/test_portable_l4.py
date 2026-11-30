@@ -71,9 +71,15 @@ def test_desktop_presets_plan_exact_inputs_and_fit_session_limit(tmp_path, monke
     assert show["canvas"]["raw_upload"] == "resident"
     assert len(show["scenes"]) == 256
     assert show["canvas"]["fps"] == 25 and show["canvas"]["working_format"] == "nv12"
-    assert len(show["renditions"]) == len(show["aux_buses"]) == 2
+    # The program and its clean copy; the multiviewers, a thumbnail bank per 64 sources and the
+    # extra AUX outputs the encoders have room for, which leave none.
+    assert len(show["renditions"]) == 2
+    ids = [b["id"] for b in show["aux_buses"]]
+    assert recipe["source_thumbnails"] and ids[:2] == ["mv", "mv2"]
+    assert sum(i.startswith("thumbnails") for i in ids) == -(-len(show["sources"]) // 64)
+    assert 0 < recipe["setup"]["extra_aux"] == sum(i.startswith("aux") for i in ids) < 30   # 30 asked, lowered to the room
     profile = INSTANCE_PROFILES[InstanceType.GEFORCE]
-    assert extra_aux_limit(profile, parse(show), recipe["setup"]["encodes"]) == 8
+    assert extra_aux_limit(profile, parse(show), recipe["setup"]["encodes"]) == 0
 
 
 @pytest.mark.parametrize(("line", "suggested", "reference"), [
