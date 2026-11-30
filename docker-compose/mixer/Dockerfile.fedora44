@@ -311,6 +311,10 @@ ARG WITH_TENSORRT
 ARG WITH_MXL
 ARG AVPLUMBER_REVISION=workspace
 ARG BUILD_JOBS=4
+# Empty: kernels for every supported GPU generation, as a portable image needs. A compute
+# capability without the dot (120): for that GPU alone (Makefile CUDA_NATIVE_ARCH), as
+# demos/mixer/desktop.sh builds for the machine it runs on.
+ARG CUDA_NATIVE_ARCH=
 
 WORKDIR /build
 
@@ -326,7 +330,8 @@ RUN git init --quiet /build \
         commit --quiet --allow-empty -m "workspace ${AVPLUMBER_REVISION}"
 
 # CUDA kernels take the Makefile default image format: fatbin with SASS for
-# sm_75, sm_80, sm_86, sm_89 and sm_120 plus compute_89 PTX for newer GPUs.
+# sm_75, sm_80, sm_86, sm_89 and sm_120 plus compute_89 PTX for newer GPUs, or
+# for CUDA_NATIVE_ARCH alone plus that PTX.
 # NEURAL_NET and HAVE_TENSORRT follow WITH_TENSORRT; the Makefile
 # ignores TENSORRT_ROOT when they are off.
 RUN set -e; for target in avplumber python_module; do \
@@ -337,6 +342,7 @@ RUN set -e; for target in avplumber python_module; do \
         HAVE_GL=1 \
         HAVE_NVOF_FRUC=0 \
         HAVE_NVCC=1 \
+        CUDA_NATIVE_ARCH="${CUDA_NATIVE_ARCH}" \
         HAVE_NVJPEG=0 \
         HAVE_MXL="${WITH_MXL}" \
         HAVE_TENSORRT="${WITH_TENSORRT}" \

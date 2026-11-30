@@ -125,7 +125,9 @@ cd avplumber
 
 First start builds the remaining images and generates the largest show Setup suggests for the
 GPU (below). The desktop
-build leaves the optional MXL SDK disabled (`WITH_MXL=0`). Open
+build leaves the optional MXL SDK disabled (`WITH_MXL=0`) and compiles the CUDA kernels for this
+machine's GPU alone, which is several times faster than the portable set for every generation;
+`MIXER_CUDA_NATIVE_ARCH= ./demos/mixer/desktop.sh` builds the portable set. Open
 <http://127.0.0.1:7681/setup/> to follow preparation. When it says **Mixer ready**,
 open the [controls](http://127.0.0.1:7681/), [wall](http://127.0.0.1:7681/wall)
 or [live graph](http://127.0.0.1:7681/graph/). To change the load, choose a size, then

@@ -16,6 +16,13 @@ export MIXER_IMAGE_PREFIX="${MIXER_IMAGE_PREFIX:-avplumber-mixer-desktop}"
 export MIXER_PUBLIC_BIND="${MIXER_PUBLIC_BIND:-127.0.0.1}"
 
 fail() { echo "Desktop mixer: $*" >&2; exit 1; }
+# This clone's images run on this machine's GPU 0: every build compiles the CUDA kernels for it
+# alone, not for every generation a portable image carries. MIXER_CUDA_NATIVE_ARCH= (empty)
+# builds the portable set; without nvidia-smi the portable set is built too.
+if [[ -z ${MIXER_CUDA_NATIVE_ARCH+set} ]] &&
+        cap=$(nvidia-smi -i 0 --query-gpu=compute_cap --format=csv,noheader 2>/dev/null); then
+    export MIXER_CUDA_NATIVE_ARCH="${cap//[. ]/}"
+fi
 
 source "$repo/demos/mixer/desktop/session.sh"
 # The show keeps its media directory. The desktop entry starts `app` without the MIXER_MEDIA_DIR the
@@ -39,10 +46,11 @@ check_host() {
         fail "fix the items above (docker-compose/mixer/host-setup.sh install sets up Ubuntu), then rerun;" \
              "MIXER_SKIP_HOST_CHECK=1 starts anyway"
     local info pci driver name free render
-    info="$(nvidia-smi -i 0 --query-gpu=pci.bus_id,driver_version,name,memory.free --format=csv,noheader,nounits)" ||
+    info="$(nvidia-smi -i 0 --query-gpu=pci.bus_id,driver_version,name,memory.free,compute_cap --format=csv,noheader,nounits)" ||
         fail "nvidia-smi could not query GPU 0"
-    IFS=, read -r pci driver name free <<< "$info"
+    IFS=, read -r pci driver name free cap <<< "$info"
     driver=${driver// /}
+    cap=${cap// /}
     # nvidia-smi uses an eight-digit PCI domain; Linux sysfs uses four digits.
     pci=${pci,,}
     local -a nodes=(/sys/bus/pci/devices/"${pci: -12}"/drm/renderD*)
@@ -61,7 +69,7 @@ check_host() {
     [[ -n "${JANUS_HOST_IP:-}" && "$JANUS_HOST_IP" != 127.* ]] ||
         fail "set JANUS_HOST_IP to a non-loopback IPv4 address on the desktop for WebRTC previews"
     export JANUS_HOST_IP
-    echo "GPU ${name# }, driver $driver, ${free# } MiB free, render node $render"
+    echo "GPU ${name# } (compute $cap), driver $driver, ${free# } MiB free, render node $render; kernels for ${MIXER_CUDA_NATIVE_ARCH:+sm_}${MIXER_CUDA_NATIVE_ARCH:-every GPU generation}"
     echo "Janus WebRTC address: $JANUS_HOST_IP"
 }
 

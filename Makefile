@@ -162,6 +162,18 @@ CUDA_MODULE_IMAGE_FORMAT ?= fatbin
 CUDA_FATBIN_ARCHS ?= 75 80 86 89
 CUDA_FATBIN_PTX_ARCH ?= 89
 CUDA_FATBIN_PTX_SASS_ARCHS ?= 120
+# CUDA_NATIVE_ARCH (120 for an RTX 50, 89 for an L4, ...): machine code for that GPU alone, for a
+# build that runs where it is built (demos/mixer/desktop.sh); cuda_rect_scale.cu then takes one
+# ptxas run instead of five. The compute_$(CUDA_FATBIN_PTX_ARCH) PTX stays, for a newer GPU.
+ifneq ($(CUDA_NATIVE_ARCH),)
+ifeq ($(shell [ $(CUDA_NATIVE_ARCH) -gt $(CUDA_FATBIN_PTX_ARCH) ] && echo newer),newer)
+CUDA_FATBIN_ARCHS :=
+CUDA_FATBIN_PTX_SASS_ARCHS := $(CUDA_NATIVE_ARCH)
+else
+CUDA_FATBIN_ARCHS := $(CUDA_NATIVE_ARCH)
+CUDA_FATBIN_PTX_SASS_ARCHS :=
+endif
+endif
 CUDA_FATBIN_GENCODE_FLAGS = $(foreach arch,$(CUDA_FATBIN_ARCHS),-gencode arch=compute_$(arch),code=sm_$(arch)) -gencode arch=compute_$(CUDA_FATBIN_PTX_ARCH),code=compute_$(CUDA_FATBIN_PTX_ARCH) $(foreach arch,$(CUDA_FATBIN_PTX_SASS_ARCHS),-gencode arch=compute_$(CUDA_FATBIN_PTX_ARCH),code=sm_$(arch))
 
 ifeq ($(CUDA_MODULE_IMAGE_FORMAT),fatbin)
