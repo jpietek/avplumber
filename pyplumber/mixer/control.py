@@ -286,9 +286,9 @@ class MixerControl:
         """Without *enabled* it only reports; without *output* it switches every output."""
         return self._show("debug_overlay", {"enabled": enabled, "output": output})
 
-    def input(self, source: str, op: str, *, url: str = UNSET, keep_decoder: bool = UNSET) -> dict:
+    def input(self, source: str, op: str, *, url: str = UNSET) -> dict:
         """*op*: "stop", "start" or "swap" (to the file *url*); pyplumber/mixer/input_slots.py."""
-        return self._show("input", {"source": source, "op": op, "url": url, "keep_decoder": keep_decoder})
+        return self._show("input", {"source": source, "op": op, "url": url})
 
     def input_status(self) -> list:
         return self._show("input_status")

@@ -29,6 +29,7 @@ from .dmabuf_inputs import (BrowserStartupUnsettled, dmabuf_cuda_input_nodes, op
                             refresh_windows, rest_request, wait_for_sockets)
 from .dsk import DownstreamKeyer, register_dsk_commands
 from .inputs import ALPHA_CODEC_MAP, build_input, build_v210_input, build_raw420_input
+from .input_slots import InputSlots, register_input_commands, release_input_commands
 from .janus import (DEFAULT_KEYFRAME_MIN_INTERVAL_MS, JANUS_KEYFRAME_NODE, JanusVideoConfig,
                     RtcpFeedbackGroup, add_nodes, build_janus_output, dpb_options, release_commands)
 from ..transform import transform_output, transform_params
@@ -242,7 +243,9 @@ class MixerApplication:
     # Input nodes of live sources that restart their own group when a read times out (NDI): their
     # failure while the show starts is that restart, not the start's.
     live_inputs: tuple[str, ...] = ()
+    input_slots: InputSlots | None = None   # a config show's sources, for mixer.input; --input shows: none
     absent_inputs: tuple[str, ...] = field(default=(), init=False)   # edges of sources that gave no frame
+    failed_inputs: tuple[str, ...] = field(default=(), init=False)   # those of them whose group did not start
     startup: dict | None = field(default=None, init=False)   # how going on air went; `mixer.startup` answers with it
     _startup_error: str | None = field(default=None, init=False, repr=False)
     # Audio edges held empty while preheating, see _drain_preheat_audio: set once the
@@ -319,11 +322,14 @@ class MixerApplication:
         """No tick waits for a source that never gave a frame: scenes showing it draw the rest."""
         if not self.absent_inputs or not self.compositor_inputs:   # a routed input has no fixed input
             return
-        inputs = [i for edge in self.absent_inputs
-                  for i in self.compositor_inputs[self.input_edges.index(edge)]]
-        self.avp.executeCommandsFromString("\n".join(
-            f"node.object.set {node} release_input {i}"
-            for node in ("mixer_comp_a", "mixer_comp_b") for i in inputs))
+        index = self.input_edges.index
+        if self.input_slots is not None:
+            self.input_slots.release_absent([self.input_groups[index(edge)] for edge in self.absent_inputs],
+                                            [self.input_groups[index(edge)] for edge in self.failed_inputs])
+        else:   # an --input show: no slots, and neither AUX buses nor flattened scenes
+            self.avp.executeCommandsFromString("\n".join(release_input_commands(
+                (f"{MIXER_NAME}_comp_a", f"{MIXER_NAME}_comp_b"),
+                [i for edge in self.absent_inputs for i in self.compositor_inputs[index(edge)]])))
         log.warning("Going on air without %d source(s): %s", len(self.absent_inputs), ", ".join(self.absent_inputs))
 
     def _wait_for_edges(self, edges: tuple[str, ...], phase: str, data_type: str | None = None,
@@ -423,7 +429,7 @@ class MixerApplication:
                             if edge not in failed and edge not in self.optional_input_edges)
             silent = self._wait_for_edges(waiting, "input readiness", browser_pages=pages, required=False,
                                           browser_before=browser_before, on_ready=pause_ready if windows else None)
-            self.absent_inputs = (*failed, *silent, *self.optional_input_edges)
+            self.absent_inputs, self.failed_inputs = (*failed, *silent, *self.optional_input_edges), failed
             log.info("Inputs ready: %d in %.1f s", len(waiting) - len(silent), time.monotonic() - started)
             remaining = [name for name in windows if name not in paused]
             if remaining:
@@ -1410,10 +1416,10 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     from .live_scenes import LiveScenes, register_live_scene_commands
     live = LiveScenes(avp, mixer, cfg, items=items, aux=list(aux or ()), keyer=keyer, on_commit=committed)
     register_live_scene_commands(avp, live)
-    from .input_slots import InputSlots, register_input_commands
-    register_input_commands(avp, InputSlots(
+    input_slots = InputSlots(
         avp, cfg, program=[mixer._n("comp_a"), mixer._n("comp_b")], program_inputs=compositor_inputs,
-        aux=[bus.node_name for bus in aux or ()], flatten_nodes=lambda: _flatten_nodes(mixer), external=list(external)))
+        aux=[bus.node_name for bus in aux or ()], flatten_nodes=lambda: _flatten_nodes(mixer), external=list(external))
+    register_input_commands(avp, input_slots)
     # The debug overlay of scene items with "debug": true, switched while the show runs:
     # mixer.debug_overlay {"enabled": bool, "output": "program" | <aux bus id>} (every output when
     # none is named); without "enabled" it only reports. Off, a compositor reads one flag a frame.
@@ -1480,7 +1486,7 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
                         browser_input_edges=tuple(input_edges[i] for i in browsers),
                         delivery_monitor=True,
                         aux_buses=aux, audio_edges=tuple(audio_edges), optional_input_edges=tuple(optional_input_edges),
-                        live_inputs=tuple(live_inputs))
+                        live_inputs=tuple(live_inputs), input_slots=input_slots)
 
 
 def _startup_result(error=None):

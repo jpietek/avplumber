@@ -907,6 +907,17 @@ def test_a_config_show_stops_a_source_on_its_compositors_and_offers_its_commands
     lines = [line for text in app.avp.commands for line in text.splitlines()]
     # The scene draws cam twice: two inputs of each scene slot.
     assert lines == ["group.stop input_0", *(f"node.object.set mixer_comp_{s} release_input {i}" for s in "ab" for i in (0, 1))]
+    # The show went on air without "idle", whose group did not start: its slot is stopped, so a start starts it.
+    app.avp.commands.clear()
+    app.absent_inputs = app.failed_inputs = (app.input_edges[1],)
+    app._release_absent_inputs()
+    assert [line for text in app.avp.commands for line in text.splitlines()] == [
+        f"node.object.set mixer_comp_{s} release_input 2" for s in "ab"]
+    status = json.loads(app.avp.commands_registered["mixer.input_status"](""))
+    assert [row["state"] for row in status] == ["stopped", "stopped"]
+    app.avp.commands.clear()
+    app.avp.commands_registered["mixer.input"](json.dumps({"source": "idle", "op": "start"}))
+    assert app.avp.commands == ["group.start input_1"]
     # The engine hands back no reply in-process: control() talks to the show's own control server.
     assert app.control_port == MixerOptions().remote_control_port and app.control().mixer == "mixer"
     with pytest.raises(RuntimeError, match="remote_control_port"):
