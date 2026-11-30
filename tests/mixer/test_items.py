@@ -27,17 +27,19 @@ SHOW = {
 
 
 class Engine:
+    """As the engine: a command to a missing node is logged, never raised; looking the node up
+    raises."""
     def __init__(self, missing=()):
-        self.sent, self.missing = [], set(missing)
+        self.sent, self.refused, self.missing = [], [], set(missing)
 
     def executeCommandsFromString(self, text):
         _, node, key, payload = text.split(" ", 3)
-        if node in self.missing:
-            raise RuntimeError("no such node")
         assert key == "layer_fades"
-        self.sent.append((node, json.loads(payload)))
+        (self.refused if node in self.missing else self.sent).append((node, json.loads(payload)))
 
     def node(self, name):
+        if name in self.missing:
+            raise RuntimeError(f"Node {name} doesn't exist.")
         return SimpleNamespace(getObject=lambda key: [{"key": "x/lt", "level": 0.25}])
 
 
@@ -74,6 +76,7 @@ def test_opacity_is_sent_at_once_and_reported_times_the_described_one():
 def test_reset_returns_an_item_to_the_show_and_resync_repeats_the_state_without_fades():
     items, engine = states(missing={"aux_bus"})
     assert items.set({"scene": "x", "item": "lt", "on": False})["nodes"] == 3   # the bus was not there yet
+    assert engine.refused == []
     engine.missing.clear()
     engine.sent.clear()
     assert items.set({"resync": True}) == {"resync": True, "keys": 1, "nodes": 4}
@@ -90,8 +93,9 @@ def test_a_resync_of_named_nodes_goes_to_them_only_and_a_refusal_raises():
     # A fade running on the other compositors is not retargeted to a cut.
     assert items.set({"resync": True, "nodes": ["mixer_flat_gfx"]})["nodes"] == 1
     assert engine.sent == [("mixer_flat_gfx", {"key": "x/lt", "seconds": 0, "on": False})]
-    with pytest.raises(RuntimeError, match="no such node"):
+    with pytest.raises(RuntimeError, match="doesn't exist"):
         items.set({"resync": True, "nodes": ["mixer_flat_gone"]})
+    assert engine.refused == []   # asked first: nothing was sent to it
 
 
 def test_the_same_item_id_in_another_scene_is_another_key():

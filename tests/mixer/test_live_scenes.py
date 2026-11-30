@@ -38,7 +38,8 @@ def show(**canvas):
 
 class LiveEngine(NativeEngine):
     """The native engine as an edit meets it: the program selector's recompose, a compositor's
-    staged composition (its revision once drawn), node creation and deletion."""
+    staged composition (its revision once drawn), node creation and deletion, and mixer.scene
+    refused for the scene a take brings to Program (`taking`)."""
 
     def __init__(self):
         super().__init__()
@@ -49,6 +50,8 @@ class LiveEngine(NativeEngine):
         self.refuse_recompose = 0
         self.revisions = {}
         self.deleted = []
+        self.taking = ""
+        self.definitions = {}
 
     def registerControlCommand(self, name, handler, *_):
         self.handlers[name] = handler
@@ -70,6 +73,8 @@ class LiveEngine(NativeEngine):
                 elif self.pgm in json.loads(parts[3])["scenes"]:
                     self.recompose = {**self.recompose, "id": self.recompose["id"] + 1, "scene": self.pgm,
                                       "state": self.recompose_outcome}
+            elif parts[0] == "mixer.scene" and parts[2] != self.taking:   # the taken one: logged, never raised
+                self.definitions[parts[2]] = self.definitions.get(parts[2], 0) + 1
             elif parts[:1] == ["node.object.set"] and parts[2] == "composition":
                 self.revisions[parts[1]] = json.loads(parts[3]).get("revision", "")
             elif line.startswith("node.delete "):
@@ -79,7 +84,8 @@ class LiveEngine(NativeEngine):
     def node(self, name):
         def get(key):
             if key == "scenes":
-                return {"pgm_scene": self.pgm, "pvw_scene": "", "pvw_slot_scene": "", "recompose": dict(self.recompose)}
+                return {"pgm_scene": self.pgm, "pvw_scene": "", "pvw_slot_scene": "", "recompose": dict(self.recompose),
+                        "taking": self.taking, "definitions": dict(self.definitions)}
             if key == "status":
                 return {"composition_revision": self.revisions.get(name, ""), "composition_pending": False}
             if key == "layer_fades":
@@ -279,6 +285,41 @@ def test_a_refused_recompose_fails_the_edit_at_once(live, monkeypatch):
     assert status["last"]["state"] == "failed" and "refused" in status["last"]["error"], status
     tables = [json.loads(e.split(" ", 3)[3]) for e in events if e.startswith("mixer.scene mixer wide ")]
     assert [list(t["sources"]) for t in tables] == [["cam", "lt"], ["cam"]]   # the edit, then the undo
+
+
+@pytest.mark.parametrize("taking,scene,message", [
+    ("pip", "pip", "scene 'pip' is being taken; edit it again when the take lands"),
+    ("two", "pack", "scene 'two' is being taken and draws 'pack'; edit it again when the take lands"),
+])
+def test_an_edit_of_a_scene_being_taken_is_refused(live, taking, scene, message):
+    avp = live()
+    edit(avp, scene="two", add={"source": "pack", "place": "top_left"})   # pack drawn inline in two
+    avp.taking = taking   # an AUTO to it runs: the take loaded it as it was
+    before = len(avp.events)
+    with pytest.raises(mixer_config.ConfigError, match=message):
+        avp.call("mixer.scene_edit", {"scene": scene, "add": {"source": "lt", "place": "full"}})
+    assert avp.events[before:] == [] and avp.call("mixer.scene_edit_status", {})["revision"] == 1
+    avp.taking = "wide"   # a take of a scene the edit leaves alone
+    assert edit(avp, scene=scene, add={"source": "lt", "place": "full"})[0]["last"]["state"] == "applied"
+
+
+def test_a_take_beginning_before_the_definition_fails_the_edit_and_changes_nothing(live, monkeypatch):
+    avp = live()
+    live_scenes = importlib.import_module("pyplumber.mixer.live_scenes")
+    run = live_scenes.LiveScenes._run
+
+    def take_then_run(self, *args):   # an AUTO to the scene starts after the edit was checked
+        avp.taking = "pip"
+        run(self, *args)
+    monkeypatch.setattr(live_scenes.LiveScenes, "_run", take_then_run)
+    status, events = edit(avp, scene="pip", add={"source": "lt", "place": "full", "on": False})
+    assert status["last"]["state"] == "failed" and "'pip' is being taken" in status["last"]["error"], status
+    # The refused definition is not sent back, nor recomposed; nothing describes the key.
+    assert [e.split(" ", 3)[:3] for e in events if e.startswith("mixer.scene ")] == [["mixer.scene", "mixer", "pip"]]
+    assert not [e for e in events if " recompose " in e]
+    assert "pip" not in avp.call("mixer.scene_keys_status", {})["scenes"] and status["revision"] == 0
+    with pytest.raises(mixer_config.ConfigError, match="has no item with id 'key_lt'"):
+        avp.call("mixer.item", {"scene": "pip", "item": "key_lt", "on": True})
 
 
 def test_one_edit_at_a_time(live, monkeypatch):

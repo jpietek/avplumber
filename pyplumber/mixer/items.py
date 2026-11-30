@@ -48,16 +48,21 @@ class ItemStates:
 
     def _send(self, command: Dict[str, Any], nodes: Optional[List[str]] = None) -> List[str]:
         """*command* to every compositor, or to *nodes* only; the names of those that took it. A
-        compositor of all that refuses it is skipped (resync brings it up to date); one of *nodes*
-        that refuses it raises, as the caller named it because it must have the state."""
+        compositor of all that cannot take it is skipped (resync brings it up to date); one of
+        *nodes* that cannot raises, as the caller named it because it must have the state.
+        executeCommandsFromString only logs a refused command, so a node is asked first: one that
+        is missing or not created (a bus not built yet, or stopped) raises reading its item
+        states, and one that answers takes a command set() checked."""
         took = []
         for node in self.mixer.compositors if nodes is None else nodes:
             try:
-                self.avp.executeCommandsFromString(f"node.object.set {node} layer_fades {json.dumps(command)}")
-                took.append(node)
-            except Exception:   # a bus not built yet, or stopped: resync brings it up to date
+                self.avp.node(node).getObject("layer_fades")
+            except Exception:
                 if nodes is not None:
                     raise
+                continue
+            self.avp.executeCommandsFromString(f"node.object.set {node} layer_fades {json.dumps(command)}")
+            took.append(node)
         return took
 
     def on_air(self) -> Dict[str, str]:

@@ -62,9 +62,12 @@ public:
         if (key == "scenes") {
             // The scenes on Program and Preview, as mixer.status names them, for the mixer's own
             // Python (mixer.item {"bus"}): a control command answers only its TCP client. Same
-            // lock order as MixerOrchestrator::status().
+            // lock order as MixerOrchestrator::status(). For live scene edits also the scene a
+            // take brings to Program ("taking") and each scene's accepted definitions, which tell
+            // a refused mixer.scene.
             std::lock_guard<std::mutex> lock(state_->mutex);
-            Parameters scenes = {{"pgm_scene", state_->pgm_scene_name}, {"pvw_slot_scene", state_->pvw_slot_scene}};
+            Parameters scenes = {{"pgm_scene", state_->pgm_scene_name}, {"pvw_slot_scene", state_->pvw_slot_scene},
+                                 {"taking", state_->sceneBeingTaken()}, {"definitions", state_->scene_generations}};
             const auto& r = state_->recompose;
             scenes["recompose"] = {{"id", r.id}, {"scene", r.scene}, {"revision", r.revision},
                                    {"state", r.name()}, {"error", r.error}};

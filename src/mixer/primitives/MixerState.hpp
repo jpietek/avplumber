@@ -65,6 +65,9 @@ struct MixerState : public InstanceShared<MixerState> {
     std::unordered_map<std::string, SourceInfo> sources;
 
     std::unordered_map<std::string, SceneDefinition> scenes;
+    /// Per scene, the mixer.scene definitions accepted: the mixer's Python reads it back
+    /// (mixer_selector "scenes"), as executeCommandsFromString only logs a refused command.
+    std::unordered_map<std::string, uint64_t> scene_generations;
     bool scene_definitions_frozen = false;
     /// The mixer's own Python resends every AUX bus's layouts after it redefines a scene
     /// (mixer_selector "scene_definitions"): an AUX compositor created later no longer freezes them.
@@ -238,6 +241,12 @@ struct MixerState : public InstanceShared<MixerState> {
     }
     std::atomic<uint64_t> transition_generation{0};
     std::string transition_scene_name;
+    /// The scene a running take brings to Program, "" while idle: the take loaded its definition,
+    /// so mixer.scene refuses to redefine it until the take lands.
+    const std::string& sceneBeingTaken() const {
+        static const std::string none;
+        return transition_mode != TransitionMode::Idle ? transition_scene_name : none;
+    }
     // One take, advanced by the selector's input frames. No task queue or
     // timestamped property history; replacing a take replaces this state.
     enum class TakePhase { Ready, Fade, WipeReady, Wipe };
