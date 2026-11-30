@@ -26,3 +26,46 @@ def test_local_login_and_display(tmp_path, monkeypatch):
         assert not selected(REMOTE="yes")
         assert not selected(SSH_CONNECTION="forwarded")
         assert not selected(WAYLAND_DISPLAY="missing")
+
+
+DESKTOP = SCRIPT.parents[1] / "desktop.sh"
+
+
+def fake_docker(tmp_path, mixer):
+    """A `docker` on PATH whose Compose project has *mixer* ("true /media/dir", "false ..." or None)
+    as its mixer container, and whose `compose` prints the media and monitor directories it gets."""
+    docker = tmp_path / "docker"
+    state, _, media = (mixer or "").partition(" ")
+    docker.write_text(f"""#!/bin/sh
+case "$1" in
+    ps) [ -n "{state}" ] && echo 0123abcd ;;
+    inspect) echo "{state} {media}" ;;
+    compose) echo "$MIXER_MEDIA_DIR $MIXER_MONITOR_DIR" ;;
+esac
+""")
+    docker.chmod(0o755)
+    return {"PATH": f"{tmp_path}:{os.environ['PATH']}", "HOME": str(tmp_path), "COMPOSE_PROJECT_NAME": "desk"}
+
+
+def test_show_media_dir_reads_the_mixer_container(tmp_path):
+    def shown(mixer):
+        return subprocess.run(["bash", "-c", 'source "$1"; show_media_dir', "bash", str(SCRIPT)],
+                              env=fake_docker(tmp_path, mixer), capture_output=True, text=True).stdout.strip()
+
+    assert shown("true /srv/show media") == "true /srv/show media"
+    assert shown("false /srv/show") == "false /srv/show"
+    assert shown(None) == ""
+
+
+def test_the_show_keeps_its_media_directory(tmp_path):
+    """A rerun without MIXER_MEDIA_DIR stays on the show's directory, an explicit one moves it, and
+    the repository's media/desktop is the default only without a show."""
+    def dirs(mixer, **env):
+        out = subprocess.run([str(DESKTOP), "ps"], env={**fake_docker(tmp_path, mixer), **env},
+                             capture_output=True, text=True, check=True).stdout.split()
+        return out[0], out[1]
+
+    assert dirs("true /srv/show") == ("/srv/show", "/srv/show/.desktop-monitors")
+    assert dirs("false /srv/show") == ("/srv/show", "/srv/show/.desktop-monitors")
+    assert dirs("true /srv/show", MIXER_MEDIA_DIR="/srv/other") == ("/srv/other", "/srv/other/.desktop-monitors")
+    assert dirs(None)[0] == str(DESKTOP.parents[2] / "media/desktop")

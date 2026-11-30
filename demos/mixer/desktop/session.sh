@@ -20,6 +20,17 @@ desktop_display() {
     fi
 }
 
+# The host directory mounted at /media in the Compose project's mixer container, running or stopped,
+# and whether that container runs; prints nothing without one. The show writes its desktop monitors
+# there, so the GUI must read them from it, whatever MIXER_MEDIA_DIR a later launch has.
+show_media_dir() {
+    local id
+    id=$(docker ps -a -q --latest --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
+        --filter label=com.docker.compose.service=mixer 2>/dev/null) && [[ -n "$id" ]] || return 0
+    docker inspect -f '{{.State.Running}} {{range .Mounts}}{{if eq .Destination "/media"}}{{.Source}}{{end}}{{end}}' \
+        "$id" 2>/dev/null || true
+}
+
 local_graphical_login() {
     [[ -z "${SSH_CONNECTION:-}${SSH_TTY:-}" ]] || return 1
     local session="${XDG_SESSION_ID:-}" props
@@ -52,8 +63,8 @@ configure_gui() {
 }
 
 # A Wayland compositor shows the icon of the desktop entry named after the window's app_id.
-# package.json's desktopName sets that app_id: avplumber-mixer. The entry is hidden from menus:
-# it names the icon, and desktop.sh app stays the way to start the GUI.
+# package.json's desktopName sets that app_id: avplumber-mixer. The entry is also the app's menu
+# item: desktop.sh app opens the GUI on the running show, or starts the show first.
 install_desktop_entry() {
     local here data entry
     here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,7 +76,6 @@ Comment=Vision mixer for the avplumber demo show
 Exec=\"${here%/desktop}/desktop.sh\" app
 Icon=avplumber-mixer
 Terminal=false
-NoDisplay=true
 Categories=AudioVideo;Video;
 StartupWMClass=avplumber-mixer"
     # Leave unchanged files alone: KDE rebuilds its application cache when the directory changes.

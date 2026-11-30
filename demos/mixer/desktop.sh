@@ -8,10 +8,8 @@ export MIXER_INSTANCE_TYPE=geforce
 export DMA_BROWSER_WINDOWS_PER_PROCESS="${DMA_BROWSER_WINDOWS_PER_PROCESS:-8}"
 export WITH_MXL="${WITH_MXL:-0}"
 export MIXER_STACK_ENV_FILE=/dev/null
-export MIXER_MEDIA_DIR="${MIXER_MEDIA_DIR:-$repo/media/desktop}"
 # The host UID owns the directory. The mixer container creates the socket files.
 export MIXER_DMABUF_MONITOR_DIR=/media/.desktop-monitors
-export MIXER_MONITOR_DIR="$MIXER_MEDIA_DIR/.desktop-monitors"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-avplumber-mixer-desktop}"
 export MIXER_IMAGE_PREFIX="${MIXER_IMAGE_PREFIX:-avplumber-mixer-desktop}"
 # The page has no password: only this machine reaches it unless MIXER_PUBLIC_BIND=0.0.0.0.
@@ -20,6 +18,17 @@ export MIXER_PUBLIC_BIND="${MIXER_PUBLIC_BIND:-127.0.0.1}"
 fail() { echo "Desktop mixer: $*" >&2; exit 1; }
 
 source "$repo/demos/mixer/desktop/session.sh"
+# The show keeps its media directory. The desktop entry starts `app` without the MIXER_MEDIA_DIR the
+# show was started with, and the GUI reads the show's monitors there; a rerun without it would move
+# the show to another, empty directory. An explicit MIXER_MEDIA_DIR moves the show, except for `app`.
+read -r show_running show_media <<< "$(show_media_dir)" || true
+if [[ ${1:-} == app && $show_running == true && -n $show_media ]]; then
+    [[ -z ${MIXER_MEDIA_DIR:-} || $MIXER_MEDIA_DIR -ef $show_media ]] ||
+        echo "Desktop mixer: the show runs on $show_media; MIXER_MEDIA_DIR=$MIXER_MEDIA_DIR does not apply to app" >&2
+    MIXER_MEDIA_DIR=$show_media
+fi
+export MIXER_MEDIA_DIR="${MIXER_MEDIA_DIR:-${show_media:-$repo/media/desktop}}"
+export MIXER_MONITOR_DIR="$MIXER_MEDIA_DIR/.desktop-monitors"
 export MIXER_DESKTOP_GUI_COMPOSE=1
 export MIXER_GUI_SECCOMP="$repo/demos/mixer/desktop/seccomp/chromium.json"
 
@@ -56,8 +65,31 @@ check_host() {
     echo "Janus WebRTC address: $JANUS_HOST_IP"
 }
 
+# Build the services and start (or update) the show; $1 (auto, on or off) selects the desktop app.
+start_show() {
+    check_host
+    mkdir -p -m 700 "$MIXER_MONITOR_DIR"
+    if configure_gui "$1"; then
+        export COMPOSE_PROFILES="${COMPOSE_PROFILES:+$COMPOSE_PROFILES,}desktop-gui"
+        # The app shows every AUX bus from the GPU: no encoder for them. MIXER_LOCAL_PREVIEWS=0
+        # keeps their WebRTC streams, for a browser beside the app.
+        export MIXER_LOCAL_PREVIEWS="${MIXER_LOCAL_PREVIEWS:-1}"
+        echo "Opening the mixer on the local $MIXER_GUI_PLATFORM desktop."
+    fi
+    "$stack" build
+    "$stack" up -d --no-build
+    if [[ -n ${MIXER_GUI_PLATFORM:-} && ${COMPOSE_PROFILES:-} == *desktop-gui* ]]; then
+        echo "Use Mixer → Setup for settings and Window → Processing Graph for live timing."
+    else
+        echo "To attach the desktop app later, run ./demos/mixer/desktop.sh app from a graphical login."
+    fi
+    echo "Open http://127.0.0.1:${MIXER_PUBLIC_PORT:-7681}/setup/ for media preparation and mixer status."
+}
+
 case "${1:-}" in
     app)
+        # One click: the desktop entry starts the show too when it does not run.
+        [[ $show_running == true ]] || { start_show on; exit; }
         check_host
         configure_gui on
         mkdir -p -m 700 "$MIXER_MONITOR_DIR"
@@ -66,25 +98,7 @@ case "${1:-}" in
         ;;
     check) check_host; "$stack" config --quiet ;;
     smoke) check_host; exec "$stack" "$@" ;;
-    "")
-        check_host
-        mkdir -p -m 700 "$MIXER_MONITOR_DIR"
-        if configure_gui "${MIXER_DESKTOP_UI:-auto}"; then
-            export COMPOSE_PROFILES="${COMPOSE_PROFILES:+$COMPOSE_PROFILES,}desktop-gui"
-            # The app shows every AUX bus from the GPU: no encoder for them. MIXER_LOCAL_PREVIEWS=0
-            # keeps their WebRTC streams, for a browser beside the app.
-            export MIXER_LOCAL_PREVIEWS="${MIXER_LOCAL_PREVIEWS:-1}"
-            echo "Opening the mixer on the local $MIXER_GUI_PLATFORM desktop."
-        fi
-        "$stack" build
-        "$stack" up -d --no-build
-        if [[ -n ${MIXER_GUI_PLATFORM:-} && ${COMPOSE_PROFILES:-} == *desktop-gui* ]]; then
-            echo "Use Mixer → Setup for settings and Window → Processing Graph for live timing."
-        else
-            echo "To attach the desktop app later, run ./demos/mixer/desktop.sh app from a graphical login."
-        fi
-        echo "Open http://127.0.0.1:${MIXER_PUBLIC_PORT:-7681}/setup/ for media preparation and mixer status."
-        ;;
+    "") start_show "${MIXER_DESKTOP_UI:-auto}" ;;
     up|start|restart|run) check_host; mkdir -p -m 700 "$MIXER_MONITOR_DIR"; exec "$stack" "$@" ;;
     down|stop) exec "$stack" --profile desktop-gui "$@" ;;
     *) exec "$stack" "$@" ;;
