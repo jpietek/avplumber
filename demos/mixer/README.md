@@ -132,7 +132,8 @@ machine's GPU alone, which is several times faster than the portable set for eve
 open the [controls](http://127.0.0.1:7681/), [wall](http://127.0.0.1:7681/wall)
 or [live graph](http://127.0.0.1:7681/graph/). To change the load, choose a size, then
 **Apply setup**. Every size is a 1920×1080p25 SDR show with up to 256 scenes, four downstream keys,
-the broadcast graphics pack (below), Program and clean Program, Program/Preview and Multiviewer. You can lower **Unique sources**
+the broadcast graphics pack (below), source thumbnails, Program and clean Program, Program/Preview, Multiviewer
+and as many extra AUX outputs as the encoders have room for. You can lower **Unique sources**
 before applying. The launcher keeps shows and the CUDA JIT cache in
 `media/desktop/` across restarts, or in `MIXER_MEDIA_DIR` when the first start names one; later runs,
 and the app's menu item, stay on the directory the show was started with.

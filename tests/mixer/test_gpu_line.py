@@ -81,15 +81,13 @@ def gpu_line(env, *ids):
                            str(L4 / "gpu_line.sh"), *ids], env=env, capture_output=True, text=True, check=True).stdout
 
 
-def test_the_stacks_own_processes_count_as_free(nvidia_smi):
-    # 7431 + 493: the mixer and its browser's GPU process, which nvidia-smi lists as graphics only.
-    assert gpu_line(nvidia_smi, OURS) == "NVIDIA GeForce RTX 5080, 12.0, 16303, 11768\n"
-
-
-def test_no_running_stack_or_no_gpu_leaves_the_line_alone(nvidia_smi):
-    assert gpu_line(nvidia_smi) == "NVIDIA GeForce RTX 5080, 12.0, 16303, 3844\n"
-    assert gpu_line({**nvidia_smi, "GPU_LINE": "NVIDIA L4, 8.9, [N/A], [N/A]"}, OURS) == "NVIDIA L4, 8.9, [N/A], [N/A]\n"
-    assert gpu_line({**nvidia_smi, "GPU_LINE": ""}, OURS) == ""
+@pytest.mark.parametrize("gpu, ids, line", [
+    # 7431 + 493 free again: the mixer and its browser's GPU process, which nvidia-smi lists as graphics only.
+    (None, [OURS], "NVIDIA GeForce RTX 5080, 12.0, 16303, 11768\n"),
+    (None, [], "NVIDIA GeForce RTX 5080, 12.0, 16303, 3844\n"),   # no running stack
+    ("NVIDIA L4, 8.9, [N/A], [N/A]", [OURS], "NVIDIA L4, 8.9, [N/A], [N/A]\n"), ("", [OURS], "")])
+def test_the_stacks_own_processes_count_as_free(nvidia_smi, gpu, ids, line):
+    assert gpu_line(nvidia_smi if gpu is None else {**nvidia_smi, "GPU_LINE": gpu}, *ids) == line
 
 
 def test_stack_sh_discounts_its_compose_projects_containers(tmp_path, nvidia_smi):

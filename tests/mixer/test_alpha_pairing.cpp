@@ -1,10 +1,9 @@
 // Key and fill pairing (src/mixer/primitives/alpha_pairing.hpp): which fill frame leaves with
 // which key frame, by timestamp for files and by "the newest key so far" for live feeds.
 //
-//   g++ -std=c++17 -Isrc tests/mixer/test_alpha_pairing.cpp -o test_alpha_pairing && ./test_alpha_pairing
+//   g++ -std=c++17 -Isrc tests/mixer/test_alpha_pairing.cpp -o /tmp/test_alpha_pairing   (tests/mixer/test_items.py runs it)
 #include "mixer/primitives/alpha_pairing.hpp"
 #include <cassert>
-#include <cstdio>
 #include <vector>
 
 using namespace avp::mixer;
@@ -149,5 +148,5 @@ int main() {
     pts_survives_loop_wraps_and_seeks();
     latest_takes_the_newest_key_not_after_the_fill();
     finish_lets_go_of_what_waits();
-    std::puts("PASS: alpha pairing");
+    return 0;
 }

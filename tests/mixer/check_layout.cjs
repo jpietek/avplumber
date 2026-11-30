@@ -1,19 +1,6 @@
-// Playwright; all requests are intercepted, so this never controls a live mixer. The deck's room on the Alpha DSK demo
-// (page_fixture.cjs alphaDemoShow): the Keys and Slots cards have a fixed room, so the Program and Preview headers, the
-// transition panel, the scenes and the outputs keep their place and size with 0, 4, 8, 16 or 32 keys, at the default
-// deck width and at a narrower one (780 px, the operator's); the page never scrolls in a landscape window; every key,
-// slot, scene tile and the NEXT row stay inside their panel; the keys fill as many columns as fit, no card wide enough
-// for two, their names and sources whole; all 8 slots show; the Keys card pages what its room does not hold, a red dot
-// on the arrow towards a key on air; a hover shows a key's details and a combo's item toggles, which a slanted pointer
-// reaches; a slot assigned from the keyboard on another page comes into view; the wipe buttons of one height, their
-// names centred on one line, more than the group holds scrolled inside it (upright: counted in its divider). The Scene
-// card, at the first and the last tile of the page or at its button, stays inside the window at every size, with long
-// labels and many items, its body scrolling what does not fit and nothing in it wider than the card. The 192-input show
-// with the graphics pack in the operator's window (1440x790 CSS px at 250 %): no page scroll, the canvas's format whole
-// beside PROGRAM, the Graphics filter among chips that fit their row, the pack's upstream-keyed scenes under Graphics,
-// its eleven keys within the Keys card's pages, each scene's label readable beside its badges and key marks.
+// Playwright, mocked mixer: the deck's panels keep their room at every window, deck width, key, wipe and fold count.
 const assert = require('node:assert/strict');
-const {withBrowser, openPage, alphaDemoShow, packShow} = require('./page_fixture.cjs');
+const {withBrowser, openPage, settle, alphaDemoShow, packShow} = require('./page_fixture.cjs');
 
 const SIZES = [[1800, 1000], [1920, 1080], [1440, 900], [1440, 830], [1280, 800], [1440, 790], [1200, 1700]];
 const DECKS = [null, 780];   // the default deck width, the operator's narrower one
@@ -60,7 +47,7 @@ async function room(browser, [width, height], {upright, scenes, deck}) {
     show.state.dsk = keyRows(count);
     await page.evaluate(() => refresh());
     await page.waitForFunction((n) => $('keys').children.length === n && (!n || !$('keys-card').hidden), count);
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await settle(page);
     results.push([count, await measure(page)]);
   }
   await context.close();
@@ -125,7 +112,7 @@ withBrowser(
           await page.locator('#scene-add-place').selectOption('custom');
           await page.waitForFunction(() => $('scene-add-box'));
         }
-        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        await settle(page);
         const m = await page.evaluate(() => {
           const card = $('scene-card'), r = card.getBoundingClientRect(), body = card.querySelector('.sc-body');
           const tile = document.querySelector('#scenes .tile.carded')?.getBoundingClientRect();
@@ -230,7 +217,7 @@ withBrowser(
       show.state.settings.canvas = {...show.state.settings.canvas, working_format: 'p210le', transfer: 'hlg'};
       const {page, errors, context} = await openPage(browser, {...show, viewport: {width: 1440, height: 790}, scale: 2.5});
       await page.waitForFunction(() => state && $('scenes').children.length && $('chips').children.length);
-      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await settle(page);
       const chips = () => page.locator('#chips button').evaluateAll((all) => all.map((b) => [b.dataset.focus, b.textContent, b.title]));
       assert.deepEqual((await chips()).map(([g, text]) => `${g} ${text}`),
                        ['all All 256', 'random Random 48', 'grid Grid 84', 'fullscreen Fullscreen 32', 'pip PiP 48', 'gfx Graphics 12', 'keyed Keyed 32']);
@@ -274,9 +261,7 @@ withBrowser(
       assert.deepEqual(errors, []);
       await context.close();
     }
-    // The wipe clips, 2 to 14 of them, upright and flat: buttons of one height, each name centred on the same line as
-    // its neighbours', the name up to its details ("Stinger"), the whole on a hover; more than the group holds scroll
-    // inside it, the transition panel keeps its place and size.
+    // Wipes, 2 to 14: buttons of one height, names centred and shortened, the rest scrolled, the panel in place.
     const WIPES = ['Stinger (ProRes 4444 10-bit, 960x544 scaled 2:1)', 'Diagonal sweep', 'Sliding panels', 'Iris (circle, soft edge)', 'Push left',
                    'Venetian blinds (12 slats)', 'Clock wipe', 'Heart', 'Page curl (3D)', 'Zoom burst', 'Ink bleed', 'Barn doors', 'Star', 'Checkerboard'];
     for (const size of [[1440, 790], [1536, 864], [1800, 1000], [1920, 1080]]) for (const upright of [false, true]) {
@@ -289,7 +274,7 @@ withBrowser(
         await page.evaluate(() => refresh());
         await page.waitForFunction((n) => $('wipes').children.length === n, count);
         await page.keyboard.press('w');
-        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));   // W's scroll event
+        await settle(page);   // W's scroll event
         const m = await page.evaluate(() => {
           const list = $('wipes'), l = list.getBoundingClientRect(), mid = (r) => r.top + r.height / 2, se = document.scrollingElement;
           // The buttons whole in the group's view.
@@ -334,10 +319,7 @@ withBrowser(
       await context.close();
       assert.deepEqual(errors, []);
     }
-    // A keyed show (settings.scene_keys) at the operator's sizes: Preview's and Program's scenes with 0, 2 or 6 upstream
-    // keys, 2 to 14 wipes, the Keys and Slots cards both, either or neither, an error line or none; upright and flat.
-    // No page scroll, no two panels over each other, the wipe group inside its box and clear of Auto again, Cut and
-    // Auto, the T-bar's track whole in its panel; a tile's key icon opens the scene's keys in the window.
+    // Keyed shows at the operator's sizes: no scroll or overlap, the wipe group in its box, the keys popover in the window.
     const KEYED_SIZES = [[1440, 790], [1440, 700], [1536, 864], [1800, 1000], [1920, 1080]];
     const PANELS = {'keys and slots': () => {}, keys: (st) => { st.aux_buses[0].cells = st.aux_buses[0].cells.filter((c) => c.role !== 'slot'); },
                     slots: (st) => { st.dsk = []; }, none: (st) => { st.dsk = []; st.aux_buses[0].cells = st.aux_buses[0].cells.filter((c) => c.role !== 'slot'); }};
@@ -393,7 +375,7 @@ withBrowser(
         Object.assign(first.state, show.state, {served: ++served});
         await page.evaluate((error) => showError(error ? 'The mixer refused the take: a long reason that runs on and on to the end of the line' : ''), error);
         await page.waitForFunction((n) => { refresh(); return state.served === n; }, served, {polling: 100});
-        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        await settle(page);
       };
       for (const panels of Object.keys(PANELS)) for (const [pvwKeys, pgmKeys] of [[0, 0], [2, 6], [6, 2]]) for (const wipes of [2, 6, 14]) for (const error of [false, true]) {
         const at = `keyed ${size.join('x')} ${upright ? 'upright' : 'flat'}, ${panels}, PVW ${pvwKeys} PGM ${pgmKeys} keys, ${wipes} wipes${error ? ', an error line' : ''}`;
@@ -444,12 +426,7 @@ withBrowser(
     }
     // 1440x700 with an error line leaves no row: the fold is checked there at least.
     assert(foldsChecked.size, 'no keyed case folded the wipe group: the fold went unchecked');
-    console.log(`folded wipe group checked at: ${[...foldsChecked].join('; ')}`);
-    // Folded panels: every panel's − folds it to its title line, at the operator's window (1440x790 CSS px at 250 %, also
-    // with a 780 or 600 px deck), 1920x1080 and 1280x720, flat and upright: all open, each folded alone, all folded and some mixes. No page scroll,
-    // no two panels over each other, each − inside its panel and every title line whole; a folded panel a one-line bar
-    // or a narrow strip, never a stretched empty box; the open scenes fill the deck's bottom with no fewer tiles a page
-    // than with every panel open; the open T-bar's track never smaller than with every panel open, Cut and Auto whole.
+    // Folded panels, alone and mixed: no scroll or overlap, folded to a bar, no fewer tiles or smaller T-bar than all open.
     const FOLDS = {program: '.bus.pgm', preview: '.bus.pvw', keys: '#keys-card', slots: '#slots-card', transition: '#tp',
                    scenes: '#scenes-card', viewer1: '#wall > .viewer:nth-of-type(1)', viewer2: '#wall > .viewer:nth-of-type(2)'};
     const FOLD_KEYS = Object.keys(FOLDS);
@@ -490,7 +467,6 @@ withBrowser(
               escaped: inside('#keys .key', $('keys-card')) + inside('#slots .slotc', $('slots-card')) + inside('#scenes .tile', $('scenes'))};
     }, FOLDS);
     const contains = (outer, inner) => inner.x >= outer.x - 0.5 && inner.y >= outer.y - 0.5 && inner.r <= outer.r + 0.5 && inner.b <= outer.b + 0.5;
-    const foldedChecked = [];
     // A 600 px deck lies flat: upright, its scenes beside the panel would be a single column of tiles.
     const FOLD_ROOMS = [[1440, 790, 2.5], [1440, 790, 2.5, 780], [1440, 790, 2.5, 600], [1920, 1080, 1], [1280, 720, 1]];
     for (const [width, height, scale, deck] of FOLD_ROOMS) for (const upright of deck === 600 ? [false] : [false, true]) {
@@ -498,12 +474,11 @@ withBrowser(
       const {page, context, errors, commands} = await openPage(browser, {...show, viewport: {width, height}, scale,
                                                                        storage: {...show.storage, tbarUpright: upright, ...(deck && {deck})}});
       await page.waitForFunction(() => state && $('scenes').children.length && $('slots').children.length);
-      const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       let base;
       for (const keys of COMBOS) {
         const at = `folded ${width}x${height}${deck ? ` deck ${deck}` : ''} ${upright ? 'upright' : 'flat'}: ${keys.join(', ') || 'none'}`;
         await fold(page, keys);
-        await settle();
+        await settle(page);
         const m = await measureFolds(page);
         base ??= m;
         assert.deepEqual(m.scroll, [0, 0], `${at}: the page scrolls`);
@@ -556,13 +531,11 @@ withBrowser(
       assert(!await page.locator('#slots-card').evaluate((p) => p.classList.contains('min')), 'a double-click on the folded Slots title restores it');
       await page.locator('#scenes-card .pager #pg-next').dblclick();
       assert(!await page.locator('#scenes-card').evaluate((p) => p.classList.contains('min')), 'a double-click on the page arrow folds the scenes');
-      await settle();
+      await settle(page);
       const restored = await measureFolds(page);
       assert(near(restored.track, base.track) && near(restored.panels.transition.box, base.panels.transition.box), `folded ${width}x${height}: the T-bar after the folds`);
       assert.deepEqual(errors, []);
-      foldedChecked.push(`${width}x${height}${deck ? ` deck ${deck}` : ''} ${upright ? 'upright' : 'flat'}`);
       await context.close();
     }
-    console.log(`folded panels checked at: ${foldedChecked.join('; ')}, ${COMBOS.length} combinations each`);
-    console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its canvas format and Graphics filter, the Scene card inside the window at every size, wipe buttons aligned and bounded, keyed shows with every panel combination: no overlap, the wipe group clear of Auto again, Cut and Auto or folded to a count that opens it, the key popover in the window, every panel folded and restored without page scroll, overlap or a smaller T-bar');
+    console.log('PASS: deck room, keys, slots, scene card, wipes, keyed shows and folds at every size');
   });

@@ -1,7 +1,4 @@
-"""The downstream keys' cost budget (pyplumber/mixer/key_budget.py), which replaces the fixed limit
-of four keys: estimated in megapixels at parse, refused above the budget with the estimate named,
-a warning only for a show of four keys or fewer (valid before the budget), and the same estimate
-in the settings Setup and the Keys panel read."""
+"""The downstream keys' cost budget (pyplumber/mixer/key_budget.py)."""
 import logging
 
 import pytest
@@ -30,32 +27,25 @@ def test_more_than_four_keys_over_the_budget_are_refused_naming_the_estimate():
         mixer_config.parse(show(full(5), width=3840, height=2160))
 
 
-def test_twenty_small_bugs_are_within_the_budget_whatever_their_number():
+def test_many_small_keys_and_the_demo_pages_on_4k_are_within_the_budget():
+    from demos.mixer.demo_recipe import DSK_WINDOWS
     bugs = [{"id": f"bug{i}", "source": "page", "dst": {"x": (i % 5) * 384, "y": (i // 5) * 216, "w": 384, "h": 216}}
             for i in range(20)]
     cfg = mixer_config.parse(show(bugs))
-    assert len(cfg.dsk_keys) == 20 and cfg.dsk_max_keys == 20
-    assert not cfg.dsk_budget.over and cfg.dsk_budget.ms < cfg.dsk_budget.budget_ms
+    assert len(cfg.dsk_keys) == 20 and cfg.dsk_max_keys == 20 and not cfg.dsk_budget.over
+    pages = [{"id": name, "source": "page", "dst": {"x": 0, "y": 0, "w": 2 * w, "h": 2 * h}} for name, (w, h) in DSK_WINDOWS.items()]
+    assert not mixer_config.parse(show(pages, width=3840, height=2160)).dsk_budget.over
 
 
 @pytest.mark.parametrize("width,height,gpu_factor,over", [(3840, 2160, None, True), (1920, 1080, 3.0, False),
                                                           (3840, 2160, 6.0, True)])
 def test_a_show_of_four_keys_over_the_budget_builds_with_a_warning(caplog, width, height, gpu_factor, over):
-    """A 4-key show was valid before the budget: on a 4K canvas or the L4 profile's GPU factor it
-    is warned about, never refused."""
+    """Valid before the budget: warned about, never refused."""
     extra = {} if gpu_factor is None else {"gpu_factor": gpu_factor}
     with caplog.at_level(logging.WARNING, logger="mixer"):
         cfg = mixer_config.parse(show(full(4), width=width, height=height, fps=60, **extra))
     assert len(cfg.dsk_keys) == 4 and cfg.dsk_budget.over == over
     assert ("allowed for a show of 4 keys or fewer" in caplog.text) == over
-
-
-def test_the_demo_pages_on_a_4k_canvas_build():
-    """Setup's default keys, the four demo pages in their own rectangles, scaled to 4K."""
-    from demos.mixer.demo_recipe import DSK_WINDOWS
-    keys = [{"id": name, "source": "page", "dst": {"x": 0, "y": 0, "w": 2 * w, "h": 2 * h}} for name, (w, h) in DSK_WINDOWS.items()]
-    cfg = mixer_config.parse(show(keys, width=3840, height=2160, fps=50))
-    assert not cfg.dsk_budget.over
 
 
 def test_the_estimate_follows_the_area_and_the_canvas():
@@ -77,7 +67,6 @@ def test_the_estimate_follows_the_area_and_the_canvas():
 
 
 def test_a_combo_costs_what_its_items_cover():
-    """A flattened scene keyed whole is drawn as its content rectangles."""
     items = [{"source": "page", "dst": {"x": 0, "y": 980, "w": 1920, "h": 100}},
              {"source": "page", "dst": {"x": 1700, "y": 0, "w": 220, "h": 120}}]
     doc = show([{"id": "gfx", "source": "gfx"}])

@@ -173,14 +173,14 @@ This is how several alpha inputs become one key, a combo: a lower third, a ticke
 | `flatten` | `false` | render the scene once per frame and share the result |
 | `size` | the items' bounds | `[width, height]`, both even: the flattened picture's own canvas, with the items' coordinates on it. Omitted, it is the rectangle of the program canvas that holds every item, and a key or item without a box draws it there unscaled. Memory and work follow this size, not the program's |
 | `label` | — | a name for control surfaces |
-| `pin` | — | `hot`: render it every frame, so a key on it shows from the very next frame. Otherwise it is rendered only while something shows it (`off` and `warm` mean the same for now) |
+| `pin` | — | `hot`: render it every frame, so a key on it shows from the very next frame. Otherwise it is rendered only while something shows it (`off` and `warm` mean the same) |
 
 - A flattened scene that no key and no scene uses is not rendered and costs nothing; `mixer.flat_status` lists it with `built: false`.
 - One that is used is rendered only while something shows it: a key that is on, fading or waiting for the next take, a scene in Program or Preview, an AUX or multiview cell. `mixer.flat_status` says `rendering` or `idle`, and counts the frames it drew (`renders`), handed on unchanged (`reused`) and passed idle (`idle_ticks`). While nothing in it changes (stills, a page that does not repaint) it is not drawn again. A key switched on from idle can appear one frame later than a key on a `"pin": "hot"` scene. A flattened scene that is an item of another scene, directly or through scenes drawn inline, is rendered every frame (`always`).
 - A flattened scene inside a flattened scene is refused, directly or through scenes drawn inline, as is a scene that contains itself (the error names the path). It may draw unflattened scenes: their items become its members.
 - A flattened scene is composed only where its items are, and a key shows only those rectangles, so graphics that span the frame but cover little of it cost what they cover.
 - Fading a flattened key fades the group as one graphic: where its items overlap, the lower one does not show through the upper one as it would if each were a key of its own. Per-item changes go through `mixer.item`.
-- Flatten a scene when it is used more than once per frame (a key and a scene item, several outputs) or to key several inputs as one. Used once, it costs one more pass than drawing its items directly; [doc/mixer.md](../../../doc/mixer.md#flattened-scenes) has the measurements.
+- Flatten a scene when it is used more than once per frame (a key and a scene item, several outputs) or to key several inputs as one. Used once, it costs one more pass than drawing its items directly; [doc/mixer.md](../../../doc/mixer.md#flattened-scenes) has the costs.
 - `mixer.flatten {"scene": "graphics"}` answers whether a scene is flattened; with `"flatten": true | false` it turns it on or off while the show runs, as a [live scene edit](#live-scene-edits).
 - A flattened scene's frames arrive on a **flatten slot**: a pad of the scene slots, AUX buses and keyer, built at start. The scenes flattened at start take one each, `canvas.flatten_spare` adds free ones; only the slot's flatten node comes and goes with its scene. A slot takes every source with alpha, and other sources only when its scene is flattened at start and draws them, so a scene flattened live draws sources with alpha and scenes inline of them. In `mixer.scene` and the settings' `inputs` a flattened scene is named by its slot's pad, `~flat<k>`; source and scene ids may not start with `~`.
 
@@ -347,9 +347,8 @@ Each bus has an `id`, layouts, scene assignments and Janus renditions (`port`, o
   so a 10- or 12-bit ProRes 4444 loses its extra bits and a key on a 10-bit canvas lands up to 2 to 3.5 codes off;
   `yuva` stores the canvas's own format with alpha planes: a keyed sample within one code of the nearest code to
   the exact blend (at most 1.4 codes from the exact value: the layer is stored at canvas depth), and where soft keys
-  overlap a few samples in ten thousand up to two. A turned `yuva` key costs about a quarter more GPU than a turned
-  `bgra` one, and a graphic cut to its box over a scaled picture about an eighth more (doc/mixer.md, "Keys by canvas
-  format"); set `bgra` on a 10-bit show that prefers that cost to the accuracy. A `yuva` source placed 1:1 moves to
+  overlap a few samples in ten thousand up to two. A `yuva` key costs an eighth to a quarter more GPU than a `bgra`
+  one; set `bgra` on a 10-bit show that prefers that cost to the accuracy. A `yuva` source placed 1:1 moves to
   an even x (and y on 4:2:0) by at most one pixel. Keys draw on every `working_format` (`nv12`, `nv16`, `p010le`,
   `p210le`).
 

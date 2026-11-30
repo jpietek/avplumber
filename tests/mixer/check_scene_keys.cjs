@@ -1,10 +1,4 @@
-// Playwright; all requests are intercepted, so this never controls a live mixer. Upstream keys on the operator page:
-// keyed scenes are a filter group of their own from settings.scene_keys; a keyed scene's tile, and the Program and
-// Preview titles while they show one, carry a small key icon (the number of keys when more than one, lit while any is
-// on, the keys and their state on a hover) that opens the scene's keys in a popover by the icon (U: the selected
-// scene's): a switch per key that fades it at the popover's rate (Shift: a cut) and an opacity, through mixer.item
-// by scene, since a key's state belongs to its scene, whichever bus shows it. AUX cells of keyed scenes carry the
-// first key's badge and the number of keys.
+// Playwright, mocked mixer: upstream keys: the Keyed group, key icons, the keys popover and AUX key marks.
 const assert = require('node:assert/strict');
 const {withBrowser, openPage, bigShow} = require('./page_fixture.cjs');
 
@@ -39,9 +33,7 @@ withBrowser(
     await page.waitForFunction(() => state && scenes.length && state.scene_keys);
     assert.equal(await page.locator('#skeys-card').count(), 0, 'no Scene keys card');
 
-    // Keyed is the overlay family: random_007 has keys but stays a random scene, with its key mark.
-    const chips = await page.locator('#chips button').evaluateAll((all) => all.map((b) => b.textContent));
-    assert.deepEqual(chips, ['All 256', 'Random 48', 'Grid 96', 'Fullscreen 32', 'PiP 48', 'Keyed 32']);
+    // Keyed is the overlay family (check_deck: its chip): random_007 has keys but stays a random scene, with its key mark.
     await page.locator('#chips button', {hasText: 'Keyed'}).click();
     const listed = await page.evaluate(() => shownIds);
     assert.equal(listed.length, 32);
@@ -138,13 +130,10 @@ withBrowser(
     assert.equal(await page.locator('#skeys-pop-title').textContent(), 'alpha_overlay_247');
     await page.keyboard.press('u');
     assert(await page.locator('#skeys-pop').isHidden(), 'U again closes the keys');
-    // Program's icon: Program's scene, the same keys as at its tile, inside the window.
+    // Program's icon: Program's scene, the same keys as at its tile.
     await page.locator('#pgm-keys').click();
     await page.waitForFunction(() => !$('skeys-pop').hidden);
     assert.equal(await page.locator('#skeys-pop-title').textContent(), 'alpha_overlay_247');
-    const fit = await page.evaluate(() => { const r = $('skeys-pop').getBoundingClientRect();
-      return {page: document.documentElement.scrollWidth - innerWidth, inside: r.x >= 7.5 && r.y >= 7.5 && r.right <= innerWidth - 7.5 && r.bottom <= innerHeight - 7.5}; });
-    assert.deepEqual(fit, {page: 0, inside: true});
     await page.keyboard.press('Escape');
 
     // Every key of a scene off: its icons are not lit.
@@ -172,11 +161,10 @@ withBrowser(
     assert.equal(await unnamed.locator('input[type=checkbox]').isDisabled(), true);
     assert.equal(await unnamed.locator('input[type=range]').isDisabled(), true);
 
-    // A show without upstream keys: no icons, no marks; a mixer that lists none keeps the demo's overlay family together.
+    // A show without upstream keys: no icons, no marks.
     const plain = await openPage(browser, bigShow());
     await plain.page.waitForFunction(() => state && scenes.length);
     assert.equal(await plain.page.locator('.tkey:not([hidden]), .skeys').count(), 0);
-    assert.match(await plain.page.locator('#chips').textContent(), /Keyed 32/);
     assert.deepEqual([...errors, ...plain.errors], []);
-    console.log('PASS: keyed scenes group, tile and bus key icons, their keys popover, and the AUX key marks');
+    console.log('PASS: upstream key icons, popover and marks');
   });

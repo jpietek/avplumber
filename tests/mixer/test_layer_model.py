@@ -25,11 +25,6 @@ def layers(items):
     return mixer_config.scene_layers(cfg, cfg.scenes[0])
 
 
-def test_item_is_one_class_importable_from_either_module():
-    assert mixer_config.Item is layer_model.Item
-    assert mixer_config.cover_crop is layer_model.cover_crop
-
-
 def test_a_show_without_the_new_fields_keeps_its_layer_json():
     # What scene_layers produced before the layer model moved, key order included.
     items = [

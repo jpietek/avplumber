@@ -628,7 +628,6 @@ def test_setup_reconciles_aux_geometry_rate_and_removed_scenes(runtime):
     assert (full.full_rate, full.pvw_align, full.renditions[0].fps) == (True, "pgm_tile", 50)
 
 
-
 def test_setup_keeps_an_aux_scene_whose_inline_child_needs_probed_sizes(runtime):
     # The assignment is re-checked on the unprobed show: a scene that is valid once its videos are
     # probed must not be cleared as if it had outgrown the bus's budget. 4:2:0 rounds the PiP's
@@ -646,6 +645,7 @@ def test_setup_keeps_an_aux_scene_whose_inline_child_needs_probed_sizes(runtime)
     runtime.process = None
     runtime._preserve_aux(recipe, show)
     assert recipe["aux_buses"][0]["scenes"] == ["parent"] + [None] * 7
+
 
 @pytest.mark.parametrize("limit,tiles", [(256, 2), (512, 6)])
 def test_setup_clears_aux_tiles_that_exceed_new_draw_budget(runtime, limit, tiles):

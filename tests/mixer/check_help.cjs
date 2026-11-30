@@ -1,11 +1,4 @@
-// Playwright; all requests are intercepted, so this never controls a live mixer. The help over the operator page: a
-// click on the strip's ? (once ⌨: its hover still lists the shortcuts, a click in that list opens nothing), ? and F1
-// open it, Escape, ? or F1 again and a click on it close it; while it is open no key and no click reaches the mixer.
-// Closed, it changes nothing of the page: the strip as wide in each of its parts as with ⌨, no scroll, every panel
-// where it was (the opened help moves none either). Open, at the operator's window (1440x790 CSS px at 250 %), a full HD one and a
-// smaller one, upright or flat: a callout for each part shown (the Program and Preview buses, the keys, the slots,
-// the transition panel's parts, the scenes, each monitor and its menus), each whole inside the window and clear of the
-// others, none for a part hidden; a resize places them again; an open keys popover and the Scene card have theirs.
+// Playwright, mocked mixer: the help's callouts cover every part shown, inside the window, and hold back the mixer.
 const assert = require('node:assert/strict');
 const {withBrowser, openPage, packShow} = require('./page_fixture.cjs');
 
@@ -110,5 +103,5 @@ withBrowser(
       await context.close();
       assert.deepEqual(errors, [], `${where}: page errors`);
     }
-    console.log('PASS: the strip as with ⌨, the ? listing the shortcuts on a hover; the help opens with a click on it, ? and F1, closes with Escape, ? or F1 and a click, holds back the mixer\'s keys and clicks, moves nothing, and places a callout for each part shown inside the window, clear of the others, at 1440x790, 1920x1080 and 1280x720, flat and upright, after a resize, and with the keys popover and the Scene card open');
+    console.log('PASS: the help opens, closes, holds back the mixer and places its callouts at every size');
   });

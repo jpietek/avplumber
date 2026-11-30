@@ -17,12 +17,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 def engine_commands() -> set:
-    """The mixer commands of the engine's command table."""
     return set(re.findall(r'commands_\["(mixer\.[\w.]+)"\]', (ROOT / "src/avplumber.cpp").read_text()))
 
 
 def show_commands() -> set:
-    """The mixer commands the show's Python registers."""
     found = set()
     for path in (ROOT / "pyplumber").rglob("*.py"):
         found |= set(re.findall(r'registerControlCommand\(\s*"(mixer\.[\w.]+)"', path.read_text()))
@@ -107,8 +105,7 @@ def test_replies_are_parsed_and_an_async_transport_gives_awaitables():
 
 
 def test_a_show_command_reaches_its_handler_as_sent():
-    """In-process round trip: the transport hands each line to the registered handler, as the
-    control server does (the handler gets the text after the command's name)."""
+    """The transport hands each line's argument to the registered handler, as the control server does."""
     class Engine:
         def __init__(self):
             self.handlers, self.sent = {}, []

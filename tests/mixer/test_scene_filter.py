@@ -10,7 +10,7 @@ from pyplumber.mixer import config as mixer_config
 from pyplumber.mixer.application import MixerOptions, build_application
 from pyplumber.mixer.aux_layout import base_composition, grid_cells, pvw_layouts
 from pyplumber.mixer.cli import _define_scenes
-from pyplumber.mixer.tools import layouts, make_config
+from pyplumber.mixer.tools import make_config
 from test_audio_routing import _api
 from test_graph import CONFIG
 
@@ -22,17 +22,11 @@ def _show(**extra):
                                "renditions": [{"id": "record", "target": "program.ts"}]})
 
 
-@pytest.mark.parametrize("name", mixer_config.SCALE_FILTERS)
+@pytest.mark.parametrize("name", [*mixer_config.SCALE_FILTERS, None])
 def test_scene_item_filter_reaches_the_layer(name):
-    cfg = _show(filter=name)
-    assert cfg.scenes[0].items[0].filter == name
+    cfg = _show(**({"filter": name} if name else {}))
     layer = mixer_config.scene_layers(cfg, cfg.scenes[0])["cam"]
-    assert layer["filter"] == name and layer["samples"] == 4
-
-
-def test_scene_item_without_filter_keeps_its_layer():
-    layer = mixer_config.scene_layers(cfg := _show(), cfg.scenes[0])["cam"]
-    assert not {"filter", "samples"} & set(layer)
+    assert {k: layer[k] for k in ("filter", "samples") if k in layer} == ({"filter": name, "samples": 4} if name else {})
 
 
 @pytest.mark.parametrize("value", ["lanczos", "Auto", 1, True, None, ["auto"]])
@@ -70,15 +64,9 @@ def test_demo_grid_scenes_ask_for_auto_and_the_others_do_not():
     assert {scene["id"].rsplit("_", 1)[0] for scene in result} == set(LAYOUTS)
 
 
-def test_generic_grid_scenes_ask_for_area_and_fullscreen_does_not():
-    """tools/layouts.py grid pages, which the generic CLI and make_config.py both draw from."""
-    assert layouts.GRID_FILTER in mixer_config.SCALE_FILTERS
-    for scene in layouts.all_scenes(17):
-        assert scene.scale_filter == ("area" if scene.name.startswith("grid_") else ""), scene.name
-
-
 @pytest.mark.parametrize("input_count, routed", [(5, False), (17, True)])
 def test_generic_cli_grid_layers_are_area_filtered(input_count, routed):
+    """tools/layouts.py grid pages, which the generic CLI and make_config.py both draw from."""
     class Mixer:
         def __init__(self):
             self.scenes = {}

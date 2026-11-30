@@ -101,18 +101,9 @@ source the instance has room for at the rate, Setup refuses the pack and says so
   has one unit at 50 and 60 fps (T4, L4, and a desktop GPU, whose profile is scaled from one of
   them), Setup refuses the gallery at those rates and says so.
 
-The preset was measured with every key on and the format gallery on screen, on an RTX 5080 beside
-another show on the same GPU (2026-11-28):
-
-| rate | decode threads | alpha upload threads | GPU memory of the process | wipe cache |
-| --- | --- | --- | --- | --- |
-| 25 fps | 0.45 cores | 0.14 cores | 1.6 GB | 297 MiB: stinger, diagonal, panels |
-| 60 fps | 0.63 cores | 0.21 cores | 2.0 GB | 476 MiB: stinger, diagonal |
-
-At 60 fps each slow graphic uploaded 30 pictures a second and the ticker and the guest lower third
-60. No deadline was missed on the program or in a flattened scene. Drawing every graphic at 60 fps
-would decode 2.4 times the pictures of 25 fps. With the half rate, the decode threads (the
-cameras' included) took 1.4 times their 25 fps CPU time.
+With every key on and the format gallery on screen, the preset's graphics take about half a CPU
+core of decoding and a fifth of a core of uploads at 25 fps (0.6 and 0.2 at 60 fps), with no missed
+deadline on an RTX 5080: the half-rate slow graphics keep 60 fps near 1.4 times the 25 fps cost.
 
 ## What it shows
 
@@ -177,23 +168,13 @@ time), and a key that goes on does not restart its clip.
 
 ## Driving it
 
-- **Keys panel**: each key's button takes it on and off at its rate; **ALL** takes every key.
-  The combo key shows its items (L3, logo, LIVE, clock) as toggles. Each goes in and out while
-  the combo stays on air, and the change shows in the package scene layer too (one render).
-- **Live swap**: a key's source picker lists every alpha source and the flattened scenes. Pick
-  another one and the key switches on the next frame that source has; the **pack_spare** key is
-  there for that. The clean feed (Program clean) shows the upstream keys but none of these.
-- **Scene card** (**Scene** above the tiles, or **I**): a card at the selected scene's tile with
-  its label and description, then **Flatten** (a switch: the scene rendered once into one
-  transparent picture; locked on, naming the key, while a key uses it), **Used by** (the keys and
-  scenes that use it), **Contains** (its items, each with a kind icon: camera or video, source with
-  alpha, browser page, scene inline or flattened; one with an id can be removed) and **Add scene or
-  key** (another scene, or a source with alpha: a page, a clip, a key and fill, a flattened scene, at
-  full, lower third, ticker, a corner or a custom box, under an id, on or off). Every edit applies
-  live, on Program too, with nothing on air interrupted, and Setup keeps it for a restart: try
-  flattening `gfx_studio_wide` while `gfx_pip_inline` is on Program, or adding a page as a lower
-  third and fading it in with **Scene keys**. What the running show cannot take live is in the
-  lists, disabled, with the reason (a scene that would contain itself names the path); an edit the
-  mixer refuses shows its words. **?** on the card explains scene re-entry, the tile badges (INLINE,
-  FLAT, KEY) and the icons; a tile's tooltip explains its badges too.
-  Edits are kept across an Apply; an edit of a scene the new show does not have is dropped.
+The keys, their source pickers and the Scene card work as in any show
+([guide](../mixer/docs/guide.md)). With the pack:
+
+- The **pack_combo** key lists its items (L3, logo, LIVE, clock) as toggles; each goes in and out
+  while the combo stays on air, and the change shows in the package scene layer too (one render).
+- **pack_spare** is there for a live source swap: pick another alpha source or a flattened scene.
+  The clean feed (Program clean) shows the upstream keys but none of the downstream keys.
+- On the Scene card, try flattening `gfx_studio_wide` while `gfx_pip_inline` is on Program, or
+  adding a page as a lower third and fading it in with **Scene keys**. Edits are kept across an
+  Apply; an edit of a scene the new show does not have is dropped.

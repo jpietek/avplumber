@@ -2,7 +2,7 @@
 // the new source's frame or its deadline, an invisible key and a cut switch at once, two keys may
 // share an input, the subscriptions the keyer keeps are exactly the inputs some key names, and the
 // layer row a switch carries is drawn from the frame its input is, never before.
-//   g++ -std=c++17 -Isrc tests/mixer/test_key_slots.cpp -o /tmp/test_key_slots   (tests/mixer/test_dsk_slots.py runs it)
+//   g++ -std=c++17 -Isrc tests/mixer/test_key_slots.cpp -o /tmp/test_key_slots   (tests/mixer/test_items.py runs it)
 #include "mixer/primitives/key_slots.hpp"
 #include <cassert>
 #include <cstdio>

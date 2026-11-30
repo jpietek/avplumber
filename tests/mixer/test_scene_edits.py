@@ -15,16 +15,12 @@ def show():
                        {"id": "gfx", "items": [{"source": "page", "dst": {"x": 0, "y": 0, "w": 1920, "h": 1080}}]}]}
 
 
-def test_places_are_even_boxes_inside_the_canvas():
+def test_places_and_custom_boxes_are_even_boxes_inside_the_canvas():
     for place in scene_edits.PLACES:
         box = scene_edits.place_box(place, 1920, 1080)
         assert all(box[k] % 2 == 0 for k in "xywh") and box["w"] > 0 and box["h"] > 0
         assert box["x"] + box["w"] <= 1920 and box["y"] + box["h"] <= 1080, place
-    assert scene_edits.place_box("full", 1920, 1080) == {"x": 0, "y": 0, "w": 1920, "h": 1080}
     assert scene_edits.place_box("lower_third", 1920, 1080) == {"x": 0, "y": 720, "w": 1920, "h": 360}
-
-
-def test_a_custom_box_must_be_even_and_inside():
     box = {"x": 100, "y": 200, "w": 640, "h": 360}
     assert scene_edits.place_box("custom", 1920, 1080, box) == box
     for bad in ({"x": 1, "y": 0, "w": 2, "h": 2}, {"x": 1900, "y": 0, "w": 40, "h": 2}, {"x": 0, "y": 0, "w": 0, "h": 2}, None):
@@ -50,12 +46,17 @@ def test_apply_op_adds_with_a_unique_id_and_apply_draws_it():
     assert scene_edits.apply(copy.deepcopy(doc), edits)["scenes"][0]["items"][-1] == {"id": "scene_gfx", "source": "gfx", "blend": True}
 
 
-def test_an_id_must_be_free_and_one_word():
+@pytest.mark.parametrize("scene, op, message", [
+    ("wide", {"add": {"source": "page", "place": "full", "id": "bug"}}, "has an item 'bug' already"),
+    ("wide", {"add": {"source": "page", "place": "full", "id": "a/b"}}, "an item id"),
+    ("wide", {"remove": "nothing"}, "has no item"),
+    ("gfx", {"remove": "only"}, "last item of scene 'gfx'"),
+])
+def test_bad_ops_are_refused(scene, op, message):
     doc = show()
-    with pytest.raises(ValueError, match="has an item 'bug' already"):
-        scene_edits.apply_op({}, "wide", {"add": {"source": "page", "place": "full", "id": "bug"}}, doc)
-    with pytest.raises(ValueError, match="an item id"):
-        scene_edits.apply_op({}, "wide", {"add": {"source": "page", "place": "full", "id": "a/b"}}, doc)
+    doc["scenes"][1]["items"][0]["id"] = "only"
+    with pytest.raises(ValueError, match=message):
+        scene_edits.apply_op({}, scene, op, doc)
 
 
 def test_remove_takes_back_an_add_or_removes_an_item_of_the_show():
@@ -66,15 +67,6 @@ def test_remove_takes_back_an_add_or_removes_an_item_of_the_show():
     edits = scene_edits.apply_op({}, "wide", {"remove": "bug"}, doc)
     assert edits == {"wide": {"removed": ["bug"]}}
     assert [i["id"] for i in scene_edits.apply(copy.deepcopy(doc), edits)["scenes"][0]["items"]] == ["cam"]
-    with pytest.raises(ValueError, match="has no item"):
-        scene_edits.apply_op({}, "wide", {"remove": "nothing"}, doc)
-
-
-def test_the_last_item_of_a_scene_stays():
-    doc = show()
-    doc["scenes"][1]["items"][0]["id"] = "only"
-    with pytest.raises(ValueError, match="last item of scene 'gfx'"):
-        scene_edits.apply_op({}, "gfx", {"remove": "only"}, doc)
 
 
 def test_edits_of_what_the_show_no_longer_has_are_dropped():

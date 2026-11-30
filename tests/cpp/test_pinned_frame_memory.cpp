@@ -1,12 +1,5 @@
-// A device's page-locked memory (PinnedFrameMemory) on a real GPU, through the driver calls it makes:
-// - a decoder's pool is made ahead, at prepare(), and its frames are read from it;
-// - a closed decoder's blocks are kept: a reopened one takes them with no cuMemHostAlloc, and
-//   none is freed; reopened while a frame of the old one is still out, it gets blocks of its own;
-// - past the budget the frames come in libavcodec's buffers, whole;
-// - host_to_cuda's staged uploader takes its block from the same memory once pictures come
-//   pageable, gives it back once they come page-locked, and uploads every picture right while
-//   the block is not ready or the driver refuses one.
-// Needs a CUDA device and FFmpeg's FFV1 encoder; exits 77 without them.
+// PinnedFrameMemory on a real GPU, counting the driver calls it makes: decoder pools made ahead and
+// kept across a reopen, the budget, and host_to_cuda's staged uploader. Exits 77 without CUDA or FFV1.
 #include "cuda.hpp"
 #include "nodes/hwaccel/CudaPinnedUploader.hpp"
 #include "pinned_frame_memory.hpp"
@@ -98,9 +91,8 @@ struct Clip {
     }
 };
 
-// Decodes `clip` through a pool of `memory` and checks every picture. Returns how many were read
-// from page-locked blocks. `made_ahead`: blocks to wait for the memory to make after prepare(),
-// before the first packet. `last`: where the last frame is kept, out of the decoder.
+// Decodes and checks every picture; returns how many came from page-locked blocks. `made_ahead`: blocks
+// to wait for after prepare(); `last`: receives the last frame, kept out of the decoder.
 int decode(const Clip &clip, const std::shared_ptr<avp::PinnedFrameMemory> &memory, const std::shared_ptr<HWAccelDevice> &device,
            const char *name, int made_ahead, AVFrame *last = nullptr) {
     auto pool = std::make_shared<avp::PinnedFramePool>(memory, device, name, 4);
@@ -143,19 +135,28 @@ int decode(const Clip &clip, const std::shared_ptr<avp::PinnedFrameMemory> &memo
     return pinned;
 }
 
+// A device-to-host (`host`) or device-to-device copy of `rows` rows of `width` bytes.
+CUDA_MEMCPY2D copy2D(CUdeviceptr src, size_t src_pitch, void *dst, size_t dst_pitch, size_t width, size_t rows, bool host) {
+    CUDA_MEMCPY2D copy{};
+    copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+    copy.srcDevice = src;
+    copy.srcPitch = src_pitch;
+    copy.dstMemoryType = host ? CU_MEMORYTYPE_HOST : CU_MEMORYTYPE_DEVICE;
+    if (host) copy.dstHost = dst;
+    else copy.dstDevice = reinterpret_cast<CUdeviceptr>(dst);
+    copy.dstPitch = dst_pitch;
+    copy.WidthInBytes = width;
+    copy.Height = rows;
+    return copy;
+}
+
 // The staged picture is the frame: plane by plane, device to device.
 struct CopyConvert: DeviceConvert {
     void launch(CUstream stream, CUdeviceptr staged, const RawPictureLayout &layout, AVFrame *frame, CUdeviceptr) override {
         for (int i = 0; i < 4 && layout.row_bytes[i]; ++i) {
-            CUDA_MEMCPY2D copy{};
-            copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
-            copy.srcDevice = staged + CUdeviceptr(layout.plane_offset[i]);
-            copy.srcPitch = size_t(layout.row_bytes[i]);
-            copy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
-            copy.dstDevice = reinterpret_cast<CUdeviceptr>(frame->data[i]);
-            copy.dstPitch = size_t(frame->linesize[i]);
-            copy.WidthInBytes = size_t(layout.row_bytes[i]);
-            copy.Height = size_t(layout.rows[i]);
+            const CUDA_MEMCPY2D copy = copy2D(staged + CUdeviceptr(layout.plane_offset[i]), size_t(layout.row_bytes[i]),
+                                              frame->data[i], size_t(frame->linesize[i]), size_t(layout.row_bytes[i]),
+                                              size_t(layout.rows[i]), false);
             if (cuMemcpy2DAsync(&copy, stream) != CUDA_SUCCESS) throw Error("test conversion: cuMemcpy2DAsync");
         }
     }
@@ -180,15 +181,8 @@ void assertUploaded(CUcontext context, CudaPinnedUploader &uploader, uint8_t see
     const av::VideoFrame device = uploader.uploadPicture(host.raw(), page_locked);
     std::vector<uint8_t> back(size_t(kWidth) * 4 * kHeight);
     assert(cuCtxPushCurrent(context) == CUDA_SUCCESS);
-    CUDA_MEMCPY2D copy{};
-    copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
-    copy.srcDevice = reinterpret_cast<CUdeviceptr>(device.raw()->data[0]);
-    copy.srcPitch = size_t(device.raw()->linesize[0]);
-    copy.dstMemoryType = CU_MEMORYTYPE_HOST;
-    copy.dstHost = back.data();
-    copy.dstPitch = size_t(kWidth) * 4;
-    copy.WidthInBytes = size_t(kWidth) * 4;
-    copy.Height = kHeight;
+    const CUDA_MEMCPY2D copy = copy2D(reinterpret_cast<CUdeviceptr>(device.raw()->data[0]), size_t(device.raw()->linesize[0]),
+                                      back.data(), size_t(kWidth) * 4, size_t(kWidth) * 4, kHeight, true);
     assert(cuMemcpy2D(&copy) == CUDA_SUCCESS);
     CUcontext previous;
     cuCtxPopCurrent(&previous);
@@ -225,9 +219,8 @@ int main() {
         AVFrame *held = av_frame_alloc();
         assert(decode(clip, memory, device, "clip", 0, held) == kFrames);
         assert(allocs == made && frees == 0 && memory->bytes() == bytes);
-        // Reopened again while that decoder's last frame is still out: FFmpeg gives back none of
-        // its pool's blocks before that frame, so this one gets blocks of its own, made ahead
-        // (the spare ones it does not take short of its 4).
+        // Reopened while the old pool's last frame is out (FFmpeg returns none of its blocks before
+        // it): blocks of its own, made ahead, besides the spare ones.
         const int spare = int(memory->spareBytes() / (bytes / size_t(made)));
         assert(spare < 4);
         assert(decode(clip, memory, device, "clip", 4 - spare) == kFrames);
@@ -247,9 +240,8 @@ int main() {
     }
     CopyConvert convert;
     {
-        // The staged uploader's block is the memory's, asked for after kStagingSwitch pageable
-        // pictures in a row and given back after as many page-locked ones; pictures are right
-        // before it is ready and after.
+        // The uploader's block: asked for after kStagingSwitch pageable pictures, given back after as
+        // many page-locked ones; pictures are right before it is ready and after.
         auto memory = std::make_shared<avp::PinnedFrameMemory>();
         CudaPinnedUploader uploader(device, AV_PIX_FMT_BGRA, kWidth, kHeight, AV_PIX_FMT_BGRA, &convert, memory, "uploader");
         for (int n = 1; n < CudaPinnedUploader::kStagingSwitch; ++n) assertUploaded(context, uploader, uint8_t(n));

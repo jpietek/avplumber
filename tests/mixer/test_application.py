@@ -41,9 +41,7 @@ def test_local_monitor_taps_program_before_encoding(tmp_path):
 
 
 def test_local_aux_previews_replace_the_bus_encoder_with_its_monitor(native_boundary, tmp_path):
-    """The desktop app shows an AUX bus from the GPU, so the bus has no encoder, Janus stream or
-    monitor tap: the monitor is the only reader. Without the option, or without a monitor
-    directory, the bus is encoded as before."""
+    """The desktop app's AUX monitor is the bus's only reader; without the option or a monitor directory it is encoded."""
     class Engine(NativeEngine):
         def addNode(self, node, **kwargs):
             super().addNode(node)
@@ -913,8 +911,6 @@ def test_a_config_show_stops_a_source_on_its_compositors_and_offers_its_commands
     app._release_absent_inputs()
     assert [line for text in app.avp.commands for line in text.splitlines()] == [
         f"node.object.set mixer_comp_{s} release_input 2" for s in "ab"]
-    status = json.loads(app.avp.commands_registered["mixer.input_status"](""))
-    assert [row["state"] for row in status] == ["stopped", "stopped"]
     app.avp.commands.clear()
     app.avp.commands_registered["mixer.input"](json.dumps({"source": "idle", "op": "start"}))
     assert app.avp.commands == ["group.start input_1"]

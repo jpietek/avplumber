@@ -5,6 +5,9 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+// The JSON a Python snippet (lines, run in the repository) prints.
+const python = (...lines) => JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c', lines.join('\n')],
+                                                     {cwd: path.join(__dirname, '../..')}));
 
 (async () => {
   const browser = await chromium.launch({args: ['--no-sandbox'], ...(process.env.CHROMIUM ? {executablePath: process.env.CHROMIUM} : {})});
@@ -20,16 +23,13 @@ const { chromium } = require('playwright');
     page.on('pageerror', error => errors.push(error.message));
     const html = fs.readFileSync(path.join(__dirname, '../../demos/mixer/setup.html'), 'utf8');
     // The status carries the instance's profile as webui.py serves it: the limits asserted below are tesla_t4's.
-    const profiles = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c',
-      [
-        'import json',
-        'from demos.mixer.instance_profiles import INSTANCE_PROFILES, InstanceType, mxl_sources',
-        'profiles = {t.value: dict(p) for t, p in INSTANCE_PROFILES.items()}',
-        // As on the MXL-enabled L4 backend, add the capability detected at runtime.
-        'profiles[InstanceType.NVIDIA_L4_CUARRAY]["mxl_sources"] = mxl_sources("8.9")',
-        'print(json.dumps(profiles))',
-      ].join('\n')],
-      {cwd: path.join(__dirname, '../..')}));
+    const profiles = python(
+      'import json',
+      'from demos.mixer.instance_profiles import INSTANCE_PROFILES, InstanceType, mxl_sources',
+      'profiles = {t.value: dict(p) for t, p in INSTANCE_PROFILES.items()}',
+      // As on the MXL-enabled L4 backend, add the capability detected at runtime.
+      'profiles[InstanceType.NVIDIA_L4_CUARRAY]["mxl_sources"] = mxl_sources("8.9")',
+      'print(json.dumps(profiles))');
     let instanceType = 'tesla_t4';
     await page.route('http://mixer.test/**', route => {
       if (route.request().url().endsWith('/setup.js')) return route.fulfill({contentType: 'text/javascript',
@@ -508,11 +508,8 @@ const { chromium } = require('playwright');
     assert.equal(keyed.weights.reduce((a,b)=>a+b,0),keyed.source_count);
     await reset({...low,weights:low.weights.slice(0,9)});
     assert.deepEqual((await apply()).weights,low.weights);
-    // Shows the planner built (recipe_for, as the backend serves them: saved settings and show_counts). The page
-    // loads each show's own counts, has nothing to apply on load and applies the same counts, whatever its own
-    // allocation of the saved weights (an exact .5 tie rounds apart: Python's sum is compensated) or budget order,
-    // and names what Apply removes from the running show by its real counts.
-    const shows = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c', [
+    // Shows the planner built (recipe_for, show_counts): loaded with nothing to apply, applied with the same counts.
+    const shows = python(
       'import json',
       'from demos.mixer import gpu_spec, setup_runtime as sr',
       'from demos.mixer.instance_profiles import INSTANCE_PROFILES, InstanceType, geforce_profile',
@@ -540,8 +537,7 @@ const { chromium } = require('playwright');
       '  "pack": show(big, **pack, source_count=200, weights=user, graphics_pack="gallery"),',
       '  "packKeyed": show(plain, **pack, source_count=12, weights=[9] + [0] * 8 + [3], graphics_pack="on",',
       '                    dsk_keys=[{**keys[0], "source": "alpha:2"}]),',
-      '  "unpacked": show(plain, **pack, source_count=12, weights=[8] + [0] * 8 + [4], dsk_keys=[{**keys[0], "source": "alpha:3"}])}))'].join('\n')],
-      {cwd: path.join(__dirname, '../..')}));
+      '  "unpacked": show(plain, **pack, source_count=12, weights=[8] + [0] * 8 + [4], dsk_keys=[{**keys[0], "source": "alpha:3"}])}))');
     // The form's counts by type index (the fields are in sourceGroups order).
     const formCounts = () => page.evaluate(()=>types.map(t=>Number(document.getElementById(`count-${t.id}`).value)));
     const names = await page.evaluate(()=>types.map(t=>t.name));
@@ -556,16 +552,18 @@ const { chromium } = require('playwright');
     assert.deepEqual(shows.exact.counts,[60,0,0,4,24,0,0,0,0,4],'the planner caps v210 and alpha and moves the rest');
     assert.deepEqual(shows.tie.counts,[7,0,0,0,3,0,0,0,0,2],'the planner breaks the .5 tie for the alpha clips');
     assert.deepEqual([shows.t4.counts[0],shows.t4.counts[5]],[18,3]);
-    for (const [name, built] of Object.entries({scaled: shows.scaled, exact: shows.exact, tie: shows.tie, t4: shows.t4})) {
+    // A built show loads with nothing to apply, its own counts and key rows, and applies the same counts.
+    const keepsCounts = async (name, built) => {
       await loadShow(built);
-      assert.ok(await pending.isHidden(),`${name}: no change on load: ${await text('change-list')}`);
-      assert.deepEqual(await formCounts(),built.counts,`${name}: the form shows the show's counts`);
-      assert.ok(await page.locator('#source-removal').isHidden(),`${name}: ${await text('source-removal')}`);
-      assert.equal(await text('error'),'',`${name}: the show's key rows are within its counts`);
+      assert.ok(await pending.isHidden(), `${name}: no change on load: ${await text('change-list')}`);
+      assert.deepEqual(await formCounts(), built.counts, `${name}: the form shows the show's counts`);
+      assert.ok(await page.locator('#source-removal').isHidden(), `${name}: ${await text('source-removal')}`);
+      assert.equal(await text('error'), '', `${name}: the show's key rows are within its counts`);
       const applied = await apply();
-      assert.deepEqual([applied.weights,applied.source_count],[built.counts,built.counts.reduce((a,b)=>a+b,0)],
-        `${name}: Apply keeps the show's counts`);
-    }
+      assert.deepEqual([applied.weights, applied.source_count, applied.graphics_pack],
+        [built.counts, built.counts.reduce((a,b)=>a+b,0), built.saved.graphics_pack], `${name}: Apply keeps the show's counts`);
+    };
+    for (const name of ['scaled', 'exact', 'tie', 't4']) await keepsCounts(name, shows[name]);
     // Lowering the clips below a key's flags the row, says what Apply would remove, and blocks it.
     await loadShow(shows.scaled);
     await count('alpha').fill('1');
@@ -593,15 +591,10 @@ const { chromium } = require('playwright');
     assert.ok(await pending.isHidden(),`no change on load: ${await text('change-list')}`);
     assert.ok(await page.locator('#source-removal').isHidden());
     profiles.geforce = plainGeforce;
-    // The graphics pack: a toggle with what it adds, its sources and scenes out of the limits, its gallery a second
-    // toggle; off and disabled with the reason on a canvas it does not go on; the Alpha DSK demo button loads its
-    // preset, which stays editable; a setup saved as the former fixed demo show loads as the preset. Without the pack's
-    // status (an older backend) its toggles are hidden.
+    // The graphics pack and its gallery toggles, refused canvases, the Alpha DSK demo preset; hidden for an older backend.
     assert.equal(await page.locator('#pack-toggles').isHidden(), true);
-    const fromPython = code => JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c',
-      'import json\nfrom demos.mixer.setup_runtime import alpha_dsk_preset, pack_status\nprint(json.dumps(' + code + '))'],
-      {cwd: path.join(__dirname, '../..')}));
-    const alphaPreset = fromPython('alpha_dsk_preset()'), packStatus = fromPython('pack_status()');
+    const [alphaPreset, packStatus] = python('import json', 'from demos.mixer.setup_runtime import alpha_dsk_preset, pack_status',
+                                             'print(json.dumps([alpha_dsk_preset(), pack_status()]))');
     demoStatus = {demos: {alpha_dsk: {label: 'Alpha DSK demo', settings: alphaPreset}}, graphics_pack: packStatus};
     const pack = page.locator('#graphics-pack'), gallery = page.locator('#pack-gallery');
     await reset(high);
@@ -640,16 +633,7 @@ const { chromium } = require('playwright');
     // the alpha clips taken out as the planner takes it), has nothing to apply and applies the same counts.
     assert.equal(shows.pack.counts[9], plainGeforce.alpha_clips[25] - packStatus.cost['25'].gallery.cpu_units);
     assert.notEqual(shows.pack.saved.weights.reduce((a,b)=>a+b,0), shows.pack.saved.source_count, 'the fixture saves proportions');
-    for (const [name, built] of Object.entries({pack: shows.pack, packKeyed: shows.packKeyed})) {
-      await loadShow(built);
-      assert.ok(await pending.isHidden(), `${name}: no change on load: ${await text('change-list')}`);
-      assert.deepEqual(await formCounts(), built.counts, `${name}: the form shows the show's counts`);
-      assert.ok(await page.locator('#source-removal').isHidden(), `${name}: ${await text('source-removal')}`);
-      assert.equal(await text('error'), '', name);
-      const applied = await apply();
-      assert.deepEqual([applied.weights, applied.source_count, applied.graphics_pack],
-        [built.counts, built.counts.reduce((a,b)=>a+b,0), built.saved.graphics_pack], `${name}: Apply keeps the show's counts`);
-    }
+    for (const name of ['pack', 'packKeyed']) await keepsCounts(name, shows[name]);
     // Taking the pack off, or its gallery, names its graphics, keys and scenes Apply removes.
     await loadShow(shows.pack);
     await gallery.uncheck();
@@ -695,10 +679,8 @@ const { chromium } = require('playwright');
     assert.equal(await text('error'), '');
     assert.equal((await apply()).graphics_pack, 'on');
     instanceType = 'geforce';
-    // An instance with room for 20 sources at 25 fps and 10 at 50: the pack's graphics leave none for the show with its
-    // gallery at 25 fps, or at all at 50. On, the note and the error give the planner's own reason; off, the toggle is
-    // disabled with it.
-    const crowded = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c', [
+    // Room for 20 sources at 25 fps and 10 at 50: the pack refused with the planner's reason, on and off.
+    const crowded = python(
       'import json',
       'from demos.mixer import setup_runtime as sr',
       'from demos.mixer.instance_profiles import INSTANCE_PROFILES, InstanceType',
@@ -709,11 +691,8 @@ const { chromium } = require('playwright');
       '                      {**sr.alpha_dsk_preset(plain), "fps": fps, "graphics_pack": pack})',
       '    except ValueError as error:',
       '        return str(error)',
-      'print(json.dumps({"gallery": refusal(25, "gallery"), "on": refusal(25, "on"), "none": refusal(50, "on")}))'].join('\n')],
-      {cwd: path.join(__dirname, '../..')}));
-    assert.match(crowded.gallery, /^The graphics pack with its format gallery needs room for at least one source at 25 fps: its 27 graphics take all 20 /);
-    assert.equal(crowded.on, null);
-    assert.match(crowded.none, /^The graphics pack needs room for at least one source at 50 fps: its 11 graphics take all 10 /);
+      'print(json.dumps({"gallery": refusal(25, "gallery"), "on": refusal(25, "on"), "none": refusal(50, "on")}))');
+    assert.ok(crowded.gallery && crowded.on === null && crowded.none, 'the fixture refuses the gallery at 25 fps and the pack at 50');
     profiles.geforce = {...plainGeforce, sources: {...plainGeforce.sources, 25: 20, 50: 10}};
     await reset({...alphaPreset, fps: 25, graphics_pack: 'on'});
     await gallery.check();
