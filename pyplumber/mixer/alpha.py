@@ -34,6 +34,9 @@ from .inputs import ALPHA_CODEC_MAP
 # decoder has delivered nothing yet when a loop wraps, and these cover the refill. They are host
 # memory only (17 MB a 1080p 12-bit 4:4:4:4 frame); the upload is behind pacing.
 DECODE_AHEAD_MARGIN = 2
+# A clip's page-locked frames beyond its decoder's threads and the queue after it: the one its
+# pacing holds and the one host_to_cuda uploads.
+PINNED_IN_FLIGHT = 2
 
 log = logging.getLogger("mixer")
 
@@ -128,13 +131,18 @@ def decoder_params(source, cfg, cpus: Optional[int] = None, *, native: bool = Tr
 
     A clip on the *native* chain (not the fallback's filter graph) is decoded into page-locked
     memory, which the GPU reads itself: copying every picture to such memory first was a tenth of
-    a core for a 1080p25 ProRes 4444 clip. Not a still's one picture."""
+    a core for a 1080p25 ProRes 4444 clip. Not a still's one picture. Its blocks are made when the
+    decoder opens, as many as it has frames out at once: one a thread, the decoded frames queued
+    ahead (decoded_ahead) and PINNED_IN_FLIGHT more."""
     spec = source.alpha_spec
     threads = 1 if spec.still else mixer_config.alpha_decode_threads(source, cfg.sources, cpus or os.cpu_count() or 1)
+    options = {"threads": threads, "thread_type": "frame+slice"}
     pinned = native and not spec.still
+    blocks = threads + decoded_ahead(source, cfg, {"options": options}) + PINNED_IN_FLIGHT
+    budget = {"budget_mib": cfg.pinned_frames_budget_mib} if cfg.pinned_frames_budget_mib else {}
     # WebM's VP8/VP9 alpha is read by libvpx only (ALPHA_CODEC_MAP), unless the source names a decoder.
-    return {"hwaccel_only_for_codecs": [], "options": {"threads": threads, "thread_type": "frame+slice"},
-            **({"pinned_frames": True} if pinned else {}),
+    return {"hwaccel_only_for_codecs": [], "options": options,
+            **({"pinned_frames": {"blocks": blocks, "name": source.id, **budget}} if pinned else {}),
             **({"codec_map": ALPHA_CODEC_MAP} if spec.decoder == "auto" else {"codec": spec.decoder})}
 
 

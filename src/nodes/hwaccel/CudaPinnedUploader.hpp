@@ -15,13 +15,16 @@
 // into the frame there. The frames may carry extra bytes behind their planes for what the
 // conversion adds (an alpha layer's A and Ac planes, yuva_frame.hpp). A staged picture may also
 // be read from wherever its planes are (uploadPlanes): no CPU touches it at all when that is
-// page-locked memory of the device, as a decoder's frames are with avp::PinnedFrameMemory.
+// page-locked memory of the device, as a decoder's frames are with avp::PinnedFrameMemory
+// (uploadPicture). Its block is one of that memory's, asked for when a picture is first copied;
+// until the memory has it ready (or when its budget is spent) a picture is read from where it is.
 //
 // The sequence is the one FFmpeg's `hwupload_cuda=pinned=1` uses (deps/ffmpeg): copies run on a
 // private stream that first waits for work queued on the device's stream, and finish before the
 // frame is handed out.
 #include "../../cuda.hpp"
 #include "../../hwaccel.hpp"
+#include "../../pinned_frame_memory.hpp"
 #include "../../util.hpp"
 #include "raw_frame_index.hpp"
 
@@ -189,12 +192,16 @@ class CudaPinnedUploader {
     CUevent convert_from_ = nullptr, convert_to_ = nullptr;
     void *block_ = nullptr;
     size_t block_bytes_ = 0;
+    // Staged: where the block comes from, and what its log calls this uploader.
+    std::shared_ptr<avp::PinnedFrameMemory> memory_;
+    std::string name_;
+    bool wanted_ = false;
     // Packed or staged: the picture on the device, and what makes a frame of it there: the kernel
     // that unpacks a packed one, or the caller's conversion.
     CUdeviceptr staged_ = 0;
     DeviceConvert *convert_ = nullptr;
     size_t extra_bytes_ = 0;   // a frame's extra bytes, behind its planes
-    int64_t convert_us_ = 0;
+    int64_t convert_us_ = 0, copy_us_ = 0;
     CUmodule module_ = nullptr;
     CUfunction unpack_ = nullptr;
     int unpack_pixels_ = 0;   // pixels of a row one kernel block covers
@@ -211,7 +218,7 @@ class CudaPinnedUploader {
     void release() {
         if (cuda_ && cuCtxPushCurrent(cuda_->cuda_ctx) == CUDA_SUCCESS) {
             if (stream_) cuStreamSynchronize(stream_);
-            if (block_) cuMemFreeHost(block_);
+            if (block_ && !memory_) cuMemFreeHost(block_);
             if (staged_) cuMemFree(staged_);
             if (module_) cuModuleUnload(module_);
             for (CUevent event: {readers_done_, convert_from_, convert_to_})
@@ -221,6 +228,10 @@ class CudaPinnedUploader {
             cuCtxPopCurrent(&previous);
         }
         pool_.reset();
+        if (memory_) {
+            if (block_) memory_->give(this, static_cast<uint8_t *>(block_));
+            memory_->forget(this);
+        }
     }
 
 public:
@@ -243,11 +254,15 @@ public:
     }
     /// Staged: the block holds one picture of `staged_format`, planes as layout() says, and
     /// `convert` (which outlives this uploader) makes the `sw_format` frames of it on the device.
-    /// Each frame has `extra_frame_bytes` more behind its planes, handed to `convert`.
+    /// Each frame has `extra_frame_bytes` more behind its planes, handed to `convert`. The block is
+    /// one of `memory`'s (the device's), which its log calls `name`.
     CudaPinnedUploader(std::shared_ptr<HWAccelDevice> device, AVPixelFormat sw_format, int width, int height,
-                       AVPixelFormat staged_format, DeviceConvert *convert, size_t extra_frame_bytes = 0, int pool_frames = 0):
-        device_(std::move(device)), layout_(staged_format, width, height), convert_(convert), extra_bytes_(extra_frame_bytes) {
-        if (!convert_) throw Error("pinned upload: a staged picture needs its conversion");
+                       AVPixelFormat staged_format, DeviceConvert *convert, std::shared_ptr<avp::PinnedFrameMemory> memory,
+                       std::string name, size_t extra_frame_bytes = 0, int pool_frames = 0):
+        device_(std::move(device)), layout_(staged_format, width, height), memory_(std::move(memory)), name_(std::move(name)),
+        convert_(convert), extra_bytes_(extra_frame_bytes) {
+        if (!convert_ || !memory_) throw Error("pinned upload: a staged picture needs its conversion and the device's page-locked memory");
+        memory_->attach(device_);
         init(sw_format, width, height, false, 1, pool_frames, PackedPicture::None);
     }
     CudaPinnedUploader(const CudaPinnedUploader &) = delete;
@@ -267,8 +282,8 @@ private:
         std::string error;
         if (!failed(cuCtxPushCurrent(cuda_->cuda_ctx), "cuCtxPushCurrent", error)) {
             // The bundled dynamic-loader header omits CU_STREAM_NON_BLOCKING (0x1).
-            // A staged picture's block is made when one is first written (block()): a caller whose
-            // pictures are page-locked where they are never needs it.
+            // A staged picture's block is the memory's, taken when one is first copied
+            // (stagingBlock()): a caller whose pictures are page-locked where they are never needs it.
             if (!failed(cuStreamCreate(&stream_, 0x1), "cuStreamCreate", error) &&
                 !failed(cuEventCreate(&readers_done_, CU_EVENT_DISABLE_TIMING), "cuEventCreate", error) && !convert_)
                 allocateBlock(write_combined, error);
@@ -308,6 +323,15 @@ private:
         if (failed(cuMemHostAlloc(&block_, block_bytes_, write_combined ? CU_MEMHOSTALLOC_WRITECOMBINED : 0), "cuMemHostAlloc", error))
             error += " (" + std::to_string(block_bytes_) + " bytes of page-locked memory)";
     }
+    // Staged: the block, null until the memory has one ready (asked for on the first call).
+    uint8_t *stagingBlock() {
+        if (!block_) {
+            if (!wanted_) memory_->want(this, block_bytes_, 1, name_);
+            wanted_ = true;
+            block_ = memory_->take(this, block_bytes_);
+        }
+        return static_cast<uint8_t *>(block_);
+    }
 
     /// Planes of a picture in host memory, laid out as layout() but for their strides.
     struct HostPlanes {
@@ -344,6 +368,8 @@ private:
 public:
     /// Staged: how long the device took for the last picture's conversion, its transfer not counted.
     int64_t convertUs() const { return convert_us_; }
+    /// Staged: how long the CPU took to copy the last picture into the block, 0 when it was not.
+    int64_t copyUs() const { return copy_us_; }
 
     /// Device frames the pool has made so far.
     int framesAllocated() const { return pool_ ? pool_->allocated() : 0; }
@@ -351,15 +377,7 @@ public:
     /// Where a picture goes: `layout().frame_size` bytes, planes at `layout().plane_offset`.
     /// Free to write whenever upload() is not running.
     uint8_t *block(size_t picture = 0) {
-        if (!block_) {
-            std::string error;
-            if (!failed(cuCtxPushCurrent(cuda_->cuda_ctx), "cuCtxPushCurrent", error)) {
-                allocateBlock(false, error);
-                CUcontext previous;
-                cuCtxPopCurrent(&previous);
-            }
-            if (!error.empty()) throw Error("pinned upload: " + error);
-        }
+        if (!block_ && !stagingBlock()) throw Error("pinned upload: no page-locked memory for the picture's block");
         return static_cast<uint8_t *>(block_) + picture * size_t(layout_.frame_size);
     }
     const RawPictureLayout &layout() const { return layout_; }
@@ -396,6 +414,22 @@ public:
         if (!pool_->get(out)) throw Error(noFrame());
         fill(out, planes, nullptr);
         return out;
+    }
+    /// Staged: `picture` (of the staged format and size) as a CUDA frame. Read where it is when it
+    /// is `page_locked` (avp::PinnedFrameMemory tells); else copied into the block first, the one
+    /// CPU pass over it, or, while the memory has no block ready for it, read where it is all the
+    /// same: the driver then copies it through page-locked buffers of its own, slower but the same
+    /// frame.
+    av::VideoFrame uploadPicture(const AVFrame *picture, bool page_locked) {
+        copy_us_ = 0;
+        uint8_t *const block = page_locked ? nullptr : stagingBlock();
+        if (!block) return uploadPlanes(picture);
+        const auto started = std::chrono::steady_clock::now();
+        for (int i = 0; i < 4 && layout_.row_bytes[i]; ++i)
+            av_image_copy_plane(block + layout_.plane_offset[i], layout_.row_bytes[i], picture->data[i], picture->linesize[i],
+                                layout_.row_bytes[i], layout_.rows[i]);
+        copy_us_ = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
+        return upload();
     }
 
 private:

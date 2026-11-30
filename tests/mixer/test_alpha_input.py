@@ -2,6 +2,7 @@
 gets, what the settings say about alpha sources, and mixer.alpha / mixer.alpha_status."""
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -149,8 +150,11 @@ def test_decode_threads_are_shared_out_between_the_shows_cpu_decoders():
     params = alpha.decoder_params(many.source("alpha0"), many, cpus=16)
     # WebM's VP8/VP9 alpha is read by libvpx alone: the codec map unless the source names a decoder.
     # A clip is decoded into page-locked memory, which the GPU reads itself (host_to_cuda).
+    # Its blocks are made at open: two threads, four frames queued ahead and two in flight.
     assert params == {"hwaccel_only_for_codecs": [], "options": {"threads": 2, "thread_type": "frame+slice"},
-                      "pinned_frames": True, "codec_map": {"vp8": "libvpx", "vp9": "libvpx-vp9"}}
+                      "pinned_frames": {"blocks": 8, "name": "alpha0"}, "codec_map": {"vp8": "libvpx", "vp9": "libvpx-vp9"}}
+    budgeted = replace(many, pinned_frames_budget_mib=2048)
+    assert alpha.decoder_params(many.source("alpha0"), budgeted, cpus=16)["pinned_frames"]["budget_mib"] == 2048
     # Not on the fallback chain, whose filter graph reads the frames on the CPU, nor a still's one picture.
     assert "pinned_frames" not in alpha.decoder_params(many.source("alpha0"), many, cpus=16, native=False)
     assert "pinned_frames" not in alpha.decoder_params(many.source("alpha6"), many, cpus=16)

@@ -224,13 +224,22 @@ Recommended options for displaying live video:
     specified input stream codecs, useful because apparently setting
     `hw_device_ctx` in normally-software libavcodecs triggers frame
     corruption bugs
--   `pinned_frames` (bool, default `false`) - allocate software-decoded video frames in
+-   `pinned_frames` (bool or object, default `false`) - allocate software-decoded video frames in
     page-locked host memory of the CUDA device `hwaccel` names (whether or not that device
     decodes the stream), so that `host_to_cuda` hands them to the GPU without copying them.
     The frames are laid out as libavcodec's own and are ordinary memory to every other
     consumer; as many stay page-locked as are ever out at once. Hardware and paletted frames,
-    and decoders that take no caller's buffers, keep libavcodec's allocation. Needs a
-    `HAVE_CUDA=1` build.
+    and decoders that take no caller's buffers, keep libavcodec's allocation. An object is
+    `true` with settings: `blocks`, how many frames the decoder will have out at once, made
+    from the stream's parameters when the node is created, before its first frame; `name`, what
+    the log calls the decoder; `budget_mib`, the device's page-locked memory of all decoders and
+    uploaders together (default a quarter of the host's memory). The device's blocks are made
+    and freed by one thread, one at a time with a rest after each (each such driver call stalls
+    every kernel launch of the process for milliseconds), and a closed decoder's are kept for
+    half a minute for the next decoder of that layout (a restart's). A frame that finds no
+    block ready (the first ones while the blocks are made, or past the budget, which the log
+    says once by `name`) is decoded into libavcodec's buffers and copied. Needs a `HAVE_CUDA=1`
+    build.
 -   `options` (dictionary) - optional, options passed to libavcodec. For NVDEC CUarray output
     (`pixel_format` `cuarray` with `hwaccel_flags` `unsafe_output`) the decoded frames are the
     decoder's own fixed pool of surfaces, sized by the codec plus `extra_hw_frames`; the node
