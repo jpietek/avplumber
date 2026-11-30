@@ -648,6 +648,7 @@ class MixerConfig:
     raw_pool_frames: Optional[int] = None        # canvas.raw_pool_frames: device frames per direct/resident raw or native MXL source
     decoder_pool_budget_mib: Optional[int] = None  # canvas.decoder_pool_budget_mib: all CUarray decoder pools together
     decoder_park_limit: Optional[int] = None       # canvas.decoder_park_limit: closed CUarray decoders kept, not destroyed
+    pinned_frames_budget_mib: Optional[int] = None  # canvas.pinned_frames_budget_mib: page-locked memory of alpha clips' decoders
     out_color: Color = Color()     # canvas color contract; renditions convert from it and signal it (VUI)
     wipe_color: str = ""          # optional explicit override for all alpha wipe clips
     aux_buses: Tuple[AuxBusConfig, ...] = ()
@@ -1219,6 +1220,7 @@ def parse(doc: Dict[str, Any], *, slots: Optional[Tuple[FlattenSlot, ...]] = Non
     decoded_frames_ahead = _optional_canvas_count(canvas, "decoded_frames_ahead", 1, "frames")
     decoder_pool_budget_mib = _optional_canvas_count(canvas, "decoder_pool_budget_mib", 1, "MiB")
     decoder_park_limit = _optional_canvas_count(canvas, "decoder_park_limit", 1, "decoders")
+    pinned_frames_budget_mib = _optional_canvas_count(canvas, "pinned_frames_budget_mib", 1, "MiB")
     input_poll_ms = _optional_canvas_count(canvas, "input_poll_ms", 0, "milliseconds")
     aux_input_poll_ms = _optional_canvas_count(canvas, "aux_input_poll_ms", 0, "milliseconds")
     try:
@@ -1300,7 +1302,8 @@ def parse(doc: Dict[str, Any], *, slots: Optional[Tuple[FlattenSlot, ...]] = Non
                        latency_ms=latency_ms, input_poll_ms=input_poll_ms, aux_input_poll_ms=aux_input_poll_ms,
                        source_fan_out=source_fan_out, decoded_frames_ahead=decoded_frames_ahead,
                        raw_pool_frames=raw_pool_frames, decoder_pool_budget_mib=decoder_pool_budget_mib,
-                       decoder_park_limit=decoder_park_limit, out_color=out_color, flattened=flattened,
+                       decoder_park_limit=decoder_park_limit, pinned_frames_budget_mib=pinned_frames_budget_mib,
+                       out_color=out_color, flattened=flattened,
                        scene_max_depth=scene_max_depth, wipe_color=wipe_color, flatten_slots=flatten_slots,
                        document=copy.deepcopy(doc),
                        **_parse_control(doc.get("control", {}), wipes))

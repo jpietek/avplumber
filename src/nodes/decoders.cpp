@@ -940,14 +940,19 @@ public:
                                  cpar.codec_id != AV_CODEC_ID_RAWVIDEO;
         // pinned_frames: software frames in page-locked host memory of the hwaccel's device, which
         // a consumer (host_to_cuda) then hands to the GPU without copying them. The device is named
-        // by `hwaccel` whether or not it decodes this codec.
+        // by `hwaccel` whether or not it decodes this codec. true, or {"blocks", "budget_mib", "name"}.
         FrameBuffers frame_buffers;
-        if (params.value("pinned_frames", false)) {
+        const Parameters pinned = params.value("pinned_frames", Parameters(false));
+        if (pinned.is_object() || (pinned.is_boolean() && pinned.get<bool>())) {
 #if defined(HAVE_CUDA) && HAVE_CUDA
             if (!params.count("hwaccel")) throw Error("decoder: pinned_frames needs hwaccel, the CUDA device that will read the frames");
             const std::string device = params["hwaccel"];
-            auto pool = std::make_shared<avp::PinnedFramePool>(InstanceSharedObjects<avp::PinnedFrameMemory>::get(nci.instance, device),
-                                                              InstanceSharedObjects<HWAccelDevice>::get(nci.instance, device));
+            const Parameters settings = pinned.is_object() ? pinned : Parameters::object();
+            auto memory = InstanceSharedObjects<avp::PinnedFrameMemory>::get(nci.instance, device);
+            if (settings.count("budget_mib")) memory->setBudget(settings["budget_mib"].get<size_t>() << 20);
+            auto pool = std::make_shared<avp::PinnedFramePool>(memory, InstanceSharedObjects<HWAccelDevice>::get(nci.instance, device),
+                                                              settings.value("name", in_codec + " decoder"), settings.value("blocks", 0));
+            pool->prepare(&cpar);
             frame_buffers = [pool](AVCodecContext *cc, AVFrame *frame, int flags) { return pool->getBuffer(cc, frame, flags); };
 #else
             throw Error("decoder: pinned_frames needs a HAVE_CUDA=1 build");

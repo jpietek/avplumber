@@ -19,9 +19,10 @@ extern "C" {
 // (dec_video's `pinned_frames`) is read by the device where it is: this node's thread then only
 // queues the work and sleeps until it is done. Any other frame is copied once into page-locked
 // memory first, the one CPU pass over the picture (about 4 ms of a core for a 1080p yuva444p12le one).
-// When the device has no page-locked memory left for that copy (the moment a decoder's frames
-// come in libavcodec's own buffers for want of it), the device reads the frame where it is, through
-// the driver's own copy: slower, but the source goes on.
+// That memory is a block of the device's avp::PinnedFrameMemory; until it has one ready for this
+// node (the first frames, or its budget spent, or the device out of page-locked memory: the moment
+// a decoder's frames come in libavcodec's own buffers for want of it), the device reads the frame
+// where it is, through the driver's own copy: slower, but the source goes on.
 //
 // `storage` bgra (the default) makes 8-bit packed RGB, what the compositor's packed path draws;
 // yuva the canvas's own Y'CbCr (`canvas_format`, `canvas_color`) with an alpha plane and a chroma
@@ -49,7 +50,7 @@ protected:
     // The uploader launches the converter until it is gone: declared after it, so destroyed first.
     std::unique_ptr<AlphaConverter> converter_;
     std::unique_ptr<CudaPinnedUploader> uploader_;
-    std::shared_ptr<avp::PinnedFrameMemory> pinned_;   // the device's page-locked decoder frames
+    std::shared_ptr<avp::PinnedFrameMemory> pinned_;   // the device's page-locked memory: decoder frames, the uploader's block
     AVPixelFormat format_ = AV_PIX_FMT_NONE;
     int width_ = 0, height_ = 0;
     bool interlaced_ = false;
@@ -63,7 +64,7 @@ protected:
         if (const std::string problem = avp::mixer::alphaFormatProblem(format, who_); !problem.empty()) throw Error(problem);
         converter_ = std::make_unique<AlphaConverter>(hwaccel_, format, width, height, storage_.format, storage_.canvas, interlaced);
         uploader_ = std::make_unique<CudaPinnedUploader>(hwaccel_, storage_.format, width, height, format, converter_.get(),
-                                                         converter_->extraFrameBytes());
+                                                         pinned_, who_, converter_->extraFrameBytes());
         format_ = format;
         width_ = width;
         height_ = height;
