@@ -23,6 +23,7 @@ from .backend import mixer_backend
 from .backends.cuda import RGBA_UPLOAD
 from .color import Color, TEN_BIT_FORMATS, default_codec, hdr_metadata, rendition_color, rendition_format
 from .config import FEEDS
+from .control import BlockingConnection, MixerControl
 from .audio_gain import AudioGainController, register_audio_gain_commands
 from .dmabuf_inputs import (BrowserStartupUnsettled, dmabuf_cuda_input_nodes, open_windows, paint_windows,
                             refresh_windows, rest_request, wait_for_sockets)
@@ -248,6 +249,15 @@ class MixerApplication:
     # inputs start, emptied again as soon as the router consumes them.
     _audio_preheat_drain: tuple[str, ...] = field(default=(), init=False, repr=False)
     optional_input_edges: tuple[str, ...] = ()
+    control_port: int = 0   # the engine's control server (MixerOptions.remote_control_port); 0: none
+
+    def control(self) -> MixerControl:
+        """The mixer's commands (MixerControl) from this process. The engine runs a command given to it
+        in-process (executeCommandsFromString) without handing back its reply, so these go to its own
+        control server on loopback, as a remote controller's do: one path for every command."""
+        if not self.control_port:
+            raise RuntimeError("MixerApplication.control() needs the control server: set remote_control_port")
+        return MixerControl(BlockingConnection("127.0.0.1", self.control_port).command, MIXER_NAME)
 
     def _check_startup(self) -> None:
         if self._startup_error:
@@ -1014,7 +1024,8 @@ def _application(avp, mixer, options: MixerOptions, input_edges, listener, **ext
         rtcp_feedback_listener=listener, preheat_timeout_sec=options.preheat_timeout_sec,
         wipe_file=options.wipe_file, dmabuf_rest=options.dmabuf_rest, wipe_cache_mb=options.wipe_cache_mb,
         cut_latency_encoder=options.cut_latency_encoder, prewarm_cut_scenes=options.prewarm_cut_scenes,
-        start_stable_sec=options.start_stable_sec, start_stable_timeout_sec=options.start_stable_timeout_sec, **extra)
+        start_stable_sec=options.start_stable_sec, start_stable_timeout_sec=options.start_stable_timeout_sec,
+        control_port=options.remote_control_port, **extra)
 
 
 def build_application(cfg: mixer_config.MixerConfig, options: MixerOptions | None = None, *,
@@ -1399,6 +1410,10 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     from .live_scenes import LiveScenes, register_live_scene_commands
     live = LiveScenes(avp, mixer, cfg, items=items, aux=list(aux or ()), keyer=keyer, on_commit=committed)
     register_live_scene_commands(avp, live)
+    from .input_slots import InputSlots, register_input_commands
+    register_input_commands(avp, InputSlots(
+        avp, cfg, program=[mixer._n("comp_a"), mixer._n("comp_b")], program_inputs=compositor_inputs,
+        aux=[bus.node_name for bus in aux or ()], flatten_nodes=lambda: _flatten_nodes(mixer), external=list(external)))
     # The debug overlay of scene items with "debug": true, switched while the show runs:
     # mixer.debug_overlay {"enabled": bool, "output": "program" | <aux bus id>} (every output when
     # none is named); without "enabled" it only reports. Off, a compositor reads one flag a frame.
