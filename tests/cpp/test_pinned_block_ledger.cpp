@@ -1,8 +1,8 @@
-// PinnedBlockLedger, the bookkeeping of a device's page-locked blocks, with made-up blocks and a
-// made-up clock: no GPU.
+// PinnedBlockLedger with made-up blocks and a made-up clock: no GPU.
 #include "pinned_block_ledger.hpp"
 
 #include <cassert>
+#include <utility>
 #include <vector>
 
 using avp::PinnedBlockLedger;
@@ -45,15 +45,12 @@ int main() {
     assert(keep(ledger) == 3 && ledger.bytes() == 3 * kBlock && ledger.spareBytes() == 3 * kBlock);
     uint8_t *taken[5];
     for (int i = 0; i < 3; ++i) assert((taken[i] = ledger.take(&decoder, kBlock)) && ledger.holds(taken[i]));
-    // It turns out to want more: none ready (the frame is copied), one more made, not three.
-    assert(!ledger.take(&decoder, kBlock));
-    assert(!ledger.take(&decoder, kBlock));
-    assert(keep(ledger) == 1);
+    // Wanting more: none ready (the frame is copied), then one more made, however many takes failed.
+    assert(!ledger.take(&decoder, kBlock) && !ledger.take(&decoder, kBlock) && keep(ledger) == 1);
     assert((taken[3] = ledger.take(&decoder, kBlock)));
     assert(!ledger.take(&decoder, kBlock) && keep(ledger) == 1 && (taken[4] = ledger.take(&decoder, kBlock)));
 
-    // Closed: its blocks come back spare, nothing is freed, and the restarted decoder of the
-    // same layout takes them all with no block made.
+    // Closed: its blocks come back spare; a restarted decoder of that layout takes them, none made.
     ledger.forget(&decoder);
     for (uint8_t *block: taken) ledger.give(&decoder, block, now);
     assert(ledger.spareBytes() == 5 * kBlock);
@@ -71,9 +68,8 @@ int main() {
     assert(ledger.next(now).kind == Chore::Trim && ledger.bytes() == 4 * kBlock);
     assert(keep(ledger, &trimmed) == 0 && trimmed == 4 && ledger.bytes() == 0);
 
-    // Reopened while the old decoder's frames are still out (FFmpeg gives back none of a pool's
-    // blocks before its last): the new one gets blocks of its own instead of copying every frame
-    // meanwhile, and the old ones, back at last, are spare and freed after the linger.
+    // Reopened while the old pool's frames are out: blocks of its own; the old ones, back at last,
+    // are freed after the linger.
     int old = 0, reopened = 0;
     ledger.want(&old, kBlock, 2, "clip");
     assert(keep(ledger) == 2);
@@ -93,9 +89,7 @@ int main() {
     now += 30s;
     assert(keep(ledger) == 0 && ledger.bytes() == 0);
 
-    // A budget: blocks of another size are not made past it, spare blocks nobody wants are freed
-    // at once to make room, and the owner is named once it is short (not while a block of its
-    // size lies spare for it).
+    // A budget: nothing made past it, unwanted spare blocks freed at once for room, a short owner named once.
     ledger.setBudget(4 * kBlock);
     ledger.want(&uploader, kBlock, 2, "uploader");
     assert(keep(ledger) == 2);
@@ -115,8 +109,7 @@ int main() {
     assert(keep(ledger, nullptr, &named) == 1 && named.empty());
     assert(ledger.take(&other, kOther) && !ledger.take(&other, kOther));   // now it wants a third
     assert(keep(ledger, nullptr, &named) == 0 && named == std::vector<std::string>{"big clip"});
-    // Another owner of that size while a block of it lies spare: nobody is named, there is one
-    // to take; once it is taken, the owner still short is.
+    // Nobody is named while a block of the size lies spare; once taken, the owner still short is.
     int second = 0;
     ledger.give(&other, first, now);
     ledger.want(&second, kOther, 2, "second clip");
@@ -133,17 +126,11 @@ int main() {
     now += 1s;
     assert(ledger.next(now).kind == Chore::Grow);
 
-    // Budgets owners ask for: the device's, whichever opens first. The first replaces the
-    // default, later ones only raise it, 0 (no limit) above all.
+    // Asked budgets: the first replaces the default, later ones only raise it, 0 (no limit) above all.
     PinnedBlockLedger asked(10000, 30s);
-    asked.askBudget(2000);
-    assert(asked.budget() == 2000);
-    asked.askBudget(1000);
-    assert(asked.budget() == 2000);
-    asked.askBudget(3000);
-    assert(asked.budget() == 3000);
-    asked.askBudget(0);
-    asked.askBudget(5000);
-    assert(asked.budget() == 0);
+    for (auto [ask, budget] : {std::pair<size_t, size_t>{2000, 2000}, {1000, 2000}, {3000, 3000}, {0, 0}, {5000, 0}}) {
+        asked.askBudget(ask);
+        assert(asked.budget() == budget);
+    }
     return 0;
 }
