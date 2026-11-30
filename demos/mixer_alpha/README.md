@@ -38,10 +38,7 @@ python3 -m pyplumber.mixer.cli --config <path>/mixer.demo.json --remote-control-
 
 Any recipe takes the pack with `"graphics_pack": {"gallery": true | false}`
 ([recipe fields](../mixer/docs/recipe.md)). `"generation": {"short": true}` writes quarter-length
-loops for a quick check. On an NVIDIA host, `tests/cuda/smoke_alpha_demo.py <media dir> [--fps 60]
-[--full]` runs the preset with every key on: it cuts to each scene, checks that each graphic
-uploads at the rate it was drawn at, plays the stinger wipe, and saves the keyed program of each
-scene as a PNG.
+loops for a quick check.
 
 ## Frame rates
 
@@ -105,7 +102,7 @@ source the instance has room for at the rate, Setup refuses the pack and says so
   them), Setup refuses the gallery at those rates and says so.
 
 The preset was measured with every key on and the format gallery on screen, on an RTX 5080 beside
-another show on the same GPU (2026-11-28, `smoke_alpha_demo.py --full`):
+another show on the same GPU (2026-11-28):
 
 | rate | decode threads | alpha upload threads | GPU memory of the process | wipe cache |
 | --- | --- | --- | --- | --- |

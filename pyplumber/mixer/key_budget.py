@@ -7,7 +7,7 @@ full-frame pages may not, and a 4K canvas is four times the work of 1080p.
 
     estimate = gpu_factor x (base x canvas Mpx + sum over keys (per_key + Mpx x c(kind) x scaled x filtered))
 
-The coefficients are milliseconds on the RTX 5080 (tests/cuda/bench_keyer.cu, doc/mixer.md), for
+The coefficients are milliseconds on the RTX 5080 (doc/mixer.md), for
 a key drawn whole: alpha occupancy (a key's transparent tiles are skipped) only makes it cheaper,
 so the estimate stays an upper bound. `gpu_factor` scales them to the GPU the show runs on; the
 default is an L4-class GPU until that is measured. Every key counts as on at once.

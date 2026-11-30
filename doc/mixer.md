@@ -264,17 +264,17 @@ from the unrounded blend it is at most 1.38 codes in luma and 1.18 in chroma
 (`tests/cuda/test_alpha_key_accuracy.cu`). That is the limit of a layer stored at canvas depth, not of
 the arithmetic: the layer's colour, its alpha and the canvas are each rounded once (0.5 code, up to
 0.43 in luma and 0.22 in chroma, and 0.5), so the test's bound is 1.45 and 1.25 codes; `bgra` on
-NV12 has the same structure. On the 5080 at 1080p (`bench_keyer.cu`, storage rows) a 1:1 key costs
+NV12 has the same structure. On the 5080 at 1080p (storage rows) a 1:1 key costs
 less as `yuva` (P010 0.027 against 0.037 ms, P210 0.033 against 0.042). Beside a layer under a filter
 (an area PiP, a multiview cell) or scaled itself, an alpha layer takes `composite_planes_yuva_filter`:
 the lower third cut to its box over an area PiP costs P010 0.048 against 0.042 ms as `bgra`
 (`composite_planes_filter`), P210 0.059 against 0.052, where the flatten pair it replaces cost 0.067
 and 0.083; a full-canvas clip keyed with its occupancy, and a key scaled under `area`, cost less than
-as `bgra` (`bench_canvas_keys.cu`, cases b, e and f below). A turned key, or a key in a table with a
+as `bgra` (cases b, e and f below). A turned key, or a key in a table with a
 turned layer or a packed layer under a filter, takes the flatten pair: a turned lower third costs P010 0.067 against 0.054 ms as `bgra`, P210 0.081
 against 0.064 (case g); `canvas.alpha_layer: "bgra"` keeps the packed entries for a 10-bit show that
 prefers that cost to the accuracy. Converting a source frame into `yuva` costs about 12 us more than
-into `bgra` (`bench_alpha_convert.cu`, a 1080p ProRes 4444 frame: 37 against 25 us opaque, 32
+into `bgra` (a 1080p ProRes 4444 frame: 37 against 25 us opaque, 32
 against 17 us for a graphic in a mostly transparent frame, whose transparent pixels skip their
 arithmetic). For a PQ or HLG canvas the conversion takes the transfer's arithmetic per pixel (P010
 PQ 142 us, P210 HLG 110 us opaque; 83 and 57 us for the graphic) in an entry of its own,
@@ -1024,7 +1024,7 @@ The lead is host time. The keyer never waits for a key, so when the host wakes t
 thread later than the lead, that program frame is keyed with the flattened frame before: one
 repeated frame of the key, not a lasting delay. A loaded GPU does not do this: the flatten node
 hands its frame on before the GPU has drawn it, and the consumer orders its draw after it.
-`tests/mixer/check_flatten_latency.py` checks, tick for tick, the member frames the flatten node
+A host check compared, tick for tick, the member frames the flatten node
 and a slot drawing the same items picked, that the keyer keyed every program frame with the
 flattened frame of its own tick (`mixer_keyer`'s `sync_trace`, with `AVP_SYNC_TRACE=1`), and the
 same in the picture, with a clip whose frames carry their number. On an RTX 5080 host with 16
@@ -1051,7 +1051,7 @@ canvas cannot draw (a packed canvas, another format, a frame that lost its alpha
 out, counted (`yuva_unsupported` in the node's status) and logged: never drawn as an opaque box.
 That is `CudaRectDraw`'s rule. The compositor nodes refuse any YUV frame for a packed canvas
 before it: there the node fails with "input hw sw_format mismatch", for an alpha layer as for a
-camera. `tests/cuda/smoke_alpha_layer_guard.py` runs a show on each canvas format (NV12, NV16, P010,
+camera. A GPU check ran a show on each canvas format (NV12, NV16, P010,
 P210: the layer is drawn and nothing is counted), an NV12 show whose AUX bus composes on P010 (the
 layer is left out and counted, the cell is the cell without it bit for bit) and one whose bus is
 packed (refused).
@@ -1066,11 +1066,10 @@ tests compare each format with a float64 reference: an alpha layer within 0.5 co
 nearest code to the float64 blend of the source itself, at most 1.38 from the blend
 (`tests/cuda/test_alpha_key_accuracy.cu`; on 10-bit canvases with `yuva` storage, the `auto`
 default there). 10-bit canvases take exact taps only. The DSK and scene
-smokes take `--canvas` (`smoke_dsk_acceptance.py`, `smoke_scene_reentry.py`, `smoke_scene_keys.py`)
-and compare in the canvas's codes; the program rendition of a 4:2:2 canvas is encoded 4:2:0 as every
-rendition is (`rendition_format`), which `smoke_dsk_acceptance.py` checks on the RTP stream's SPS.
+GPU checks ran on each canvas and compared in the canvas's codes; the program rendition of a 4:2:2 canvas is encoded 4:2:0 as every
+rendition is (`rendition_format`), as the RTP stream's SPS showed.
 
-**Keys by canvas format.** `tests/cuda/bench_canvas_keys.cu` measures what the GPU does for the keys
+**Keys by canvas format.** A GPU benchmark measures what the GPU does for the keys
 of one tick at 1080p on each canvas (the conversion of every playing source from 8-bit RGBA, the
 occupancy reductions, a combo's flatten, the launches, by the entries the host picks) and compares
 the keyed canvas with the float64 blend of the sources themselves. With the storage
@@ -1103,7 +1102,7 @@ picture costs 13 % more, above); a dedicated affine entry for alpha layers measu
 the pair. Before `composite_planes_yuva_filter`, e and f took the pair too:
 P010 0.091 and 0.090 ms, P210 0.109 and 0.108, 11 to 21 % over `bgra`.
 
-The gate (`bench_canvas_keys.cu` and `test_alpha_key_accuracy.cu`, with `yuva` on every canvas and
+The gate (that benchmark and `test_alpha_key_accuracy.cu`, with `yuva` on every canvas and
 `bgra` on the 8-bit ones) counts the soft layers on each sample (0 < alpha < 1; an opaque layer
 restarts the count) and compares with the float64 reference R and its nearest code:
 
@@ -1139,7 +1138,7 @@ drawn: AUX and multiview cells follow Program. A compositor resolves the levels 
 opacity before a move or a zoom sees the layers; a named item moves exactly like an unnamed one.
 A downstream key's own on/off stays the keyer's.
 
-**What it costs.** `tests/cuda/bench_flatten.cu` on an RTX 5080 that also ran a desktop mixer
+**What it costs.** Measured on an RTX 5080 that also ran a desktop mixer
 (1080p; a ticker, a lower third and two corner bugs, packed RGBA, 17 % of the canvas; medians of
 1000 frames, one every 8 ms, the rows measured in turn):
 
@@ -1165,7 +1164,7 @@ A member that spans half the canvas or more (a full-frame clip or page that show
 is culled by the occupancy of its own alpha, as a large key is: `CudaRectDraw::drawFlatten` reduces
 it on every draw, and the launch then writes every tile, the ones nothing shows in as clear. Four
 such clips flatten in 0.070 ms with their reductions against 0.138 ms drawn over their whole frames
-(NV12; P210 0.073 to 0.079 against 0.127 to 0.151, `bench_canvas_keys.cu`), the same picture bit for
+(NV12; P210 0.073 to 0.079 against 0.127 to 0.151), the same picture bit for
 bit.
 
 The bench's p95 is the quietest of five runs: on a GPU other processes use, a frame that meets
@@ -1179,7 +1178,7 @@ a flattened key are therefore one launch each now, over the whole canvas, in whi
 reaches (the flatten) or only the program copy reaches (the key) returns at once
 (`AvpRectAlphaOut::keep`; the picture is the same byte for byte, `tests/cuda/test_rect_flatten.cu`).
 
-`tests/cuda/bench_combo.cu` measures the combo the DSK work is judged by, four alpha inputs that are
+A GPU benchmark measures the combo the DSK work is judged by, four alpha inputs that are
 not browser pages, each placed its own way: a full-frame clip cropped to a lower third, a
 full-frame clip scaled 6:1 into a corner with the area filter, a still at half size rotated 12
 degrees, and a key and fill pair cropped, moved and at 70 %; 37 % of the canvas. RTX 5080 beside a
@@ -1213,7 +1212,7 @@ scene is cheaper (two keys: 0.172 against 0.247 ms, three: 0.203 against 0.371 m
 that stand it is cheaper at the first (0.030 ms). So the break-even is the second use for a combo
 of playing clips with a costly member, and the first for one of stills or of unscaled graphics;
 flattening stays the operator's choice. The four browser-page graphics of the
-table above, drawn the same way (`bench_keyer.cu`, reference B): flatten 0.024 ms (0.034 per
+table above, drawn the same way (reference B): flatten 0.024 ms (0.034 per
 rectangle), key 0.028 ms (0.036), flatten + key 0.044 ms against 0.047 ms for the four as separate
 keys; P010 PQ 0.056, 0.028 and 0.078 ms against 0.096 ms.
 
@@ -1319,7 +1318,7 @@ is refused naming the estimate, one of four or fewer builds with a warning.
 | packed RGBA in device memory (NDI, an uploaded clip) | 0.027 |
 | an alpha layer (a flattened scene, a converted clip) | 0.030 |
 
-**Measured** (`tests/cuda/bench_keyer.cu`, 1080p, RTX 5080 shared with a running desktop mixer at
+**Measured** (1080p, RTX 5080 shared with a running desktop mixer at
 14-34 % utilisation; medians of five paced runs of 200 frames):
 
 | row (median ms) | NV12 SDR | P010 PQ |
@@ -1365,7 +1364,7 @@ the full pair the flatten alone cost more than the four separate keys.
 A combo's key pass is cheaper than separate keys because its graphics were converted to the
 canvas format once, in the flatten pass; on P010 PQ that conversion is most of the flatten's cost.
 Full-canvas clips are cheapest kept as separate keys with occupancy (0.075 ms against 0.092 as a
-combo); a combo of them pays off when it is used more than once a tick (`bench_flatten.cu`: N uses,
+combo); a combo of them pays off when it is used more than once a tick (measured: N uses,
 inline against flattened). L4 numbers are still to be measured; until then the budget assumes 3x.
 
 ## Scenes inside scenes
@@ -1402,7 +1401,7 @@ the videos are probed, when the layers are built. A show without scenes in scene
 JSON, composition revisions, pads and AUX layouts byte for byte.
 
 **Cost.** Inline, a child costs its layers in each compositor that draws the parent, the same as
-the items authored there (bit-identical pictures, `tests/cuda/smoke_scene_reentry.py`). Flattened,
+the items authored there (bit-identical pictures). Flattened,
 it costs one pass per frame plus a layer per use: see "Flattened scenes" for when that pays.
 
 **Not yet.** Flattened scenes inside flattened scenes, cutting a turned child layer at the parent's
@@ -1542,7 +1541,7 @@ their own ("Keyed"); the AUX cells showing them carry the first key's badge and 
 premultiplied BGRA textures, NDI with alpha and the fallback chain as packed RGBA, alpha clips,
 stills, sequences and key and fill pairs as packed BGRA or, with `canvas.alpha_layer: "yuva"` (by
 default on 10-bit canvases), as the alpha layer, and flattened scenes as the alpha layer. The kernel blends each kind in the
-canvas's own code space (`tests/cuda/smoke_scene_keys.py` keys each at 1:1 and half size through
+canvas's own code space (checked at 1:1 and half size through
 cut, fade, wipe and move). Setup's "Keyed scenes" (Scene mix) builds keyed scenes over one video
 background from every source with alpha, the pages or the alpha clips, with one to three keys
 named `key1`.. placed over the whole canvas or in the top corners.

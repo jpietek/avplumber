@@ -1046,7 +1046,7 @@ std::vector<RectViewport> CudaRectDraw::drawFlatten(CUstream stream, const std::
     }
     // One launch over the canvas draws every layer; the tiles no layer reaches it leaves, clear as
     // they are (AvpRectAlphaOut::keep). A launch per rectangle cost more: the device runs them
-    // one after another, each as long as its slowest tile (tests/cuda/bench_combo.cu). With more
+    // one after another, each as long as its slowest tile (doc/mixer.md). With more
     // to clear than a few rectangles, or with culled members, the one launch writes every tile instead.
     const bool write_all = culled || stale.size() > max_viewports_;
     if (write_all) stale.clear();

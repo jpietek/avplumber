@@ -278,8 +278,7 @@ def test_a_layout_without_a_reader_keeps_the_fallback_chain(path, pix_fmt, mode,
 
 
 def test_the_reader_families_by_name():
-    """alpha.is_native_layout names the formats of alpha_convert_table.h's families; tests/cuda/
-    smoke_alpha_upload.py holds it against the node itself."""
+    """alpha.is_native_layout names the formats of alpha_convert_table.h's families."""
     for name in ("rgba", "bgra", "argb", "abgr", "rgb0", "0bgr", "yuva444p12le", "yuva444p10le", "yuva420p", "yuva422p10be",
                  "yuv420p", "yuvj444p", "yuv422p16le", "uyvy422"):
         assert alpha.is_native_layout(name), name

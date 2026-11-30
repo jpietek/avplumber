@@ -1361,7 +1361,7 @@ extern "C" __global__ void __launch_bounds__(256) composite_planes_flatten_chrom
 // (graphics placed at their own size): the same alpha out without the filters and the transforms,
 // both planes in one launch. The pair above costs a combo of four packed graphics 0.057 ms at
 // 1080p NV12 (0.131 ms P010 PQ) on an RTX 5080, more than keying the four separately, which made
-// flattening them dearer than not (tests/cuda/bench_keyer.cu).
+// flattening them dearer than not (doc/mixer.md).
 extern "C" __global__ void __launch_bounds__(256) composite_planes_flatten_lean(AVP_COMPOSITE_ARGS) {
     if (blockIdx.z) composite_body<true, 2, true, true, true, 0, false, false, false, true, true>(AVP_COMPOSITE_PASS);
     else composite_body<true, 1, false, true, true, 0, false, false, false, true, true>(AVP_COMPOSITE_PASS);

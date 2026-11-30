@@ -165,7 +165,7 @@ INLINE void put8(const AvpAlphaTarget &T, int plane, int row, int index, int wid
 // PQ and HLG targets). ptxas compiles the whole kernel differently around the buffered pixels: an
 // SDR conversion is a fifth faster with them, a PQ or HLG one 9 to 14 % slower on a frame covered
 // everywhere, its transfer arithmetic then held across the buffer (RTX 5080, 1080p,
-// tests/cuda/bench_alpha_convert.cu). The fused form keeps HDR targets' worst case, a full-frame
+// doc/mixer.md). The fused form keeps HDR targets' worst case, a full-frame
 // clip, at its cost before the buffer, and gives up the buffer's gain on mostly transparent PQ
 // graphics (66 against 83 us). A test of the transfer inside one kernel costs both, so the host
 // picks the entry (alphaYuvaHdr).
