@@ -1,6 +1,4 @@
-"""Scenes drawn inline in other scenes (pyplumber/mixer/scene_refs.py): an item naming a scene whose
-flatten is off becomes that scene's layers, mapped through the item's placement, so that the
-picture is where the same scene flattened would put it."""
+"""Scenes drawn inline (pyplumber/mixer/scene_refs.py): the child's layers land where the child flattened would."""
 import math
 import random
 
@@ -32,8 +30,6 @@ def box(x, y, w, h):
     return {"x": x, "y": y, "w": w, "h": h}
 
 
-# --- the compositor's placement, repeated in Python ----------------------------------------------
-
 def test_place_is_the_compositors(cpp_test):
     """tests/mixer/place_sweep.cpp: the compositor's own place() over random cases."""
     rng = random.Random(7)
@@ -50,8 +46,6 @@ def test_place_is_the_compositors(cpp_test):
         expected = None if line == "none" else tuple(map(int, line.split()))
         assert (None if got is None else (*got[0].__dict__.values(), *got[1].__dict__.values())) == expected, case
 
-
-# --- where the child's layers land ----------------------------------------------------------------
 
 def test_a_child_without_a_box_is_drawn_where_it_was_authored_and_equals_its_items_drawn_directly():
     items = [{"id": "lt", "source": "a", "dst": box(32, 764, 400, 200)},
@@ -80,43 +74,24 @@ def test_the_natural_canvas_is_the_declared_size_or_the_items_bounds():
 
 
 def _corners(layer):
-    """Canvas position of each source corner (u, v) of a layer as the compositor draws it (a box
-    the crop fills, mirrored in it, then turned about the pivot)."""
+    """Canvas position of each source corner of a layer as the compositor draws it."""
     x, y, w, h = layer["dst_x"], layer["dst_y"], layer["dst_w"], layer["dst_h"]
     px, py = layer.get("pivot_x", x + w / 2), layer.get("pivot_y", y + h / 2)
-    out = []
-    for u, v in ((0, 0), (1, 0), (0, 1), (1, 1)):
-        cx = x + (1 - u if layer.get("flip_h") else u) * w
-        cy = y + (1 - v if layer.get("flip_v") else v) * h
-        out.append(scene_refs._rotate(cx, cy, px, py, layer.get("rotation_deg", 0.0)))
-    return out
+    return [scene_refs._rotate(x + (1 - u if layer.get("flip_h") else u) * w, y + (1 - v if layer.get("flip_v") else v) * h,
+                               px, py, layer.get("rotation_deg", 0.0)) for u, v in ((0, 0), (1, 0), (0, 1), (1, 1))]
 
 
-def _parent_map(item, frame, crop, dst):
-    """The float map of child-canvas points the parent item draws (the flattened child's picture)."""
-    sx, sy = dst.w / crop.w, dst.h / crop.h
-    px, py = item.get("pivot", (dst.x + dst.w / 2, dst.y + dst.h / 2))
-
-    def apply(p):
-        x, y = dst.x + (p[0] - (crop.x + frame.x)) * sx, dst.y + (p[1] - (crop.y + frame.y)) * sy
-        if item.get("flip_h"):
-            x = 2 * dst.x + dst.w - x
-        if item.get("flip_v"):
-            y = 2 * dst.y + dst.h - y
-        return scene_refs._rotate(x, y, px, py, item.get("rotation", 0.0))
-    return apply
+def _flips(rng, p):
+    return {flip: True for flip in ("flip_h", "flip_v") if rng.random() < p}
 
 
 @pytest.mark.parametrize("seed", range(6))
 def test_every_corner_lands_where_the_flattened_child_puts_it(seed):
-    """Random parents (scale, fit, flips, rotation about a pivot) of random children (boxes, flips,
-    rotations about pivots): each emitted layer's source corners within 0.75 px of the float
-    composition of both transforms (edges are rounded once, half a pixel)."""
+    """Random parents and children (fit, flips, rotations about pivots): corners within half a pixel per edge."""
     rng = random.Random(seed)
     for _ in range(25):
         children = []
-        for k in range(3):
-            # Turned about a pivot near its centre, a box stays inside the child's 800x400 canvas.
+        for k in range(3):   # turned about a pivot near its centre, a box stays inside the 800x400 child
             w, h = rng.randint(20, 110), rng.randint(20, 110)
             x, y = rng.randint(150, 650 - w), rng.randint(140, 260 - h)
             child = {"id": f"i{k}", "source": rng.choice(["a", "b"]), "fit": "stretch", "dst": box(x, y, w, h)}
@@ -124,40 +99,36 @@ def test_every_corner_lands_where_the_flattened_child_puts_it(seed):
                 child["rotation"] = rng.uniform(-180, 180)
                 if rng.random() < 0.5:
                     child["pivot"] = [x + w / 2 + rng.uniform(-30, 30), y + h / 2 + rng.uniform(-30, 30)]
-            for flip in ("flip_h", "flip_v"):
-                if rng.random() < 0.3:
-                    child[flip] = True
-            children.append(child)
+            children.append({**child, **_flips(rng, 0.3)})
         s = rng.uniform(0.3, 2.0)
-        item = {"id": "use", "source": "child", "dst": box(rng.randint(-100, 900), rng.randint(-100, 500),
-                                                            round(800 * s), round(400 * s)), "fit": "stretch"}
+        item = {"id": "use", "source": "child", "fit": "stretch",
+                "dst": box(rng.randint(-100, 900), rng.randint(-100, 500), round(800 * s), round(400 * s))}
         if rng.random() < 0.4:   # contain into a box of another shape
             item.update(fit="contain", dst=box(rng.randint(0, 900), rng.randint(0, 500), rng.randint(100, 1000), rng.randint(100, 600)))
         if rng.random() < 0.6:
             item["rotation"] = rng.uniform(-180, 180)
             if rng.random() < 0.5:
                 item["pivot"] = [rng.uniform(0, 1920), rng.uniform(0, 1080)]
-        for flip in ("flip_h", "flip_v"):
-            if rng.random() < 0.4:
-                item[flip] = True
+        item.update(_flips(rng, 0.4))
         cfg = show({"id": "pgm", "items": [FULL, item]}, {"id": "child", "size": [800, 400], "items": children})
-        frame = mixer_config.Rect(0, 0, 800, 400)
-        placed = scene_refs.place(800, 400, None, mixer_config.Rect(**item["dst"]), item["fit"] == "contain", 2, 2)
-        assert placed is not None
-        crop, dst = placed
-        parent = _parent_map(item, frame, crop, dst)
+        crop, dst = scene_refs.place(800, 400, None, mixer_config.Rect(**item["dst"]), item["fit"] == "contain", 2, 2)
+        sx, sy = dst.w / crop.w, dst.h / crop.h
+        px, py = item.get("pivot", (dst.x + dst.w / 2, dst.y + dst.h / 2))
+
+        def parent(p):   # the float map of the flattened child's picture
+            x, y = dst.x + (p[0] - crop.x) * sx, dst.y + (p[1] - crop.y) * sy
+            x, y = (2 * dst.x + dst.w - x if item.get("flip_h") else x), (2 * dst.y + dst.h - y if item.get("flip_v") else y)
+            return scene_refs._rotate(x, y, px, py, item.get("rotation", 0.0))
         emitted = list(layers(cfg, "pgm").values())[1:]
         assert len(emitted) == 3
-        skew = abs(dst.w / crop.w - dst.h / crop.h)   # whole-pixel boxes: never exactly even
         for child, layer in zip(children, emitted):
-            expected = [parent(p) for p in _corners({"dst_x": child["dst"]["x"], "dst_y": child["dst"]["y"],
-                                                      "dst_w": child["dst"]["w"], "dst_h": child["dst"]["h"],
-                                                      **({"rotation_deg": child["rotation"]} if "rotation" in child else {}),
-                                                      **({"pivot_x": child["pivot"][0], "pivot_y": child["pivot"][1]} if "pivot" in child else {}),
-                                                      **{f: True for f in ("flip_h", "flip_v") if child.get(f)}})]
-            # Half a pixel of rounding per edge, and what the parent's skew turns a corner by.
-            tolerance = 0.75 + skew * math.hypot(child["dst"]["w"] + 60, child["dst"]["h"] + 60)
-            for got, want in zip(_corners(layer), expected):
+            d = child["dst"]
+            authored = {"dst_x": d["x"], "dst_y": d["y"], "dst_w": d["w"], "dst_h": d["h"], "rotation_deg": child.get("rotation", 0.0),
+                        **({"pivot_x": child["pivot"][0], "pivot_y": child["pivot"][1]} if "pivot" in child else {}),
+                        **{f: True for f in ("flip_h", "flip_v") if child.get(f)}}
+            # Half a pixel of rounding per edge, and what the parent's skew (whole-pixel boxes) turns a corner by.
+            tolerance = 0.75 + abs(sx - sy) * math.hypot(d["w"] + 60, d["h"] + 60)
+            for got, want in zip(_corners(layer), map(parent, _corners(authored))):
                 assert math.dist(got, want) <= tolerance, (seed, item, child, layer)
 
 
@@ -166,9 +137,7 @@ def test_abutting_layers_still_abut_when_scaled(scale):
     halves = [{"source": "a", "fit": "stretch", "dst": box(0, 0, 400, 400)}, {"source": "b", "fit": "stretch", "dst": box(400, 0, 400, 400)}]
     item = {"source": "split", "fit": "stretch", "dst": box(101, 33, round(800 * scale), round(400 * scale))}
     cfg = show({"id": "pgm", "items": [FULL, item]}, {"id": "split", "size": [800, 400], "items": halves})
-    placed = scene_refs.place(800, 400, None, mixer_config.Rect(**item["dst"]), False, 2, 2)
-    assert placed is not None
-    _, dst = placed
+    _, dst = scene_refs.place(800, 400, None, mixer_config.Rect(**item["dst"]), False, 2, 2)
     left, right = list(layers(cfg, "pgm").values())[1:]
     assert left["dst_x"] + left["dst_w"] == right["dst_x"]
     assert (left["dst_x"], right["dst_x"] + right["dst_w"]) == (dst.x, dst.x + dst.w)
@@ -224,8 +193,6 @@ def test_what_layers_cannot_express_is_refused_naming_the_path_and_never_flatten
             mixer_config.scene_layers(cfg, scene)
 
 
-# --- control, opacity, filter, aliases --------------------------------------------------------------
-
 def test_named_items_on_the_way_down_each_keep_their_state():
     two = {"id": "two", "items": [{"id": "l", "source": "a", "dst": box(0, 0, 400, 200)},
                                   {"id": "r", "source": "b", "dst": box(400, 0, 300, 300), "on": False},
@@ -243,10 +210,8 @@ def test_named_items_on_the_way_down_each_keep_their_state():
     assert "fade_key" not in pgm["a#4"] and "off" not in pgm["a#4"]
     assert [layer["z"] for layer in pgm.values()] == list(range(7))
     assert cfg.alias_counts["a"] == 4 and cfg.alias_counts["b"] == 2
-
-
-def test_an_unnamed_item_off_draws_nothing_of_its_scene():
-    cfg = show({"id": "pgm", "items": [FULL, {"source": "c", "on": False}]}, {"id": "c", "items": [{"source": "a", "dst": box(0, 0, 4, 4)}]})
+    # An unnamed item off draws nothing of its scene.
+    cfg = show({"id": "pgm", "items": [FULL, {"source": "two", "on": False}]}, two)
     assert list(layers(cfg, "pgm")) == ["cam"]
 
 
