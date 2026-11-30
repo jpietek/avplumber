@@ -183,6 +183,7 @@
         },
         {
           "source": "page5",
+          "blend": false,
           "dst": {
             "x": 60,
             "y": 120,
@@ -228,6 +229,7 @@
         },
         {
           "source": "page5",
+          "blend": false,
           "dst": {
             "x": 60,
             "y": 120,
@@ -259,6 +261,7 @@
         },
         {
           "source": "page5",
+          "blend": false,
           "dst": {
             "x": 0,
             "y": 960,
@@ -280,6 +283,7 @@
       "items": [
         {
           "source": "page5",
+          "blend": false,
           "dst": {
             "x": 0,
             "y": 0,
@@ -290,6 +294,7 @@
         },
         {
           "source": "page5",
+          "blend": false,
           "dst": {
             "x": 540,
             "y": 0,
@@ -351,6 +356,7 @@
         },
         {
           "source": "page5",
+          "blend": false,
           "dst": {
             "x": 40,
             "y": 100,
