@@ -77,14 +77,6 @@ def test_the_last_item_of_a_scene_stays():
         scene_edits.apply_op({}, "gfx", {"remove": "only"}, doc)
 
 
-def test_legacy_nested_is_read_as_added():
-    doc = scene_edits.apply(show(), {"wide": {"nested": [{"id": "scene_gfx", "source": "gfx", "place": "pip_top_right"}]}})
-    assert doc["scenes"][0]["items"][-1]["id"] == "scene_gfx"
-    edits = scene_edits.apply_op({"wide": {"nested": [{"id": "scene_gfx", "source": "gfx", "place": "pip_top_right"}]}},
-                                 "wide", {"flatten": True}, doc)
-    assert edits == {"wide": {"flatten": True, "added": [{"id": "scene_gfx", "source": "gfx", "place": "pip_top_right"}]}}
-
-
 def test_edits_of_what_the_show_no_longer_has_are_dropped():
     doc = scene_edits.apply(show(), {"gone": {"flatten": True},
                                      "wide": {"added": [{"id": "x", "source": "gone", "place": "full"}]}})

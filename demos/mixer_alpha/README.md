@@ -85,8 +85,7 @@ volume:
 Preparing again finds the files and writes nothing. Switching back to a rate prepared before costs
 nothing either, because other rates of the same version stay. A new pack version
 (`PACK_VERSION` in [`graphics_pack/__init__.py`](../mixer/graphics_pack/__init__.py)) writes new
-folders. `prepare` removes the folders and stingers of other versions, and the former demo's
-`assets/alpha_demo_v1_*`.
+folders. `prepare` removes the folders and stingers of other versions.
 
 ## What it costs
 

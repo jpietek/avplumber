@@ -151,12 +151,12 @@ def test_formats_this_ffmpeg_cannot_write_are_left_out_never_mislabelled(tmp_pat
 def test_scene_edits_flatten_add_and_remove_and_a_cycle_names_its_path(tmp_path):
     doc, _, cfg = planned(tmp_path, scene_edits={
         "gfx_studio_wide": {"flatten": True},
-        "gfx_cam_full": {"nested": [{"id": "scene_gfx_package", "source": "gfx_package", "place": "pip_top_right"}]}})
+        "gfx_cam_full": {"added": [{"id": "scene_gfx_package", "source": "gfx_package", "place": "pip_top_right"}]}})
     assert next(s for s in cfg.scenes if s.id == "gfx_studio_wide").flatten
     assert scene(doc, "gfx_cam_full")["items"][-1]["source"] == "gfx_package"
     with pytest.raises(mixer_config.ConfigError,
                        match="cannot contain itself: gfx_studio_wide -> gfx_pip_inline -> gfx_studio_wide"):
-        planned(tmp_path, scene_edits={"gfx_studio_wide": {"nested": [{"id": "x", "source": "gfx_pip_inline", "place": "full"}]}})
+        planned(tmp_path, scene_edits={"gfx_studio_wide": {"added": [{"id": "x", "source": "gfx_pip_inline", "place": "full"}]}})
 
 
 class _Runtime(SetupRuntime):
@@ -481,7 +481,7 @@ def test_prepare_removes_the_media_of_other_pack_versions_only(tmp_path, monkeyp
     # Version 3: the 29.97 and 59.94 fps files of version 2 were drawn at 19001/317 fps.
     keep = [tmp_path / "assets" / f"graphics_pack_v3_{r}_full" for r in ("25fps", "59.94fps")]
     assert keep[1].name == media.folder_name(graphics_pack.PACK_VERSION, "60000/1001", False)
-    old = [tmp_path / "assets" / "graphics_pack_v1_25fps_full", tmp_path / "assets" / "alpha_demo_v1_full",
+    old = [tmp_path / "assets" / "graphics_pack_v1_25fps_full",
            tmp_path / "assets" / "graphics_pack_v2_59.94fps_short", tmp_path / "assets" / "graphics_pack_v2_29.97fps_full",
            tmp_path / "media_wipes" / "graphics_pack_v1_25fps_full_stinger_r2_prores4444.mov",
            tmp_path / "media_wipes" / "graphics_pack_v2_59.94fps_short_stinger_r2_prores4444.mov"]

@@ -11,9 +11,6 @@ Per scene id an edit holds:
   pixels, even). ``full`` puts a scene where it was authored, 1:1, and a source over the whole
   canvas. ``on`` is the item's state when the show starts (mixer.item switches it live).
 * ``removed``: ids of items the show's document gives the scene.
-
-Earlier recipes stored added scenes as ``nested`` ({"id", "source", "place"}); they are read as
-``added``.
 """
 from __future__ import annotations
 
@@ -36,7 +33,6 @@ PLACES = {
 }
 CUSTOM = "custom"
 FIELDS = ("flatten", "added", "removed")
-LEGACY_FIELDS = ("nested",)
 # An item id: one word of the control protocol, and never "/" (layer_fades keys are scene/item).
 ITEM_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
@@ -62,15 +58,15 @@ def place_box(place: str, width: int, height: int, box: Optional[Dict[str, Any]]
 
 
 def normalized(edit: Any, where: str) -> Dict[str, Any]:
-    """*edit* with legacy ``nested`` read as ``added``, checked for its shape (not against a show)."""
-    if not isinstance(edit, dict) or set(edit) - {*FIELDS, *LEGACY_FIELDS}:
+    """*edit* checked for its shape (not against a show)."""
+    if not isinstance(edit, dict) or set(edit) - set(FIELDS):
         raise ValueError(f"{where}: only {', '.join(FIELDS)}")
     out: Dict[str, Any] = {}
     if "flatten" in edit:
         if not isinstance(edit["flatten"], bool):
             raise ValueError(f"{where}.flatten must be true or false")
         out["flatten"] = edit["flatten"]
-    added = [*edit.get("added", []), *edit.get("nested", [])]
+    added = edit.get("added", [])
     for entry in added:
         if (not isinstance(entry, dict) or not isinstance(entry.get("source"), str) or
                 not isinstance(entry.get("id"), str) or not ITEM_ID.fullmatch(entry["id"]) or

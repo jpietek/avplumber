@@ -29,8 +29,6 @@ PACK_VERSION = 3   # 1: the files of the former alpha DSK demo, at 25 fps only; 
 PACK_WORKING_FORMATS = ("nv12", "nv16")   # SDR 8-bit canvases: alpha keys work on 4:2:0 and 4:2:2 alike
 # What one Setup "Alpha clip" unit (instance_profiles alpha_clips) decodes: 1080p at 25 fps.
 ALPHA_CLIP_PIXELS_PER_SECOND = 1920 * 1080 * 25
-# The former demo's media, before the pack's versioned folders: removed like an old version.
-LEGACY_FOLDERS = ("alpha_demo_v",)
 
 
 def supports(canvas: dict[str, Any]) -> str | None:
@@ -126,8 +124,7 @@ def stale(media_dir: Path) -> list[Path]:
     """The pack media of other versions in *media_dir*: folders under assets/ and stingers under
     media_wipes/. Other rates and lengths of this version stay, so switching back costs nothing."""
     current = f"{MEDIA_PREFIX}{PACK_VERSION}_"
-    found = [*(media_dir / "assets").glob(f"{MEDIA_PREFIX}*"), *(media_dir / "media_wipes").glob(f"{MEDIA_PREFIX}*"),
-             *(p for legacy in LEGACY_FOLDERS for p in (media_dir / "assets").glob(f"{legacy}*"))]
+    found = [*(media_dir / "assets").glob(f"{MEDIA_PREFIX}*"), *(media_dir / "media_wipes").glob(f"{MEDIA_PREFIX}*")]
     return sorted(p for p in found if not p.name.startswith(current))
 
 
