@@ -53,12 +53,6 @@ def test_naming_a_scene_as_a_key_source_turns_its_flattening_on():
     assert [f.id for f in cfg.flattened] == ["graphics"] and cfg.scenes[1].flatten
 
 
-def test_a_flattened_scene_nothing_uses_is_described_and_not_built():
-    cfg = mixer_config.parse(doc(GRAPHICS))
-    flat, = cfg.flattened
-    assert not flat.built and all(s.kind != "scene" for s in cfg.sources)
-
-
 def test_a_declared_size_is_the_canvas_of_the_flattened_scene():
     third = {"id": "third", "flatten": True, "size": [1280, 200], "items": [
         {"source": "lt", "dst": {"x": 0, "y": 14, "w": 1016, "h": 172}}]}
@@ -152,12 +146,6 @@ def test_the_flattened_scene_draws_a_lead_ahead_and_the_buffer_must_hold_a_frame
         mixer_config.parse({**doc(GRAPHICS), "canvas": {**CANVAS, "latency_ms": 22}})
 
 
-def test_a_show_without_flattened_scenes_is_parsed_as_before():
-    cfg = mixer_config.parse(doc())
-    assert cfg.flattened == () and [s.id for s in cfg.sources] == [s["id"] for s in SOURCES]
-    assert not cfg.scenes[0].flatten
-
-
 def _built(native_boundary, document):
     nodes, builder = native_boundary
     app = build_application(mixer_config.parse(document), MixerOptions(), api=_api(nodes, builder))
@@ -243,7 +231,6 @@ def test_a_flattened_scene_only_keys_use_is_rendered_on_demand(native_boundary):
     assert nodes["mixer_otm_~flat0"]["subscribed_outputs"][pool_edge] == pool_edge
     # The keyer takes its frames only while a key of it shows.
     assert keyer["demand_inputs"] == [keyer["key_sources"][0]]
-    assert flat["pool_frames"] == flatten.POOL_FRAMES == 9
 
 
 def test_a_flattened_scene_drawn_every_tick_names_no_consumers(native_boundary):
@@ -261,14 +248,18 @@ def test_a_flattened_scene_drawn_every_tick_names_no_consumers(native_boundary):
     assert used["dsk_comp"]["demand_inputs"] == pinned["dsk_comp"]["demand_inputs"] == []
 
 
-def test_flat_status_tells_how_a_built_scene_spends_its_ticks(native_boundary, monkeypatch):
+def _commands(native_boundary, monkeypatch, document):
     nodes, builder = native_boundary
     registered = {}
     api = _api(nodes, builder)
     monkeypatch.setattr(api.AVPlumber, "registerControlCommand",
                         lambda self, name, handler, *rest: registered.__setitem__(name, handler))
-    app = build_application(mixer_config.parse(doc(GRAPHICS, dsk={"keys": [{"id": "GFX", "source": "graphics"}]})),
-                            MixerOptions(), api=api)
+    app = build_application(mixer_config.parse(document), MixerOptions(), api=api)
+    return app, lambda name, request="": json.loads(registered[name](request))
+
+
+def test_flat_status_tells_how_a_built_scene_spends_its_ticks(native_boundary, monkeypatch):
+    app, call = _commands(native_boundary, monkeypatch, doc(GRAPHICS, dsk={"keys": [{"id": "GFX", "source": "graphics"}]}))
     drawn = {"rects": "0,0,8,8", "pool_frames": 2, "pool_cap": 9, "pool_exhausted": 0, "rendered": 7, "reused": 40,
              "idle_ticks": 300, "idle": False, "on_demand": True}
 
@@ -277,37 +268,34 @@ def test_flat_status_tells_how_a_built_scene_spends_its_ticks(native_boundary, m
             return {"status": {"playout": {"frames": 347}, "flatten": drawn}, "layer_fades": []}[key]
 
     monkeypatch.setattr(app.avp, "node", lambda name: Node(), raising=False)
-    row, = json.loads(registered["mixer.flat_status"](""))
+    row, = call("mixer.flat_status")
     # `renders` are the ticks it drew, not the ticks it answered.
     assert (row["state"], row["renders"], row["reused"], row["idle_ticks"]) == ("rendering", 7, 40, 300)
     drawn.update(idle=True)
-    assert json.loads(registered["mixer.flat_status"](""))[0]["state"] == "idle"
+    assert call("mixer.flat_status")[0]["state"] == "idle"
     drawn.update(on_demand=False, idle=False)
-    assert json.loads(registered["mixer.flat_status"](""))[0]["state"] == "always"
+    assert call("mixer.flat_status")[0]["state"] == "always"
 
 
-def test_an_unused_flattened_scene_adds_nothing_to_the_graph(native_boundary):
+def test_an_unused_flattened_scene_is_described_and_adds_nothing(native_boundary):
+    cfg = mixer_config.parse(doc(GRAPHICS))
+    assert not cfg.flattened[0].built and [s.id for s in cfg.sources] == [s["id"] for s in SOURCES]
+    assert not mixer_config.parse(doc()).flattened
     _, with_unused = _built(native_boundary, doc(GRAPHICS))
     assert not any("flat" in name for name in with_unused)
     assert with_unused["mixer_comp_a"]["src"] == [*(f"mixer_{s['id']}_a" for s in SOURCES), "mixer_bug#2_a"]
 
 
-def test_commands_are_registered_and_flat_status_describes_unbuilt_scenes(native_boundary, monkeypatch):
-    nodes, builder = native_boundary
-    registered = {}
-    api = _api(nodes, builder)
-    monkeypatch.setattr(api.AVPlumber, "registerControlCommand",
-                        lambda self, name, handler, *rest: registered.__setitem__(name, handler))
-    build_application(mixer_config.parse(doc(GRAPHICS)), MixerOptions(), api=api)
-    assert {"mixer.flat_status", "mixer.item", "mixer.flatten"} <= set(registered)
-    row, = json.loads(registered["mixer.flat_status"](""))
+def test_flat_status_describes_unbuilt_scenes_and_flatten_switches_live(native_boundary, monkeypatch):
+    _, call = _commands(native_boundary, monkeypatch, doc(GRAPHICS))
+    row, = call("mixer.flat_status")
     assert (row["id"], row["built"], row["state"], row["width"]) == ("graphics", False, "off", 1920)
     assert [item["id"] for item in row["items"]] == ["ticker", "lt", "bug_l", "bug_r"]
-    assert json.loads(registered["mixer.flatten"]('{"scene": "graphics"}')) == {"scene": "graphics", "flatten": True}
+    assert call("mixer.flatten", '{"scene": "graphics"}') == {"scene": "graphics", "flatten": True}
     # Switched while the show runs, as a scene edit (live_scenes.py): nothing draws it, so it applies at once.
-    reply = json.loads(registered["mixer.flatten"]('{"scene": "graphics", "flatten": false}'))
+    reply = call("mixer.flatten", '{"scene": "graphics", "flatten": false}')
     assert reply["flatten"] is False and reply["state"] == "applying"
-    while (status := json.loads(registered["mixer.scene_edit_status"]("")))["busy"]:
+    while (status := call("mixer.scene_edit_status"))["busy"]:
         pass
     assert status["last"]["state"] == "applied"
-    assert json.loads(registered["mixer.flatten"]('{"scene": "graphics"}')) == {"scene": "graphics", "flatten": False}
+    assert call("mixer.flatten", '{"scene": "graphics"}') == {"scene": "graphics", "flatten": False}

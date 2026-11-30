@@ -126,13 +126,19 @@ def scene_command(events, scene):
     return next((json.loads(e.split(" ", 3)[3]) for e in events if e.startswith(f"mixer.scene mixer {scene} ")), None)
 
 
-def test_adding_a_key_redefines_the_scene_and_recomposes_it_on_program(live):
-    avp = live()
-    status, events = edit(avp, scene="wide", add={"source": "lt", "place": "lower_third", "on": False})
+@pytest.mark.parametrize("key", ["lt", "page"])
+def test_adding_a_key_redefines_the_scene_and_recomposes_it_on_program(live, monkeypatch, key):
+    from pyplumber.mixer import application
+    monkeypatch.setattr(application, "open_windows", lambda url, windows: None)
+    monkeypatch.setattr(application, "wait_for_sockets", lambda paths, timeout: None)
+    page = {"id": "page", "kind": "browser", "color": "sdr", "url": "https://example.org/lt", "width": 1920, "height": 1080}
+    avp = live(doc={**show(), "sources": [*SOURCES, page]})
+    status, events = edit(avp, scene="wide", add={"source": key, "place": "lower_third", "on": False})
     assert status["last"]["state"] == "applied" and status["revision"] == 1
     table = scene_command(events, "wide")
-    assert list(table["sources"]) == ["cam", "lt"] and table["sources"]["lt"]["off"] is True
-    assert table["sources"]["lt"]["fade_key"] == "wide/key_lt"
+    # Drawn for its alpha, a browser page too (opaque by default: black where it is transparent).
+    assert list(table["sources"]) == ["cam", key]
+    assert table["sources"][key] == {**table["sources"][key], "off": True, "blend": True, "fade_key": f"wide/key_{key}"}
     # Redefined first, then recomposed on the slots that hold it; nothing else is sent to them.
     order = [e.split(" ", 3)[:3] for e in events if e.startswith(("mixer.scene ", "node.object.set mixer_out_sel"))]
     assert order == [["node.object.set", "mixer_out_sel", "scene_definitions"], ["mixer.scene", "mixer", "wide"],
@@ -140,27 +146,10 @@ def test_adding_a_key_redefines_the_scene_and_recomposes_it_on_program(live):
     assert json.loads(next(e for e in events if " recompose " in e).split(" ", 3)[3]) == {"scenes": ["wide"], "timeout_ms": 1500}
     # The key is a key of the scene now, for mixer.item and the Scene keys controls.
     keys = avp.call("mixer.scene_keys_status", {})
-    assert keys["revision"] == 1 and [k["id"] for k in keys["scenes"]["wide"]] == ["key_lt"]
-    assert avp.call("mixer.item", {"scene": "wide", "item": "key_lt", "on": True})["on"] is True
+    assert keys["revision"] == 1 and [(k["id"], k["source"], k["on"]) for k in keys["scenes"]["wide"]] == [(f"key_{key}", key, False)]
+    assert avp.call("mixer.item", {"scene": "wide", "item": f"key_{key}", "on": True})["on"] is True
     settings = json.loads(avp.handlers["mixer.settings"](""))
-    assert settings["scene_keys"]["wide"][0]["id"] == "key_lt" and settings["live_scenes"]["revision"] == 1
-
-
-def test_a_browser_page_added_is_a_blended_scene_key_even_when_added_off(live, monkeypatch):
-    from pyplumber.mixer import application
-    monkeypatch.setattr(application, "open_windows", lambda url, windows: None)
-    monkeypatch.setattr(application, "wait_for_sockets", lambda paths, timeout: None)
-    page = {"id": "page", "kind": "browser", "color": "sdr", "url": "https://example.org/lt", "width": 1920, "height": 1080}
-    avp = live(doc={**show(), "sources": [*SOURCES, page]})
-    status, events = edit(avp, scene="wide", add={"source": "page", "place": "lower_third", "on": False})
-    assert status["last"]["state"] == "applied"
-    # Drawn for its alpha (a browser page is opaque by default: black where it is transparent).
-    layer = scene_command(events, "wide")["sources"]["page"]
-    assert layer["blend"] is True and layer["fade_key"] == "wide/key_page" and layer["off"] is True
-    # A key of the scene: the Scene keys controls list it, so it can be switched on.
-    keys = avp.call("mixer.scene_keys_status", {})["scenes"]["wide"]
-    assert [(k["id"], k["source"], k["on"]) for k in keys] == [("key_page", "page", False)]
-    assert avp.call("mixer.item", {"scene": "wide", "item": "key_page", "on": True})["on"] is True
+    assert settings["scene_keys"]["wide"][0]["id"] == f"key_{key}" and settings["live_scenes"]["revision"] == 1
 
 
 def test_removing_the_key_resets_its_state_everywhere(live):
@@ -239,7 +228,7 @@ def test_adding_to_a_flattened_scene_updates_its_node_only(live):
     ({"scene": "wide", "remove": "cam"}, "last item"),
 ])
 def test_refused_edits_change_and_send_nothing(live, request_, message):
-    avp = live(**({} if message else {}))
+    avp = live()
     if message is None:   # a key on the flattened scene keeps it on
         avp = live(doc={**show(), "dsk": {"keys": [{"id": "GFX", "source": "gfx"}]}})
         message = "stays flattened: downstream key GFX draws it"
@@ -259,16 +248,6 @@ def test_no_free_flatten_slot_is_a_refusal(live):
     assert status["last"]["state"] == "applied" and not [e for e in events if e.startswith("mixer.scene ")]
 
 
-def test_a_failed_recompose_undoes_the_edit(live):
-    avp = live()
-    avp.recompose_outcome = "failed"
-    status, events = edit(avp, scene="wide", add={"source": "lt", "place": "full"})
-    assert status["last"]["state"] == "failed" and "program kept the scene" in status["last"]["error"]
-    tables = [json.loads(e.split(" ", 3)[3]) for e in events if e.startswith("mixer.scene mixer wide ")]
-    assert [list(t["sources"]) for t in tables] == [["cam", "lt"], ["cam"]]   # the edit, then the undo
-    assert "wide" not in avp.call("mixer.scene_keys_status", {})["scenes"] and status["revision"] == 0
-
-
 def test_a_take_involving_the_scene_is_waited_out(live):
     avp = live()
     avp.refuse_recompose = 3
@@ -276,15 +255,17 @@ def test_a_take_involving_the_scene_is_waited_out(live):
     assert status["last"]["state"] == "applied"
 
 
-def test_a_refused_recompose_fails_the_edit_at_once(live, monkeypatch):
+@pytest.mark.parametrize("outcome, refusals, error", [("failed", 0, "program kept the scene"), ("applied", 1, "refused")])
+def test_a_failed_or_refused_recompose_undoes_the_edit(live, monkeypatch, outcome, refusals, error):
     avp = live()
     # The module the application imported (an earlier test's may still be the package's attribute).
     monkeypatch.setattr(importlib.import_module("pyplumber.mixer.live_scenes"), "TAKE_RETRY_SEC", 0)
-    avp.refuse_recompose = 1
+    avp.recompose_outcome, avp.refuse_recompose = outcome, refusals
     status, events = edit(avp, scene="wide", add={"source": "lt", "place": "full"})
-    assert status["last"]["state"] == "failed" and "refused" in status["last"]["error"], status
+    assert status["last"]["state"] == "failed" and error in status["last"]["error"], status
     tables = [json.loads(e.split(" ", 3)[3]) for e in events if e.startswith("mixer.scene mixer wide ")]
     assert [list(t["sources"]) for t in tables] == [["cam", "lt"], ["cam"]]   # the edit, then the undo
+    assert "wide" not in avp.call("mixer.scene_keys_status", {})["scenes"] and status["revision"] == 0
 
 
 @pytest.mark.parametrize("taking,scene,message", [

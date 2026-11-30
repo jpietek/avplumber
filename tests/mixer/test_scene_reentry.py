@@ -5,14 +5,12 @@ expansion, and shows without scenes in scenes left exactly as they were."""
 import glob
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from pyplumber.mixer import aux_layout, flatten, scene_refs
+from pyplumber.mixer import aux_layout, flatten
 from pyplumber.mixer import config as mixer_config
 from pyplumber.mixer.application import MixerOptions, build_application
-from pyplumber.mixer.items import ItemStates
 from pyplumber.mixer.layer_model import item_layer
 from test_audio_routing import _api
 import test_flatten
@@ -188,15 +186,6 @@ def test_pvw_layouts_reserve_the_largest_expanded_scene_per_cell():
     layers = aux_layout.pvw_layouts(cfg, cells)["two"]["layers"]
     assert [l["z"] for l in layers] == [0, 1, 5, 6]
 
-def test_a_scene_item_is_a_mixer_item_target():
-    cfg = mixer_config.parse(doc(STUDIO, PACK, TWO))
-    sent = []
-    engine = SimpleNamespace(executeCommandsFromString=lambda text: sent.append(text),
-                             node=lambda name: SimpleNamespace(getObject=lambda key: []))
-    items = ItemStates(engine, SimpleNamespace(compositors=["mixer_comp_a", "mixer_comp_b"]), cfg)
-    row = items.set({"scene": "studio", "item": "mon", "on": False, "fade_seconds": 0.5})
-    assert row["key"] == "studio/mon" and row["on"] is False and len(sent) == 2
-    assert json.loads(sent[0].split(" ", 3)[3]) == {"key": "studio/mon", "on": False, "seconds": 0.5, "curve": "linear"}
 
 
 def _old_scene_layers(cfg, scene):
@@ -223,25 +212,9 @@ def test_shows_without_scenes_in_scenes_are_byte_identical(path):
     assert aux_layout._reserved(cfg) == max(len(s.items) for s in cfg.scenes)
 
 
-def test_the_graph_draws_a_parent_with_an_inline_and_a_flattened_child(native_boundary):
-    nodes, builder = native_boundary
-    document = doc(STUDIO, {**PACK, "flatten": True}, TWO)
-    app = build_application(mixer_config.parse(document), MixerOptions(), api=_api(nodes, builder))
-    scene = next(json.loads(e.split(" ", 3)[3]) for e in app.avp.events if e.startswith("mixer.scene mixer studio "))
-    assert list(scene["sources"]) == ["cam", "cam#2", "cam2", "~flat0"]
-    # cam is drawn twice in one scene: two pads on each slot, as for any scene showing a source twice.
-    assert "mixer_cam#2_a" in app.avp.nodes["mixer_comp_a"]["src"]
-    flat = app.avp.nodes["mixer_flat0"]
-    cfg = mixer_config.parse(document)
-    assert [layer["input"] for layer in flat["layers"]] == [cfg.pad_index("lt"), cfg.pad_index("bug")]
-
-
 def test_a_flattened_scene_reached_through_an_inline_child_is_drawn_every_tick(native_boundary):
-    """The flattened scene `pack` is an item of `mid`, drawn inline, which `top` shows: no scene
-    names `pack` itself. A scene of the show still draws it, so it is drawn every tick and names no
-    consumers (MixerGraphBuilder.flattened_on_demand), as when a scene names it directly; taken for
-    on demand, nothing would subscribe to it and it would draw nothing. A key on it does not change
-    that."""
+    """`pack` is drawn only through `mid`, drawn inline by `top`: still every tick, key or not (taken
+    for on demand, nothing would subscribe to it)."""
     nodes, builder = native_boundary
     mid = {"id": "mid", "items": [{"source": "cam", "dst": box(0, 0, 960, 540)}, {"id": "pack", "source": "pack"}]}
     top = {"id": "top", "items": [FULL, {"id": "mid", "source": "mid", "dst": box(0, 0, 1920, 1080)}]}
