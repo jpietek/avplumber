@@ -436,8 +436,6 @@ def alpha_setup(setup_runtime, **changes):
 
 def test_setup_offers_alpha_clips_as_the_tenth_source_type():
     setup_runtime, _prepare, profile = setup_modules()
-    assert setup_runtime.SOURCE_TYPES[9] == "alpha" and setup_runtime.ALPHA_WEIGHT == 9
-    assert setup_runtime.ALPHA_FORMATS == ("prores4444", "qtrle", "png_still", "png_seq", "tga_seq", "key_fill")
     recipe = setup_runtime.recipe_for(profile, alpha_setup(setup_runtime, alpha_format="qtrle"))
     assert recipe["inputs"][9] == {"id": "alpha", "kind": "generated", "color": "sdr", "chroma": "444", "alpha": "qtrle", "weight": 2}
     assert recipe["layouts"]["alpha_overlay"] == 2

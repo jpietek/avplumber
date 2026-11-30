@@ -358,8 +358,7 @@ def test_the_pack_is_refused_with_the_reason_on_a_canvas_it_does_not_go_on(orien
     assert demo_setup.pack_status()["refused"][f"{orientation} {mode[0]}:{mode[1]}"] == demo_setup.pack_refusal(orientation, *mode)
     width, height = (1080, 1920) if orientation == "portrait" else (1920, 1080)
     assert graphics_pack.supports({"width": width, "height": height, "working_format": demo_setup.working_format(*mode)})
-    assert demo_setup.pack_status()["refused"]["landscape 8:420"] is None
-    assert demo_setup.pack_status()["refused"]["landscape 8:422"] is None
+    assert {k for k, v in demo_setup.pack_status()["refused"].items() if v is None} == {"landscape 8:420", "landscape 8:422"}
 
 
 def test_a_pack_that_leaves_no_room_for_a_source_is_refused_naming_the_pack():
