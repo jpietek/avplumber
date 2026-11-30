@@ -1777,7 +1777,6 @@ function renderNext() {
     bkgd.onclick = () => { nextBkgd = !nextBkgd; renderNext(); renderBuses(); };
     rebuild($("next-keys"), [bkgd, ...listed.map((i) => {
       const key = keys[i], button = el("button", "", String(i + 1));
-      button.dataset.key = key.id;
       button.type = "button";
       button.dataset.focus = key.id;
       button.onclick = () => {

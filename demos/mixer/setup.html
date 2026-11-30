@@ -580,7 +580,7 @@ function loadKeyed(k={}){
 function showDemos(){
  $('demo-shows').hidden=!Object.keys(demos).length;
  $('demo-buttons').replaceChildren(...Object.entries(demos).map(([id,demo])=>{
-  const button=document.createElement('button');button.type='button';button.dataset.demo=id;
+  const button=document.createElement('button');button.type='button';
   button.textContent=demo.label;button.onclick=()=>{loadSettings(demo.settings);update();};return button;}));
 }
 // counts: the show's own (showCounts) when s are the running show's settings.
