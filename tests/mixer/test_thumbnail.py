@@ -72,15 +72,6 @@ def test_a_bank_can_be_bigger_and_its_cells_grow_with_it():
         parse_aux_buses([bank(width=1920, height=1080)], cfg)
 
 
-def test_banks_are_capped_at_1440p():
-    # The largest bank a recipe or a layout may ask for is 2560x1440; the Setup's banks are 1920x1080.
-    assert thumbnail.check_size([2560, 1440]) == [2560, 1440]
-    assert thumbnail.encode_options({"size": [2560, 1440]})["size"] == (2560, 1440)
-    for size in ([2816, 1584], [3840, 2160]):
-        with pytest.raises(ValueError, match="2560x1440"):
-            thumbnail.check_size(size)
-
-
 def test_reserved_banks_take_the_recipe_size_bitrate_and_preset():
     cfg = config(130)
     show = {"sources": [{"id": f"s{i}"} for i in range(130)], "aux_buses": [], "renditions": [{"port": 5004}]}
@@ -98,8 +89,6 @@ def test_reserved_banks_take_the_recipe_size_bitrate_and_preset():
     assert again[0]["renditions"][0]["port"] == r["port"] and again[0]["renditions"][0]["width"] == 1024
     assert "size" not in again[0]["layout"] and again[0]["renditions"][0]["preset"] == "p1"
     assert again[0]["renditions"][0]["profile"] == "baseline"
-    with pytest.raises(ValueError, match="profile"):
-        thumbnail.encode_options({"profile": "main"})
 
 
 def test_linear_light_is_off_unless_the_recipe_asks_and_reaches_every_cell_layer():
@@ -119,10 +108,11 @@ def test_linear_light_is_off_unless_the_recipe_asks_and_reaches_every_cell_layer
 
 
 @pytest.mark.parametrize("bad", [{"size": [1920, 1000]}, {"bitrate_kbps": 3.5}, {"preset": "p9"}, {"fps": 30},
-                                 {"linear_light": "yes"}, {"size": [2816, 1584]}, {"size": [3840, 2160]}])
+                                 {"linear_light": "yes"}, {"profile": "main"}, {"size": [2816, 1584]}, {"size": [3840, 2160]}])
 def test_thumbnail_options_are_checked(bad):
     with pytest.raises(ValueError):
         thumbnail.encode_options(bad)
+    assert thumbnail.encode_options({"size": [2560, 1440]})["size"] == (2560, 1440)   # the largest bank
 
 
 def test_only_bank_cells_are_filtered_monitoring_pages_stay_bilinear():
