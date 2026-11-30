@@ -258,6 +258,16 @@ def test_setup_turns_keyed_scenes_into_the_recipes_layout_and_scenes(tmp_path):
     assert {k["alpha_label"] for s in keyed for k in cfg.settings()["scene_keys"][s["id"]]} == {"clip"}
 
 
+def test_every_key_of_a_generated_show_can_be_switched(tmp_path):
+    """An alpha clip in a grid cell or a PiP box blends by default, so the page lists it as a key of
+    its scene: it has an id for mixer.item, or its switch would be locked for no reason the operator sees."""
+    show_doc, _, _ = prepare_demo.plan(recipe_for(T4, {**balanced(), "scene_count": 40}), tmp_path)
+    keys = config.parse(show_doc).settings()["scene_keys"]
+    assert any(not s.startswith("alpha_overlay_") for s in keys)
+    unnamed = {s: [k["source"] for k in ks if not k.get("id")] for s, ks in keys.items()}
+    assert not any(unnamed.values()), unnamed
+
+
 def test_setup_refuses_keyed_scenes_of_a_kind_the_show_has_none_of():
     with pytest.raises(ValueError, match="Keyed scenes draw alpha:0, which the show does not have"):
         recipe_for(T4, {**balanced(sources="alpha"), "weights": [8, 0, 0, 0, 4, 0, 0, 0, 0, 0]})

@@ -175,6 +175,11 @@ def scenes(sources, width, height, count, weights, seed, alpha_background=None, 
         # A page blends by default; one that lies over nothing (a cell, a full screen) is drawn
         # opaque, which looks the same over black, takes the hardware-filtered path and is no key.
         opaque = not blend and by_id[source]["kind"] == "browser"
+        # Every item that blends is a key of its scene, and mixer.item switches a key by its id: an
+        # alpha clip in a cell or a box, which blends by default, is named after its source (each
+        # source is in a scene once), or the page would list it as a key it cannot switch.
+        if not item_id and not opaque and (blend or has_alpha(by_id[source])):
+            item_id = source
         return {**({"id": item_id} if item_id else {}), "source": source, "dst": {"x": x, "y": y, "w": w, "h": h},
                 "fit": "contain", **({"blend": True} if blend else {"blend": False} if opaque else {}),
                 **({"filter": scale_filter} if scale_filter else {})}
