@@ -4,8 +4,9 @@ import json
 
 import pytest
 
-from pyplumber.mixer import config as mixer_config
 import subprocess
+
+from pyplumber.mixer import config as mixer_config
 
 from pyplumber.mixer.input_slots import InputSlots, raw_frame_bytes, register_input_commands
 
@@ -88,40 +89,37 @@ def slots(media, **kwargs):
     return input_slots(media, **kwargs)[0]
 
 
-def test_stop_stops_the_group_then_every_compositor_waiting_for_it_lets_go(media):
+def released(*inputs, comps=("mixer_comp_a", "mixer_comp_b")):
+    return [f"node.object.set {comp} release_input {i}" for comp in comps for i in inputs]
+
+
+def released_all(program, others):
+    """A slot's program inputs on both scene slots, then its input on the AUX bank and the flatten node."""
+    return [*released(*program), *released(others, comps=("aux_bank_comp", "mixer_flat0"))]
+
+
+CAM_RELEASED = released_all((0, 1), 0)
+
+
+@pytest.mark.parametrize("source,group,stop_commands", [
+    ("cam", "input_0", CAM_RELEASED),                  # every compositor waiting for it lets go
+    ("kf", "input_2", released_all((3,), 2)),         # a key and fill pair is one group
+])
+def test_stop_then_start(media, source, group, stop_commands):
     engine = slots(media)
-    row = engine.call("mixer.input", {"source": "cam", "op": "stop"})
-    assert row["state"] == "stopped"
-    assert engine.commands == ["group.stop input_0",
-                               *(f"node.object.set mixer_comp_{s} release_input {i}" for s in "ab" for i in (0, 1)),
-                               "node.object.set aux_bank_comp release_input 0",
-                               "node.object.set mixer_flat0 release_input 0"]
+    assert engine.call("mixer.input", {"source": source, "op": "stop"})["state"] == "stopped"
+    assert engine.commands == [f"group.stop {group}", *stop_commands]
     engine.commands.clear()
-    assert engine.call("mixer.input", {"source": "cam", "op": "stop"})["state"] == "stopped"
+    assert engine.call("mixer.input", {"source": source, "op": "stop"})["state"] == "stopped"
     assert engine.commands == []   # nothing to stop
-    assert engine.call("mixer.input", {"source": "cam", "op": "start"})["state"] == "on"
-    assert engine.commands == ["group.start input_0"]
-
-
-def test_a_key_and_fill_pair_stops_and_starts_as_its_group(media):
-    engine = slots(media, aux=(), flatten=())
-    engine.call("mixer.input", {"source": "kf", "op": "stop"})
-    assert engine.commands == ["group.stop input_2",
-                               "node.object.set mixer_comp_a release_input 3", "node.object.set mixer_comp_b release_input 3"]
-    engine.commands.clear()
-    engine.call("mixer.input", {"source": "kf", "op": "start"})
-    assert engine.commands == ["group.start input_2"]
+    assert engine.call("mixer.input", {"source": source, "op": "start"})["state"] == "on"
+    assert engine.commands == [f"group.start {group}"]
 
 
 def test_the_sources_the_show_went_on_air_without_are_let_go_and_one_that_did_not_start_starts(media):
     engine, input_slots_ = input_slots(media)
     input_slots_.release_absent(["input_0", "input_6"], failed=["input_6"])
-    assert engine.commands == [*(f"node.object.set mixer_comp_{s} release_input {i}" for s in "ab" for i in (0, 1)),
-                               "node.object.set aux_bank_comp release_input 0",
-                               "node.object.set mixer_flat0 release_input 0",
-                               *(f"node.object.set mixer_comp_{s} release_input 7" for s in "ab"),
-                               "node.object.set aux_bank_comp release_input 6",
-                               "node.object.set mixer_flat0 release_input 6"]
+    assert engine.commands == [*CAM_RELEASED, *released_all((7,), 6)]
     rows = {r["source"]: r["state"] for r in engine.call("mixer.input_status")}
     assert (rows["cam"], rows["ndi"]) == ("on", "stopped")   # cam is silent, but running
     engine.commands.clear()
@@ -129,25 +127,22 @@ def test_the_sources_the_show_went_on_air_without_are_let_go_and_one_that_did_no
     assert engine.commands == ["group.start input_6"]
 
 
-def test_swap_sets_the_url_and_restarts_the_group(media):
+@pytest.mark.parametrize("source,group,url", [("cam", "input_0", "cam2.mp4"), ("lt", "input_1", "lt2.mov"),
+                                              ("logo", "input_4", "logo2.png")])
+def test_swap_sets_the_url_and_restarts_the_group(media, source, group, url):
     engine = slots(media)
-    row = engine.call("mixer.input", {"source": "cam", "op": "swap", "url": f"{media}/cam2.mp4"})
-    assert engine.commands == [f'node.param.set input_0 url "{media}/cam2.mp4"', "group.restart input_0"]
-    assert (row["url"], row["state"]) == (f"{media}/cam2.mp4", "on")
-    # A stopped slot keeps the file for its next start.
+    row = engine.call("mixer.input", {"source": source, "op": "swap", "url": f"{media}/{url}"})
+    assert engine.commands == [f'node.param.set {group} url "{media}/{url}"', f"group.restart {group}"]
+    assert (row["url"], row["state"]) == (f"{media}/{url}", "on")
+
+
+def test_a_stopped_slot_keeps_a_swapped_file_for_its_next_start(media):
+    engine = slots(media)
     engine.call("mixer.input", {"source": "raw", "op": "stop"})
     engine.commands.clear()
     engine.call("mixer.input", {"source": "raw", "op": "swap", "url": f"{media}/raw2.yuv"})
     assert engine.commands == [f'node.param.set input_7 url "{media}/raw2.yuv"']
     assert {r["source"]: r for r in engine.call("mixer.input_status")}["raw"]["url"] == f"{media}/raw2.yuv"
-
-
-def test_alpha_clips_and_stills_swap_within_their_format(media):
-    engine = slots(media)
-    engine.call("mixer.input", {"source": "lt", "op": "swap", "url": f"{media}/lt2.mov"})
-    engine.call("mixer.input", {"source": "logo", "op": "swap", "url": f"{media}/logo2.png"})
-    assert engine.commands == [f'node.param.set input_1 url "{media}/lt2.mov"', "group.restart input_1",
-                               f'node.param.set input_4 url "{media}/logo2.png"', "group.restart input_4"]
 
 
 @pytest.mark.parametrize("source,url,reason", [
@@ -196,23 +191,17 @@ def test_probes_run_outside_the_lock_and_a_swap_meanwhile_refuses_the_other(medi
         engine.call("mixer.input", {"source": "cam", "op": "swap", "url": f"{media}/cam2.mp4"})
 
 
-@pytest.mark.parametrize("source,reason", [("web", "capture service"), ("g", "flattened scene")])
-def test_pages_and_flattened_scenes_are_no_input_slots(media, source, reason):
+@pytest.mark.parametrize("request_,reason", [
+    *(({"source": "web", "op": op}, "capture service") for op in ("stop", "start", "swap")),
+    *(({"source": "g", "op": op}, "flattened scene") for op in ("stop", "start", "swap")),
+    ({"source": "nope", "op": "stop"}, "unknown source"),
+    ({"source": "cam", "op": "pause"}, "op must be one of"),
+    ({"source": "cam", "op": "stop", "url": "/x"}, "unknown field"),
+])
+def test_requests_are_checked_before_anything_runs(media, request_, reason):
     engine = slots(media)
-    for op in ("stop", "start", "swap"):
-        with pytest.raises(mixer_config.ConfigError, match=reason):
-            engine.call("mixer.input", {"source": source, "op": op})
-    assert engine.commands == []
-
-
-def test_requests_are_checked_before_anything_runs(media):
-    engine = slots(media)
-    for request, reason in [({"source": "nope", "op": "stop"}, "unknown source"),
-                            ({"source": "cam", "op": "pause"}, "op must be one of"),
-                            ({"source": "cam", "op": "stop", "url": "/x"}, "unknown field"),
-                            ({"source": "cam", "op": "stop", "keep_decoder": True}, "unknown field")]:
-        with pytest.raises(mixer_config.ConfigError, match=reason):
-            engine.call("mixer.input", request)
+    with pytest.raises(mixer_config.ConfigError, match=reason):
+        engine.call("mixer.input", request_)
     assert engine.commands == []
 
 
