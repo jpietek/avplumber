@@ -82,6 +82,8 @@ async function openPage(browser, {state, config = {}, viewport = {width: 1920, h
   const sent = () => page.waitForResponse((r) => r.url().endsWith('/api/command'));
   return {context, page, errors, commands, requests, sent};
 }
+// Two frames: what a layout change scheduled has been drawn.
+const settle = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
 // A show like the demo's: 256 scenes of five families, four keys, eight slots on the Program preview, a
 // Multiviewer of 12 pages and 13 aux buses; meters with the figures the redesign's mock-up prints.
@@ -225,4 +227,4 @@ function packShow() {
   return show;
 }
 
-module.exports = {launch, withBrowser, openPage, dskKey, dskKeys, bigShow, alphaDemoShow, packShow};
+module.exports = {launch, withBrowser, openPage, settle, dskKey, dskKeys, bigShow, alphaDemoShow, packShow};

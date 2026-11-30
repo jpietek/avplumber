@@ -1,6 +1,4 @@
-// Playwright; all requests are intercepted, so this never controls a live mixer. Alpha sources on the operator page:
-// the top strip counts them, a source cell of one carries its badge (alphaBadge), and pickAlphaSource lists
-// settings.alpha_sources under one heading per kind, honours its filter and reports the id picked.
+// Playwright, mocked mixer: alpha source counts, badges and pickAlphaSource.
 const assert = require('node:assert/strict');
 const {withBrowser, openPage, bigShow} = require('./page_fixture.cjs');
 
@@ -83,5 +81,5 @@ withBrowser(
       return anchor.querySelectorAll('[role="option"]').length;
     }), 0);
     assert.deepEqual([...errors, ...plain.errors], []);
-    console.log('PASS: alpha badges, the alpha count and pickAlphaSource');
+    console.log('PASS: alpha counts, badges and picker');
   });

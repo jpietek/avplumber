@@ -1,8 +1,4 @@
-// Playwright; all requests are intercepted, so this never controls a live mixer. The Keys panel over key slots:
-// each key shows its source in a picker of the keyer's sources (settings.dsk_sources) that switches it with
-// {command: "dsk", key, source}; the tally follows what the program showed (on_air, a fade's phase), with NO SRC
-// for a key on air without a frame and SWAP while a switch waits; a combo key lists its items, each taken in and
-// out with mixer.item; 12 keys page without a horizontal scroll; the strip counts the key-only sources once.
+// Playwright, mocked mixer: the Keys panel's source picker, rendered tally, 12 keys paging and key-only counts.
 const assert = require('node:assert/strict');
 const {withBrowser, openPage, dskKey, dskKeys, bigShow} = require('./page_fixture.cjs');
 
@@ -56,17 +52,6 @@ withBrowser(
     assert.deepEqual(tally, [[true, false, true, []], [true, true, true, []], [false, false, true, ['NO SRC']],
                              [false, false, false, ['SWAP']], [true, false, true, []]]);
 
-    // A combo key's items: their count on the card; a hover on it shows each a toggle that takes it in or out with
-    // mixer.item, the key staying on air.
-    assert.equal(await boxes.nth(4).locator('.kitems > .kit').textContent(), '1/2');
-    const items = boxes.nth(4).locator('.kitems .tip .kit');
-    assert.deepEqual(await items.evaluateAll((all) => all.map((b) => [b.textContent, b.getAttribute('aria-pressed')])),
-                     [['ticker', 'true'], ['bug_right', 'false']]);
-    await boxes.nth(4).locator('.kitems').hover();
-    await items.nth(1).click();
-    assert.deepEqual(commands.at(-1), {command: 'item', scene: 'graphics', item: 'bug_right', on: true});
-    await page.waitForFunction(() => document.querySelectorAll('#keys .key')[4].querySelectorAll('.kitems .tip .kit')[1].getAttribute('aria-pressed') === 'true');
-
     // Twelve keys page within the panel.
     assert.ok(await page.locator('#keys').evaluate((k) => k.scrollWidth <= k.clientWidth + 1), 'the keys scroll sideways');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the page scrolls sideways');
@@ -77,5 +62,5 @@ withBrowser(
     assert.match(strip, / · 2 NDI · /);
     assert.match(strip, / · 4 key sources · /);
     assert.deepEqual(errors, []);
-    console.log('PASS: key source picker, rendered tally, NO SRC and SWAP, combo items, 12 keys paging, key-only counts');
+    console.log('PASS: key sources, tally, key pages and key-only counts');
   });

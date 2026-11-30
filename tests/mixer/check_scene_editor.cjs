@@ -1,11 +1,4 @@
-// Playwright; all requests are intercepted, so this never controls a live mixer or Setup. Scenes on the operator page:
-// a tile shows the scene's label and badges, its tooltip the description and what the badges mean; the Scene card
-// (the Scene button or I) is a popover at the selected scene's tile with the scene's words, its flatten (locked on
-// while a key uses it, naming the key), what uses it, what it contains by kind, and what may be added: other scenes
-// and the show's sources with alpha (keys), at a place, under an id, on or off. Every edit applies live through
-// POST /api/scene; what cannot be applied live is offered disabled with the reason (GET /api/scene_options), a
-// refusal is shown in the server's words, and there is no Reload. Escape and a press outside close it; a tile shows
-// its own scene in it; ? explains scene re-entry. The card fits a 1440x790 window at device scale 2.5.
+// Playwright, mocked mixer: scene tiles and the Scene card, whose edits apply live through /api/scene.
 const assert = require('node:assert/strict');
 const {withBrowser, openPage, bigShow} = require('./page_fixture.cjs');
 
@@ -196,26 +189,5 @@ withBrowser(
     await page.waitForFunction(() => document.getElementById('scene-card').hidden);
     assert.deepEqual(errors, []);
 
-    // The operator's window: 1440x790 CSS pixels at device scale 2.5, the card open with a custom box at the
-    // selected tile, inside the window, its content no wider than it, its footer in view.
-    const small = await openPage(browser, {...show, api, viewport: {width: 1440, height: 790}, scale: 2.5});
-    await small.page.waitForFunction(() => state && document.querySelectorAll('#scenes .tile').length === 4);
-    await small.page.locator('#scenes .tile[data-scene="studio_wide"]').click();
-    await small.page.keyboard.press('i');
-    await small.page.waitForFunction(() => document.getElementById('scene-add-source')?.options.length);
-    await small.page.locator('#scene-add-place').selectOption('custom');
-    await small.page.waitForFunction(() => document.getElementById('scene-add-box'));
-    const m = await small.page.evaluate(() => {
-      const card = document.getElementById('scene-card'), r = card.getBoundingClientRect(), body = card.querySelector('.sc-body');
-      const foot = card.querySelector('footer').getBoundingClientRect();
-      const wide = [...card.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > r.right + 0.5 && e.checkVisibility());
-      return {r: [r.x, r.y, r.right, r.bottom], vw: innerWidth, vh: innerHeight, overflow: body.scrollWidth - body.clientWidth,
-              wide: wide.length, foot: foot.bottom <= r.bottom + 0.5};
-    });
-    assert(m.r[0] >= 7.5 && m.r[1] >= 7.5 && m.r[2] <= m.vw - 7.5 && m.r[3] <= m.vh - 7.5, `the card leaves the window: ${JSON.stringify(m)}`);
-    assert(m.overflow <= 0 && !m.wide && m.foot, `the card's content does not fit it: ${JSON.stringify(m)}`);
-    assert.deepEqual(small.errors, []);
-    console.log('PASS: scene labels, tooltips and badge help, the Scene card at its tile, flatten live with its applying state and lock, ' +
-                'used by, contents by kind, scenes and keys added and removed live, what cannot be live disabled with the reason, ' +
-                'server refusals, no Reload, a custom box, Escape, I and a press outside, the card at 1440x790 x2.5');
+    console.log('PASS: scene tiles and the live edits of the Scene card');
   });

@@ -1,8 +1,4 @@
-// Playwright; all requests are intercepted, so this never controls a live mixer. The thumbnail banks in a viewer:
-// one Thumbnails entry in the output menu, a pager that walks the banks (each bank a stream of its own, so nothing
-// is sent to the mixer), a saved bank restored at its page, and the same in the desktop app's local monitors; [ ] turn
-// the pager of the viewer last used, a saved bank the show no longer has opens the last bank, and a fallback output
-// picked in the menu is kept.
+// Playwright, mocked mixer: the thumbnail banks as one output with a pager of streams, saved and restored.
 const assert = require('node:assert/strict');
 const {withBrowser, openPage, bigShow} = require('./page_fixture.cjs');
 
@@ -135,9 +131,7 @@ withBrowser(
       await page.context().close();
     }
 
-    // A saved bank the show no longer has (thumbnails3 of three banks, now two) opens the Thumbnails entry at its last
-    // bank. Picking the output a viewer shows only in place of one the mixer no longer offers (the program, for a gone
-    // bus) keeps it.
+    // A saved bank the show no longer has opens the last bank; a fallback output picked is kept.
     {
       const {page, errors} = await openPage(browser, {...bankShow(), storage: {viewers: ['thumbnails3', 'gone']}});
       await page.waitForFunction(() => state && viewers.length === 2);
@@ -153,6 +147,5 @@ withBrowser(
       assert.deepEqual(errors, []);
       await page.context().close();
     }
-    console.log('Thumbnail banks: one entry, a pager over the banks, saved banks, desktop feeds, [ ] on the viewer last used, ' +
-                'gone banks and fallback outputs passed');
+    console.log('PASS: thumbnail banks, their pager, [ ] and saved banks');
   });
