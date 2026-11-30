@@ -101,6 +101,8 @@ def cpp_test(tmp_path):
                                     check=True).stdout.strip()
             env = {**os.environ, "LD_LIBRARY_PATH": os.pathsep.join(filter(None, [libdir, os.environ.get("LD_LIBRARY_PATH")]))}
         binary = tmp_path / name
+        # FFmpeg's and avcpp's headers are not -Werror clean; the header-only primitives are.
+        flags += [] if avutil else ["-Werror"]
         subprocess.run([compiler, "-std=c++17", "-D__STDC_CONSTANT_MACROS", "-O0", "-g", "-Wall", "-Wextra",
                         "-I", str(root / "src"), "-I", str(root / "deps/avcpp/src"), "-I", str(root / "deps/include"),
                         str(root / f"tests/mixer/{name}.cpp"), "-o", str(binary), *flags], check=True)

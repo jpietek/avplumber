@@ -162,9 +162,7 @@ def test_an_aux_scene_whose_inline_child_needs_source_sizes_parses_before_probin
     cfg = mixer_config.parse(_aux_show(parent, child, assigned=["p"]))
     pip = mixer_config.scene_layers(_probed(cfg), next(s for s in cfg.scenes if s.id == "p"))["cam#2"]
     assert ((pip["dst_x"], pip["dst_y"], pip["dst_w"], pip["dst_h"], pip["fit"]) == (100, 110, 500, 280, "stretch"))
-
-
-def test_an_aux_scene_with_a_cover_item_of_an_unsized_video_parses():
+    # So does a cover item of the unsized video.
     cover = {"id": "c", "items": [{"source": "cam", "dst": box(0, 0, 960, 1080), "fit": "cover"}]}
     assert mixer_config.parse(_aux_show(cover, assigned=["c"])).aux_buses[0].scenes[0] == "c"
 
