@@ -32,6 +32,23 @@ The returned application exposes `avp`, `mixer` and `aux_buses`. Web UI
 registration and the application's event loop remain caller-owned. Importing
 the API does not load the native engine; building does.
 
+### Control commands from Python
+
+Every `mixer.*` control command has a method of `pyplumber.mixer.control.MixerControl` named
+after it (`mixer.wipe.warmup` is `wipe_warmup`), taking the command's arguments and answering
+its parsed reply; `tests/mixer/test_control_parity.py` fails when a command or a method has no
+counterpart. A method only formats its command, over any transport: `app.control()` in the
+show's own process, `MixerControl(BlockingConnection(host, port).command)` from a script, or
+`MixerControl(AvpConnection(host, port).command)` in asyncio code, where each method answers an
+awaitable. The in-process engine runs commands without handing back their replies, so
+`app.control()` uses the show's control server on loopback and needs `remote_control_port`.
+
+```python
+control = app.control()
+control.fade("studio", duration_sec=1.0)
+control.input("cam2", "swap", url="/media/cam2b.mp4")
+```
+
 Mixer file inputs retain their native cadence. `realtime` paces and rebases them
 onto the host clock with a 1/120000 time base, preserving the common NTSC frame
 periods exactly. The compositor selects, repeats or drops frames at the canvas

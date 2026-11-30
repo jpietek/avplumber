@@ -897,3 +897,17 @@ def test_the_v210_unpack_kernels_of_the_node_and_of_the_ffmpeg_patch_are_the_sam
     # The node's file goes on with the UYVY and RGB unpacks (packed_to_cuda), which the patch does not have.
     node = (repo / "src/nodes/hwaccel/v210_pack.cu").read_text().split("\n// ---- Unpack: UYVY rows")[0]
     assert node[node.index(start):].strip() == kernels[kernels.index(start):].strip()
+
+
+def test_a_config_show_stops_a_source_on_its_compositors_and_offers_its_commands_in_process():
+    app = build_application(show(), api=fake_api())
+    app.avp.commands.clear()
+    row = json.loads(app.avp.commands_registered["mixer.input"](json.dumps({"source": "cam", "op": "stop"})))
+    assert (row["source"], row["state"]) == ("cam", "stopped")
+    lines = [line for text in app.avp.commands for line in text.splitlines()]
+    # The scene draws cam twice: two inputs of each scene slot.
+    assert lines == ["group.stop input_0", *(f"node.object.set mixer_comp_{s} release_input {i}" for s in "ab" for i in (0, 1))]
+    # The engine hands back no reply in-process: control() talks to the show's own control server.
+    assert app.control_port == MixerOptions().remote_control_port and app.control().mixer == "mixer"
+    with pytest.raises(RuntimeError, match="remote_control_port"):
+        replace(app, control_port=0).control()
