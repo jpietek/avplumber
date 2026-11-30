@@ -2,7 +2,7 @@
 // the top strip counts them, a source cell of one carries its badge (alphaBadge), and pickAlphaSource lists
 // settings.alpha_sources under one heading per kind, honours its filter and reports the id picked.
 const assert = require('node:assert/strict');
-const {launch, openPage, bigShow} = require('./page_fixture.cjs');
+const {withBrowser, openPage, bigShow} = require('./page_fixture.cjs');
 
 const ALPHA = [
   {id: 'page_news', kind: 'browser', alpha_label: 'web', layout: 'native', label: 'page_news', width: 1920, height: 1080, on_demand: false},
@@ -22,9 +22,8 @@ function alphaShow() {
   return {...show, storage: {viewers: ['program', 'mv']}};
 }
 
-(async () => {
-  const browser = await launch();
-  try {
+withBrowser(
+  async (browser) => {
     const {page, errors} = await openPage(browser, alphaShow());
     await page.waitForFunction(() => state && viewers.length === 2);
     await page.waitForFunction(() => document.querySelectorAll('#wall > .viewer')[1].querySelectorAll('.ovl .tag').length);
@@ -85,7 +84,4 @@ function alphaShow() {
     }), 0);
     assert.deepEqual([...errors, ...plain.errors], []);
     console.log('PASS: alpha badges, the alpha count and pickAlphaSource');
-  } finally {
-    await browser.close();
-  }
-})().catch((error) => { console.error(error); process.exit(1); });
+  });

@@ -7,7 +7,7 @@
 // the transition panel's parts, the scenes, each monitor and its menus), each whole inside the window and clear of the
 // others, none for a part hidden; a resize places them again; an open keys popover and the Scene card have theirs.
 const assert = require('node:assert/strict');
-const {launch, openPage, packShow} = require('./page_fixture.cjs');
+const {withBrowser, openPage, packShow} = require('./page_fixture.cjs');
 
 const CASES = [[[1440, 790], 2.5, false], [[1440, 790], 2.5, true], [[1920, 1080], 1, false], [[1280, 720], 1, true]];
 const STRIP = ['#top', '.brand', '#counts', '#counts .txt', '#stats', '.tools', '#viewer-count', '#hint', '.links'];
@@ -41,9 +41,8 @@ const strip = (page) => page.evaluate((parts) => parts.map((s) => {
 }), STRIP);
 const isOpen = (page) => page.evaluate(() => !$('helpmap').hidden);
 
-(async () => {
-  const browser = await launch();
-  try {
+withBrowser(
+  async (browser) => {
     for (const [[width, height], scale, upright] of CASES) {
       const where = `${width}x${height} ${upright ? 'upright' : 'flat'}`;
       const show = packShow();
@@ -111,6 +110,5 @@ const isOpen = (page) => page.evaluate(() => !$('helpmap').hidden);
       await context.close();
       assert.deepEqual(errors, [], `${where}: page errors`);
     }
-  } finally { await browser.close(); }
-  console.log('PASS: the strip as with ⌨, the ? listing the shortcuts on a hover; the help opens with a click on it, ? and F1, closes with Escape, ? or F1 and a click, holds back the mixer\'s keys and clicks, moves nothing, and places a callout for each part shown inside the window, clear of the others, at 1440x790, 1920x1080 and 1280x720, flat and upright, after a resize, and with the keys popover and the Scene card open');
-})().catch((e) => { console.error(e); process.exit(1); });
+    console.log('PASS: the strip as with ⌨, the ? listing the shortcuts on a hover; the help opens with a click on it, ? and F1, closes with Escape, ? or F1 and a click, holds back the mixer\'s keys and clicks, moves nothing, and places a callout for each part shown inside the window, clear of the others, at 1440x790, 1920x1080 and 1280x720, flat and upright, after a resize, and with the keys popover and the Scene card open');
+  });
