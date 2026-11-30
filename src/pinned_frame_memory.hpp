@@ -163,6 +163,13 @@ public:
         ledger_.setBudget(bytes);
         changed();
     }
+    /// An owner's budget for the whole device (PinnedBlockLedger::askBudget): the first asked
+    /// replaces the default, later ones only raise it, so the order owners open in does not matter.
+    void askBudget(size_t bytes) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ledger_.askBudget(bytes);
+        changed();
+    }
 
     /// PinnedBlockLedger's, for the device's owners: `owner` will want `count` blocks of `bytes`.
     void want(const void *owner, size_t bytes, int count, std::string name) {

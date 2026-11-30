@@ -71,8 +71,31 @@ int main() {
     assert(ledger.next(now).kind == Chore::Trim && ledger.bytes() == 4 * kBlock);
     assert(keep(ledger, &trimmed) == 0 && trimmed == 4 && ledger.bytes() == 0);
 
-    // A budget: blocks of another size are not made past it, the owner is named once, and spare
-    // blocks nobody wants are freed at once to make room.
+    // Reopened while the old decoder's frames are still out (FFmpeg gives back none of a pool's
+    // blocks before its last): the new one gets blocks of its own instead of copying every frame
+    // meanwhile, and the old ones, back at last, are spare and freed after the linger.
+    int old = 0, reopened = 0;
+    ledger.want(&old, kBlock, 2, "clip");
+    assert(keep(ledger) == 2);
+    uint8_t *out[2] = {ledger.take(&old, kBlock), ledger.take(&old, kBlock)};
+    ledger.forget(&old);
+    ledger.want(&reopened, kBlock, 2, "clip");
+    assert(keep(ledger) == 2 && ledger.bytes() == 4 * kBlock);
+    uint8_t *in[2] = {ledger.take(&reopened, kBlock), ledger.take(&reopened, kBlock)};
+    assert(in[0] && in[1]);
+    for (uint8_t *block: out) ledger.give(&old, block, now);
+    trimmed = 0;
+    assert(keep(ledger, &trimmed) == 0 && trimmed == 0 && ledger.spareBytes() == 2 * kBlock);
+    now += 30s;
+    assert(keep(ledger, &trimmed) == 0 && trimmed == 2 && ledger.bytes() == 2 * kBlock);
+    ledger.forget(&reopened);
+    for (uint8_t *block: in) ledger.give(&reopened, block, now);
+    now += 30s;
+    assert(keep(ledger) == 0 && ledger.bytes() == 0);
+
+    // A budget: blocks of another size are not made past it, spare blocks nobody wants are freed
+    // at once to make room, and the owner is named once it is short (not while a block of its
+    // size lies spare for it).
     ledger.setBudget(4 * kBlock);
     ledger.want(&uploader, kBlock, 2, "uploader");
     assert(keep(ledger) == 2);
@@ -81,10 +104,26 @@ int main() {
     trimmed = 0;
     ledger.want(&other, kOther, 2, "big clip");
     assert(keep(ledger, &trimmed, &named) == 1 && trimmed == 2);   // 2 spare freed, one 3000 fits 4000
-    assert(named == std::vector<std::string>{"big clip"} && ledger.bytes() == kOther);
-    assert(ledger.take(&other, kOther) && !ledger.take(&other, kOther));
+    assert(named.empty() && ledger.bytes() == kOther);
+    uint8_t *first = ledger.take(&other, kOther);
+    assert(first && !ledger.take(&other, kOther));
+    assert(keep(ledger, nullptr, &named) == 0 && named == std::vector<std::string>{"big clip"});
     named.clear();
     assert(keep(ledger, nullptr, &named) == 0 && named.empty());   // named once only
+    // Given what it wants (a bigger budget), then short again: named again, once.
+    ledger.setBudget(2 * kOther);
+    assert(keep(ledger, nullptr, &named) == 1 && named.empty());
+    assert(ledger.take(&other, kOther) && !ledger.take(&other, kOther));   // now it wants a third
+    assert(keep(ledger, nullptr, &named) == 0 && named == std::vector<std::string>{"big clip"});
+    // Another owner of that size while a block of it lies spare: nobody is named, there is one
+    // to take; once it is taken, the owner still short is.
+    int second = 0;
+    ledger.give(&other, first, now);
+    ledger.want(&second, kOther, 2, "second clip");
+    named.clear();
+    assert(keep(ledger, nullptr, &named) == 0 && named.empty());
+    assert(ledger.take(&second, kOther));
+    assert(keep(ledger, nullptr, &named) == 0 && named == std::vector<std::string>{"second clip"});
 
     // The driver refused a block: not asked again before the retry.
     ledger.setBudget(0);
@@ -93,5 +132,18 @@ int main() {
     assert(chore.kind == Chore::None && chore.wake == now + 1s);
     now += 1s;
     assert(ledger.next(now).kind == Chore::Grow);
+
+    // Budgets owners ask for: the device's, whichever opens first. The first replaces the
+    // default, later ones only raise it, 0 (no limit) above all.
+    PinnedBlockLedger asked(10000, 30s);
+    asked.askBudget(2000);
+    assert(asked.budget() == 2000);
+    asked.askBudget(1000);
+    assert(asked.budget() == 2000);
+    asked.askBudget(3000);
+    assert(asked.budget() == 3000);
+    asked.askBudget(0);
+    asked.askBudget(5000);
+    assert(asked.budget() == 0);
     return 0;
 }

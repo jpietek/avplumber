@@ -232,14 +232,16 @@ Recommended options for displaying live video:
     and decoders that take no caller's buffers, keep libavcodec's allocation. An object is
     `true` with settings: `blocks`, how many frames the decoder will have out at once, made
     from the stream's parameters when the node is created, before its first frame; `name`, what
-    the log calls the decoder; `budget_mib`, the device's page-locked memory of all decoders and
-    uploaders together (default a quarter of the host's memory). The device's blocks are made
+    the log calls the decoder (default the node's name); `budget_mib`, the device's page-locked
+    memory of all decoders and uploaders together (default a quarter of the host's memory): a
+    setting of the device, not of the decoder, so the first decoder that gives one replaces the
+    default and later ones only raise it (0, no limit, the highest). The device's blocks are made
     and freed by one thread, one at a time with a rest after each (each such driver call stalls
     every kernel launch of the process for milliseconds), and a closed decoder's are kept for
     half a minute for the next decoder of that layout (a restart's). A frame that finds no
     block ready (the first ones while the blocks are made, or past the budget, which the log
-    says once by `name`) is decoded into libavcodec's buffers and copied. Needs a `HAVE_CUDA=1`
-    build.
+    says by `name` once each time the decoder runs short) is decoded into libavcodec's buffers
+    and copied. Needs a `HAVE_CUDA=1` build.
 -   `options` (dictionary) - optional, options passed to libavcodec. For NVDEC CUarray output
     (`pixel_format` `cuarray` with `hwaccel_flags` `unsafe_output`) the decoded frames are the
     decoder's own fixed pool of surfaces, sized by the codec plus `extra_hw_frames`; the node
@@ -1220,7 +1222,10 @@ Frames with alpha in host memory as the mixer's alpha layer on a CUDA device. A 
 device in the layout its decoder made it, and one kernel pass converts and premultiplies it there.
 No CPU converts a sample. A frame decoded into page-locked memory of the device (`dec_video`'s
 `pinned_frames`) is read by the device where it is, and the node's thread only queues that and
-waits; any other frame is first copied once, as it is, into page-locked memory. The layouts
+waits; any other frame is first copied once, as it is, into page-locked memory: a block the
+node takes from the device's memory after 50 such frames in a row (the ones before go up through
+the driver's own staging) and gives back after 50 read where they are, so that a pinned decoder's
+first frames, which come while its blocks are made, do not keep a block for good. The layouts
 it reads: packed 8-bit RGB(A) in any byte order (`rgba`, `bgra`, `argb`, `abgr` and their opaque
 twins), planar Y'CbCr with or without alpha (4:2:0, 4:2:2, 4:4:4 at 8 to 16 bits, either byte
 order: ProRes 4444's `yuva444p12le`, libvpx's `yuva420p`...), semiplanar Y'CbCr and packed 8-bit

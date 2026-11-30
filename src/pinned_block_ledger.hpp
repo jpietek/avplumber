@@ -15,7 +15,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -32,7 +31,7 @@ public:
         size_t bytes = 0;
         uint8_t *block = nullptr;
         Clock::time_point wake = Clock::time_point::max();
-        std::vector<std::string> over_budget;   // owners that went without blocks for the budget, each named once
+        std::vector<std::string> over_budget;   // owners left without blocks by the budget, each once an episode
     };
 
 private:
@@ -41,6 +40,7 @@ private:
         int count = 0;        // asked for ahead
         int held = 0;         // taken and not given back
         int peak = 0;         // the most it wanted at once: held + 1 when none was ready
+        bool logged = false;  // named over the budget since its size last had the blocks wanted
         std::string name;
         int wanted() const { return std::max(count, peak); }
     };
@@ -52,8 +52,14 @@ private:
     std::unordered_map<const uint8_t *, size_t> blocks_;           // every block, held or spare, and its size
     std::unordered_map<size_t, std::deque<Spare>> spare_;          // by size, oldest first
     std::unordered_map<size_t, int> owned_;                         // blocks of each size, held or spare
-    std::set<std::string> logged_;                                  // names logged over the budget
+    // Blocks still held by owners forgotten since, by owner and by size: no owner can take them
+    // until they come back. A decoder's pool returns none before its last frame is released
+    // (FFmpeg frees an uninitialised AVBufferPool's buffers all at once then), so a restarted
+    // decoder of the same layout gets blocks of its own meanwhile, not the ones still out.
+    std::unordered_map<const void *, int> gone_;
+    std::unordered_map<size_t, int> stray_;
     size_t bytes_ = 0, budget_;
+    bool budget_asked_ = false;   // an owner asked for a budget: the default no longer stands
     Clock::duration linger_;
     Clock::time_point grow_after_{};   // the driver refused a block: not asked again before
 
@@ -63,10 +69,11 @@ private:
             if (owner.bytes == bytes) sum += owner.wanted();
         return sum;
     }
-    int surplus(size_t bytes) const {
-        const auto owned = owned_.find(bytes);
-        return (owned == owned_.end() ? 0 : owned->second) - target(bytes);
+    static int count(const std::unordered_map<size_t, int> &counts, size_t bytes) {
+        const auto it = counts.find(bytes);
+        return it == counts.end() ? 0 : it->second;
     }
+    int surplus(size_t bytes) const { return count(owned_, bytes) - count(stray_, bytes) - target(bytes); }
     uint8_t *popSpare(size_t bytes) {
         auto it = spare_.find(bytes);
         if (it == spare_.end() || it->second.empty()) return nullptr;
@@ -90,6 +97,12 @@ public:
     PinnedBlockLedger(size_t budget, Clock::duration linger): budget_(budget), linger_(linger) {}
 
     void setBudget(size_t bytes) { budget_ = bytes; }
+    /// The budget an owner asks for: the device has one, whoever opens first. The first asked
+    /// replaces the default; later ones only raise it, 0 (no limit) above all.
+    void askBudget(size_t bytes) {
+        if (!budget_asked_ || !bytes || (budget_ && bytes > budget_)) budget_ = bytes;
+        budget_asked_ = true;
+    }
     size_t budget() const { return budget_; }
     /// Page-locked bytes now, held or spare.
     size_t bytes() const { return bytes_; }
@@ -110,7 +123,15 @@ public:
         o.name = std::move(name);
     }
     /// `owner` wants nothing more; blocks it still holds come back through give().
-    void forget(const void *owner) { owners_.erase(owner); }
+    void forget(const void *owner) {
+        const auto it = owners_.find(owner);
+        if (it == owners_.end()) return;
+        if (it->second.held > 0) {
+            gone_[owner] += it->second.held;
+            stray_[it->second.bytes] += it->second.held;
+        }
+        owners_.erase(it);
+    }
 
     /// A spare block of `bytes` for `owner`, null when none is ready: the keeper then makes one
     /// more for it (want() first).
@@ -128,7 +149,12 @@ public:
     void give(const void *owner, uint8_t *block, Clock::time_point now) {
         const auto size = blocks_.find(block);
         if (size == blocks_.end()) return;
-        if (auto it = owners_.find(owner); it != owners_.end() && it->second.held > 0) --it->second.held;
+        if (auto it = owners_.find(owner); it != owners_.end()) {
+            if (it->second.held > 0) --it->second.held;
+        } else if (auto gone = gone_.find(owner); gone != gone_.end()) {
+            --stray_[size->second];
+            if (--gone->second == 0) gone_.erase(gone);
+        }
         spare_[size->second].push_back({block, now});
     }
 
@@ -136,8 +162,11 @@ public:
     Chore next(Clock::time_point now) {
         Chore idle;
         // Owners first: a size with fewer blocks than its owners want grows by one.
-        for (const auto &[key, owner]: owners_) {
-            if (surplus(owner.bytes) >= 0) continue;
+        for (auto &[key, owner]: owners_) {
+            if (surplus(owner.bytes) >= 0) {
+                owner.logged = false;
+                continue;
+            }
             if (now < grow_after_) {
                 idle.wake = grow_after_;
                 break;
@@ -151,9 +180,14 @@ public:
             // Over the budget: a spare block nobody wants makes room, at once.
             for (const auto &[bytes, list]: spare_)
                 if (!list.empty() && surplus(bytes) > 0) return trim(bytes);
-            for (const auto &[other_key, other]: owners_)
-                if (other.bytes == owner.bytes && other.held < other.wanted() && logged_.insert(other.name).second)
+            // Named once an episode, and not while a spare block of its size is there to take.
+            const auto spare = spare_.find(owner.bytes);
+            if (spare != spare_.end() && !spare->second.empty()) continue;
+            for (auto &[other_key, other]: owners_)
+                if (other.bytes == owner.bytes && other.held < other.wanted() && !other.logged) {
+                    other.logged = true;
                     idle.over_budget.push_back(other.name);
+                }
         }
         // Spare blocks nobody wants, once they have lain long enough, the longest lain first.
         const std::deque<Spare> *oldest = nullptr;

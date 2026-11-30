@@ -949,9 +949,10 @@ public:
             const std::string device = params["hwaccel"];
             const Parameters settings = pinned.is_object() ? pinned : Parameters::object();
             auto memory = InstanceSharedObjects<avp::PinnedFrameMemory>::get(nci.instance, device);
-            if (settings.count("budget_mib")) memory->setBudget(settings["budget_mib"].get<size_t>() << 20);
+            if (settings.count("budget_mib")) memory->askBudget(settings["budget_mib"].get<size_t>() << 20);
+            const std::string name = settings.value("name", params.value("name", in_codec + " decoder"));
             auto pool = std::make_shared<avp::PinnedFramePool>(memory, InstanceSharedObjects<HWAccelDevice>::get(nci.instance, device),
-                                                              settings.value("name", in_codec + " decoder"), settings.value("blocks", 0));
+                                                              name, settings.value("blocks", 0));
             pool->prepare(&cpar);
             frame_buffers = [pool](AVCodecContext *cc, AVFrame *frame, int flags) { return pool->getBuffer(cc, frame, flags); };
 #else

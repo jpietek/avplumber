@@ -196,6 +196,9 @@ class CudaPinnedUploader {
     std::shared_ptr<avp::PinnedFrameMemory> memory_;
     std::string name_;
     bool wanted_ = false;
+    // Staged: pictures in a row that came pageable, and that came page-locked (each counted up to
+    // kStagingSwitch).
+    int pageable_run_ = 0, locked_run_ = 0;
     // Packed or staged: the picture on the device, and what makes a frame of it there: the kernel
     // that unpacks a packed one, or the caller's conversion.
     CUdeviceptr staged_ = 0;
@@ -282,8 +285,8 @@ private:
         std::string error;
         if (!failed(cuCtxPushCurrent(cuda_->cuda_ctx), "cuCtxPushCurrent", error)) {
             // The bundled dynamic-loader header omits CU_STREAM_NON_BLOCKING (0x1).
-            // A staged picture's block is the memory's, taken when one is first copied
-            // (stagingBlock()): a caller whose pictures are page-locked where they are never needs it.
+            // A staged picture's block is the memory's, taken once pictures come pageable
+            // (uploadPicture()): a caller whose pictures are page-locked where they are never needs it.
             if (!failed(cuStreamCreate(&stream_, 0x1), "cuStreamCreate", error) &&
                 !failed(cuEventCreate(&readers_done_, CU_EVENT_DISABLE_TIMING), "cuEventCreate", error) && !convert_)
                 allocateBlock(write_combined, error);
@@ -332,6 +335,13 @@ private:
         }
         return static_cast<uint8_t *>(block_);
     }
+    // Staged: the block back to the memory, for whoever wants one of its size, and not asked for again.
+    void returnStagingBlock() {
+        if (block_) memory_->give(this, static_cast<uint8_t *>(block_));
+        memory_->forget(this);
+        block_ = nullptr;
+        wanted_ = false;
+    }
 
     /// Planes of a picture in host memory, laid out as layout() but for their strides.
     struct HostPlanes {
@@ -370,6 +380,17 @@ public:
     int64_t convertUs() const { return convert_us_; }
     /// Staged: how long the CPU took to copy the last picture into the block, 0 when it was not.
     int64_t copyUs() const { return copy_us_; }
+    /// Staged: whether the uploader holds a page-locked block of the memory's, or has asked for one.
+    bool staging() const { return wanted_; }
+
+    /// Staged: how many pictures in a row uploadPicture() is to see pageable before it asks the
+    /// memory for a block to copy them into, and page-locked before it gives the block back. A
+    /// pinned decoder's first frames come pageable while the keeper makes its blocks, paced
+    /// (PinnedFrameMemory::kRestAfterGrow: 8 blocks take 0.4 s, 24 frames at 60 fps), and later
+    /// a frame now and then while it makes one more: neither is to cost the device a block of
+    /// pinned memory for as long as the uploader lives. A source whose pictures are never
+    /// page-locked goes up through the driver's own staging for this many before it has one.
+    static constexpr int kStagingSwitch = 50;
 
     /// Device frames the pool has made so far.
     int framesAllocated() const { return pool_ ? pool_->allocated() : 0; }
@@ -417,12 +438,22 @@ public:
     }
     /// Staged: `picture` (of the staged format and size) as a CUDA frame. Read where it is when it
     /// is `page_locked` (avp::PinnedFrameMemory tells); else copied into the block first, the one
-    /// CPU pass over it, or, while the memory has no block ready for it, read where it is all the
-    /// same: the driver then copies it through page-locked buffers of its own, slower but the same
-    /// frame.
+    /// CPU pass over it, or, while the uploader has no block (see kStagingSwitch) or the memory
+    /// none ready for it, read where it is all the same: the driver then copies it through
+    /// page-locked buffers of its own, slower but the same frame.
+    /// The block is the memory's from kStagingSwitch pageable pictures in a row on, and given back
+    /// after as many page-locked ones.
     av::VideoFrame uploadPicture(const AVFrame *picture, bool page_locked) {
         copy_us_ = 0;
-        uint8_t *const block = page_locked ? nullptr : stagingBlock();
+        if (page_locked) {
+            pageable_run_ = 0;
+            locked_run_ = std::min(locked_run_ + 1, kStagingSwitch);
+            if (wanted_ && locked_run_ == kStagingSwitch) returnStagingBlock();
+        } else {
+            locked_run_ = 0;
+            pageable_run_ = std::min(pageable_run_ + 1, kStagingSwitch);
+        }
+        uint8_t *const block = !page_locked && (wanted_ || pageable_run_ == kStagingSwitch) ? stagingBlock() : nullptr;
         if (!block) return uploadPlanes(picture);
         const auto started = std::chrono::steady_clock::now();
         for (int i = 0; i < 4 && layout_.row_bytes[i]; ++i)
