@@ -1,11 +1,8 @@
 """Downstream keys as slots over a pool of alpha sources (pyplumber/mixer/dsk.py, config.py): one
 keyer input per pool source however many keys share it, a key of any alpha kind with every layer
-option of a scene item, live source switches, geometry and labels, and the C++ slot state
-(src/mixer/primitives/key_slots.hpp, tests/mixer/test_key_slots.cpp)."""
+option of a scene item, live source switches, geometry and labels (the C++ slot state,
+src/mixer/primitives/key_slots.hpp, is tests/mixer/test_key_slots.cpp, run by test_items.py)."""
 import json
-import shutil
-import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -13,7 +10,6 @@ from pyplumber.mixer import config as mixer_config
 from pyplumber.mixer.application import MixerOptions, build_application
 from test_audio_routing import _api
 
-ROOT = Path(__file__).resolve().parents[2]
 CANVAS = {"width": 1920, "height": 1080, "fps": 50}
 SOURCES = [
     {"id": "cam", "kind": "video", "path": "/media/cam.mp4", "width": 1920, "height": 1080},
@@ -273,17 +269,6 @@ def test_the_pool_may_be_named_and_a_key_source_joins_it():
         mixer_config.parse(show(sources=["cam"]))
     with pytest.raises(mixer_config.ConfigError, match="max_keys"):
         mixer_config.parse(show(max_keys=3))
-
-
-def test_key_slots_engine_side(tmp_path):
-    """tests/mixer/test_key_slots.cpp: no CUDA, no FFmpeg."""
-    compiler = shutil.which("g++") or shutil.which("clang++")
-    if not compiler:
-        pytest.skip("needs a C++ compiler")
-    binary = tmp_path / "test_key_slots"
-    subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "src"),
-                    str(ROOT / "tests/mixer/test_key_slots.cpp"), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True, timeout=10)
 
 
 def _setup_show(tmp_path, **changes):

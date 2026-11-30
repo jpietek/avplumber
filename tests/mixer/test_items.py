@@ -1,11 +1,7 @@
 """mixer.item (pyplumber/mixer/items.py): one writer of the scene items' on/off, fade and opacity
-state, sending every compositor of the mixer the same command; and the engine side of that state,
-src/mixer/primitives/layer_fades.hpp, through its C++ unit test."""
+state, sending every compositor of the mixer the same command; and the C++ unit tests of the engine's
+mixer primitives (src/mixer/primitives: layer fades, key slots, key and fill pairing)."""
 import json
-import os
-import pathlib
-import shutil
-import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +9,6 @@ import pytest
 from pyplumber.mixer import config as mixer_config
 from pyplumber.mixer.items import ItemStates
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
 BOX = {"x": 0, "y": 0, "w": 200, "h": 100}
 SHOW = {
     "canvas": {"width": 1920, "height": 1080, "fps": 50},
@@ -120,19 +115,6 @@ def test_bad_requests_are_refused_and_send_nothing(request_, message):
     assert engine.sent == []
 
 
-def test_layer_fades_engine_side(tmp_path):
-    """tests/mixer/test_layer_fades.cpp, where the FFmpeg the engine builds against (8 or later:
-    AVFrame.alpha_mode) is installed for pkg-config."""
-    compiler = shutil.which("g++") or shutil.which("clang++")
-    version = subprocess.run(["pkg-config", "--modversion", "libavutil"], capture_output=True, text=True)
-    if not compiler or version.returncode or int(version.stdout.split(".")[0]) < 60:
-        pytest.skip("needs a C++ compiler and libavutil 60 or later (FFmpeg 8) development files")
-    flags = subprocess.run(["pkg-config", "--cflags", "--libs", "libavutil"], capture_output=True, text=True, check=True).stdout.split()
-    binary = tmp_path / "test_layer_fades"
-    subprocess.run([compiler, "-std=c++17", "-D__STDC_CONSTANT_MACROS", "-O0", "-g", "-I", str(ROOT / "src"),
-                    "-I", str(ROOT / "deps/avcpp/src"), "-I", str(ROOT / "deps/include"),
-                    str(ROOT / "tests/mixer/test_layer_fades.cpp"), "-o", str(binary), *flags], check=True)
-    # A libavutil outside the loader's path (a private prefix named by PKG_CONFIG_PATH) is found at run time too.
-    libdir = subprocess.run(["pkg-config", "--variable=libdir", "libavutil"], capture_output=True, text=True, check=True).stdout.strip()
-    env = {**os.environ, "LD_LIBRARY_PATH": os.pathsep.join(filter(None, [libdir, os.environ.get("LD_LIBRARY_PATH", "")]))}
-    subprocess.run([str(binary)], check=True, timeout=10, env=env)
+@pytest.mark.parametrize("name, avutil", [("test_layer_fades", True), ("test_key_slots", False), ("test_alpha_pairing", False)])
+def test_engine_primitives(cpp_test, name, avutil):
+    cpp_test(name, avutil=avutil)

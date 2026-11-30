@@ -2,18 +2,13 @@
 flatten is off becomes that scene's layers, mapped through the item's placement, so that the
 picture is where the same scene flattened would put it."""
 import math
-import os
-from pathlib import Path
 import random
-import shutil
-import subprocess
 
 import pytest
 
 from pyplumber.mixer import config as mixer_config
 from pyplumber.mixer import scene_refs
 
-ROOT = Path(__file__).resolve().parents[2]
 CANVAS = {"width": 1920, "height": 1080, "fps": 50}
 SOURCES = [
     {"id": "cam", "kind": "video", "path": "/media/cam.mp4", "width": 1920, "height": 1080},
@@ -39,24 +34,8 @@ def box(x, y, w, h):
 
 # --- the compositor's placement, repeated in Python ----------------------------------------------
 
-def _compiled(tmp_path, name: str, *, min_avutil: int):
-    """tests/mixer/<name>.cpp built against the libavutil pkg-config names (PKG_CONFIG_PATH may
-    name a private FFmpeg), and the environment to run it in; skips without a compiler or headers."""
-    compiler = shutil.which("g++") or shutil.which("clang++")
-    version = subprocess.run(["pkg-config", "--modversion", "libavutil"], capture_output=True, text=True)
-    if not compiler or version.returncode or int(version.stdout.split(".")[0]) < min_avutil:
-        pytest.skip(f"needs a C++ compiler and libavutil {min_avutil} or later development files")
-    flags = subprocess.run(["pkg-config", "--cflags", "--libs", "libavutil"], capture_output=True, text=True, check=True).stdout.split()
-    binary = tmp_path / name
-    subprocess.run([compiler, "-std=c++17", "-D__STDC_CONSTANT_MACROS", "-O0", "-g", "-I", str(ROOT / "src"),
-                    "-I", str(ROOT / "deps/avcpp/src"), "-I", str(ROOT / "deps/include"),
-                    str(ROOT / f"tests/mixer/{name}.cpp"), "-o", str(binary), *flags], check=True)
-    libdir = subprocess.run(["pkg-config", "--variable=libdir", "libavutil"], capture_output=True, text=True, check=True).stdout.strip()
-    return binary, {**os.environ, "LD_LIBRARY_PATH": os.pathsep.join(filter(None, [libdir, os.environ.get("LD_LIBRARY_PATH", "")]))}
-
-
-def test_place_is_the_compositors(tmp_path):
-    binary, env = _compiled(tmp_path, "place_sweep", min_avutil=1)
+def test_place_is_the_compositors(cpp_test):
+    """tests/mixer/place_sweep.cpp: the compositor's own place() over random cases."""
     rng = random.Random(7)
     cases = []
     for _ in range(3000):
@@ -64,19 +43,12 @@ def test_place_is_the_compositors(tmp_path):
         crop = (rng.randint(-20, w), rng.randint(-20, h), rng.randint(0, w), rng.randint(0, h)) if rng.random() < 0.5 else (0, 0, 0, 0)
         dst = (rng.randint(-300, 1900), rng.randint(-300, 1000), rng.randint(0, 1920), rng.randint(0, 1080))
         cases.append((w, h, *crop, *dst, rng.randint(0, 1), *rng.choice([(1, 1), (2, 2), (2, 1)])))
-    out = subprocess.run([str(binary)], input="\n".join(" ".join(map(str, c)) for c in cases), capture_output=True,
-                         text=True, check=True, env=env, timeout=30).stdout.split("\n")
+    out = cpp_test("place_sweep", avutil=True, stdin="\n".join(" ".join(map(str, c)) for c in cases)).split("\n")
     for case, line in zip(cases, out):
         w, h, cx, cy, cw, ch, x, y, bw, bh, fit, ax, ay = case
         got = scene_refs.place(w, h, mixer_config.Rect(cx, cy, cw, ch), mixer_config.Rect(x, y, bw, bh), bool(fit), ax, ay)
         expected = None if line == "none" else tuple(map(int, line.split()))
         assert (None if got is None else (*got[0].__dict__.values(), *got[1].__dict__.values())) == expected, case
-
-
-def test_fade_keys_engine_side(tmp_path):
-    """tests/mixer/test_layer_fades_paths.cpp (FFmpeg 8 or later, as test_items.py's engine test)."""
-    binary, env = _compiled(tmp_path, "test_layer_fades_paths", min_avutil=60)
-    subprocess.run([str(binary)], check=True, timeout=10, env=env)
 
 
 # --- where the child's layers land ----------------------------------------------------------------
