@@ -525,7 +525,7 @@ const { chromium } = require('playwright');
       '        "dsk": ["lower_third", "ticker", "bug_left", "bug_right"], "clean_feed": True, "dsk_keys": keys}',
       'pack = {"orientation": "landscape", "bit_depth": 8, "chroma": "420", "fps": 25, "scene_count": 32}',
       'def show(profile, **s):',
-      '    recipe = sr.recipe_for(profile, {**sr.desktop_preset(96, profile), "dsk": [], "clean_feed": False, **s})',
+      '    recipe = sr.recipe_for(profile, {**sr.desktop_preset(96, profile), "dsk": [], "clean_feed": False, "graphics_pack": "off", **s})',
       '    return {"profile": profile, "saved": recipe["setup"], "counts": sr.show_counts(recipe)}',
       'print(json.dumps({',
       '  "scaled": show(big, **test),',   // the test show: capped total, weights saved as proportions
@@ -608,7 +608,7 @@ const { chromium } = require('playwright');
     assert.equal(await pack.isChecked(), false);
     assert.equal(await page.locator('#gallery-toggle').isHidden(), true);
     assert.match(await text('pack-note'), /^Adds 11 graphics as sources \(2 NVDEC decodes; the rest decoded on the CPUs, 1 alpha clip unit\), 7 keys and 11 scenes, which the mixer page lists under Graphics/);
-    assert.match(await text('preset-memory'), /Counts include four keys\.$/);
+    assert.match(await text('preset-memory'), /Counts include four keys and the graphics pack\.$/);
     await pack.check();
     assert.equal(await page.locator('#gallery-toggle').isVisible(), true);
     // The 192-input show at the limit: the pack's 11 come out of the show's own sources, the total stays 192.

@@ -100,31 +100,36 @@ DECODE_MIXES = {"profile": {}, "h264": {"codec": "h264"},
 
 
 
-# Desktop show sizes, total inputs with the four keys: 96 and 192 are the former Low and High.
+# Desktop show sizes, total inputs with the four keys and the graphics pack's graphics: 96 and 192
+# are the former Low and High.
 DESKTOP_SIZES = (24, 48, 96, 192)
+# The desktop shows carry the graphics pack, without its format gallery, so a first show has graphics with alpha.
+DESKTOP_PACK = graphics_pack.cost(25, False)
 
 
 def desktop_preset(total: int | Literal["low", "high"], profile=None):
-    """A 1080p25 SDR desktop show of *total* inputs ("low" is 96, "high" 192), split as the 192-input
-    one: 120 decoded, 32 raw NV12 and 36 browser pages beside the four keys, scaled down."""
+    """A 1080p25 SDR desktop show of *total* inputs ("low" is 96, "high" 192): the four keys, the
+    graphics pack's graphics and, for the rest, decoded videos, raw NV12 and browser pages as 120, 32
+    and 36 of the former 192-input show."""
     total = {"low": 96, "high": 192}[total] if isinstance(total, str) else total
-    decoded, raw = round(total * 120 / 192), round(total * 32 / 192)
-    pages = total - decoded - raw - len(DSK_PAGES)
+    decoded, pages, raw = allocate(total - len(DSK_PAGES) - DESKTOP_PACK.sources, [120, 36, 32])
     return {**DEFAULT_SETTINGS, "orientation": "landscape", "fps": 25, "bit_depth": 8, "chroma": "420",
-            "scene_count": min(256, (profile or {"max_scenes": 256}).get("max_scenes", 192)),
-            "source_count": total - len(DSK_PAGES), "weights": [decoded, 0, 0, 0, pages, raw, 0, 0, 0, 0],
-            "dsk": list(DSK_PAGES), "clean_feed": True}
+            "scene_count": min(256, (profile or {"max_scenes": 256}).get("max_scenes", 192)) - DESKTOP_PACK.scenes,
+            "source_count": decoded + pages + raw, "weights": [decoded, 0, 0, 0, pages, raw, 0, 0, 0, 0],
+            "dsk": list(DSK_PAGES), "clean_feed": True, "graphics_pack": "on"}
 
 
 def desktop_fits(profile, preset):
-    """Every input of *preset* within the profile's 25 fps decode, browser, upload and source limits:
-    recipe_for would otherwise scale the show down rather than refuse it."""
+    """Every input of *preset*, the graphics pack's too, within the profile's 25 fps decode, browser,
+    upload, CPU decoding and source limits: recipe_for would otherwise scale the show down rather than
+    refuse it."""
     decoded, pages, raw = preset["weights"][0], preset["weights"][4], preset["weights"][5]
     keys = len(preset["dsk"])
-    return (decoded <= profile["nvdec_decodes"][25] and pages + keys <= browser_limit(profile, 25)
+    return (decoded + DESKTOP_PACK.nvdec <= profile["nvdec_decodes"][25] and pages + keys <= browser_limit(profile, 25)
             and raw <= profile["raw_upload_units"][25]
-            and preset["source_count"] + keys <= source_limit(profile, 25)
-            and preset["scene_count"] <= profile.get("max_scenes", 192))
+            and DESKTOP_PACK.cpu_units <= profile.get("alpha_clips", {}).get(25, 0)
+            and preset["source_count"] + keys + DESKTOP_PACK.sources <= source_limit(profile, 25)
+            and preset["scene_count"] + DESKTOP_PACK.scenes <= profile.get("max_scenes", 192))
 
 
 def desktop_suggested(profile):

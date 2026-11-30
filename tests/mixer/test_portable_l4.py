@@ -52,7 +52,7 @@ def test_seed_does_not_replace_an_adopted_show(tmp_path):
 
 
 @pytest.mark.parametrize(("size", "total", "decoded", "raw", "browser"), [
-    ("low", 96, 60, 16, 20), ("high", 192, 120, 32, 40),
+    ("low", 96, 52, 14, 19), ("high", 192, 113, 30, 38),
 ])
 def test_desktop_presets_plan_exact_inputs_and_fit_session_limit(tmp_path, monkeypatch, size, total, decoded, raw, browser):
     # The unscaled GeForce profile: no GPU, rather than this host's, whose free memory varies.
@@ -63,9 +63,11 @@ def test_desktop_presets_plan_exact_inputs_and_fit_session_limit(tmp_path, monke
     l4_seed.seed("low" if size == "low" else path, tmp_path, "geforce")
     recipe = json.loads((tmp_path / "demo.json").read_text())
     show = plan(recipe, tmp_path)[0]
+    # The total counts the four keys and the graphics pack's 11 graphics, and so do the 256 scenes.
     assert len(show["sources"]) == total
     assert recipe["setup"]["weights"] == [decoded, 0, 0, 0, browser - 4, raw, 0, 0, 0, 0]
-    assert len(recipe["dsk"]) == 4
+    assert len(recipe["dsk"]) == 4 and recipe["graphics_pack"] == {"gallery": False}
+    assert len([s for s in show["sources"] if s["id"].startswith("gfx_")]) == 11
     assert show["canvas"]["raw_upload"] == "resident"
     assert len(show["scenes"]) == 256
     assert show["canvas"]["fps"] == 25 and show["canvas"]["working_format"] == "nv12"

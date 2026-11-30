@@ -452,7 +452,7 @@ def setup_modules():
 
 def alpha_setup(setup_runtime, **changes):
     return {**setup_runtime.desktop_preset(24), "weights": [10, 0, 0, 0, 4, 4, 0, 0, 0, 2], "source_count": 20,
-            "dsk": [], "clean_feed": False, **changes}
+            "dsk": [], "clean_feed": False, "graphics_pack": "off", **changes}
 
 
 def test_setup_offers_alpha_clips_as_the_tenth_source_type():
@@ -526,7 +526,7 @@ def test_a_show_above_its_canvas_keeps_its_alpha_clips_and_their_keys():
     profile = geforce_profile(_desktop_gpus()[0])
     keys = [{"source": "alpha:0", "place": "lower_third", "on": False}, {"source": "alpha:1", "place": "bug_right", "on": False}]
     settings = {**setup_runtime.desktop_preset(96, profile), "fps": 25, "bit_depth": 8, "chroma": "422", "source_count": 92,
-                "weights": [40, 0, 0, 20, 16, 8, 0, 0, 0, 8], "dsk_keys": keys}
+                "weights": [40, 0, 0, 20, 16, 8, 0, 0, 0, 8], "dsk_keys": keys, "graphics_pack": "off"}
     recipe = setup_runtime.recipe_for(profile, settings)
     saved = recipe["setup"]
     assert saved["source_count"] == setup_runtime.source_limit(profile, 25, 8, "422") - len(saved["dsk"]) < 92

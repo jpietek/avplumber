@@ -634,7 +634,7 @@ async function refresh(){
     const gpu=desktop.gpu;
     presetMemory=(gpu?`${gpu.name} · ${gpu.nvdec} NVDEC · ${gpu.nvenc} NVENC · ${(gpu.free_mib/1024).toFixed(1)} GiB free`+
      (gpu.known?'':' (not in NVIDIA\'s engine table)')+`. Sizes scale the measured ${gpu.reference==='tesla_t4'?'T4':'L4'} to this GPU: estimates.`
-     :'GPU not detected: sizes use the L4 limits.')+(desktop.fits[desktop.suggested]?'':' The smallest show may not fit.')+' Counts include four keys.';
+     :'GPU not detected: sizes use the L4 limits.')+(desktop.fits[desktop.suggested]?'':' The smallest show may not fit.')+' Counts include four keys and the graphics pack.';
     $('preset-memory').textContent=presetMemory;
    }
    const settings=status.settings??desktop?.presets[desktop.suggested];
