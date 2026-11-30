@@ -19,6 +19,9 @@ extern "C" {
 // (dec_video's `pinned_frames`) is read by the device where it is: this node's thread then only
 // queues the work and sleeps until it is done. Any other frame is copied once into page-locked
 // memory first, the one CPU pass over the picture (about 4 ms of a core for a 1080p yuva444p12le one).
+// When the device has no page-locked memory left for that copy (the moment a decoder's frames
+// come in libavcodec's own buffers for want of it), the device reads the frame where it is, through
+// the driver's own copy: slower, but the source goes on.
 //
 // `storage` bgra (the default) makes 8-bit packed RGB, what the compositor's packed path draws;
 // yuva the canvas's own Y'CbCr (`canvas_format`, `canvas_color`) with an alpha plane and a chroma
@@ -84,24 +87,16 @@ public:
         const bool interlaced = src->flags & AV_FRAME_FLAG_INTERLACED;
         if (!uploader_ || format != format_ || src->width != width_ || src->height != height_ || interlaced != interlaced_)
             open(format, src->width, src->height, interlaced);
-        const auto started = Clock::now();
-        // Page-locked where the decoder wrote it: the device reads it there. `in` keeps the memory
-        // from being decoded into again until the upload has returned.
-        const bool direct = pinned_->holds(src);
-        if (!direct) {
-            // Every plane as the decoder made it: the one CPU pass over the picture.
-            const RawPictureLayout &layout = uploader_->layout();
-            for (int plane = 0; plane < 4 && layout.row_bytes[plane]; ++plane)
-                av_image_copy_plane(uploader_->block() + layout.plane_offset[plane], layout.row_bytes[plane], src->data[plane],
-                                    src->linesize[plane], layout.row_bytes[plane], layout.rows[plane]);
-        }
         const AlphaMode mode = alpha_mode_.load();
         premultiplied_ = mode == AlphaMode::Premultiplied || (mode == AlphaMode::Auto && src->alpha_mode == AVALPHA_MODE_PREMULTIPLIED);
         converter_->setSource(source_color_.space >= 0 ? static_cast<AVColorSpace>(source_color_.space) : src->colorspace,
                               source_color_.range >= 0 ? static_cast<AVColorRange>(source_color_.range) : src->color_range,
                               premultiplied_);
-        const auto copied = Clock::now();
-        av::VideoFrame out = direct ? uploader_->uploadPlanes(src) : uploader_->upload();
+        // Page-locked where the decoder wrote it: the device reads it there. `in` keeps the memory
+        // from being decoded into again until the upload has returned.
+        const bool direct = pinned_->holds(src);
+        const auto started = Clock::now();
+        av::VideoFrame out = uploader_->uploadPicture(src, direct);
         const auto uploaded = Clock::now();
         if (const int r = av_frame_copy_props(out.raw(), src); r < 0)
             throw Error("host_to_cuda: av_frame_copy_props: " + av::error2string(r));
@@ -110,9 +105,10 @@ public:
         out.setComplete(true);
         ++frames_;
         if (direct) ++direct_frames_;
-        copy_us_ = direct ? 0 : std::chrono::duration_cast<std::chrono::microseconds>(copied - started).count();
+        copy_us_ = uploader_->copyUs();
         convert_us_ = uploader_->convertUs();
-        upload_us_ = std::chrono::duration_cast<std::chrono::microseconds>(uploaded - copied).count() - convert_us_.load();
+        upload_us_ = std::chrono::duration_cast<std::chrono::microseconds>(uploaded - started).count() - copy_us_.load() -
+                     convert_us_.load();
         this->sink_->put(out);
     }
 
@@ -123,7 +119,8 @@ public:
     av::PixelFormat realPixelFormat() override { return storage_.format; }
 
     // `frames` all left tagged premultiplied, `direct_frames` of them read by the device where the
-    // decoder wrote them (`copy_us` 0); `premultiplied_source`: whether the last one came so.
+    // decoder wrote them (`copy_us` 0, as also for a frame read from pageable memory for want of
+    // page-locked memory); `premultiplied_source`: whether the last one came so.
     // `pinned_mib`: the page-locked decoder frames of the whole device, every source's.
     Parameters getObject(const std::string key) override {
         if (key != "stats") throw Error("host_to_cuda: unknown object " + key);
