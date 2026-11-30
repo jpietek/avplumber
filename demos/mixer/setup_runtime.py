@@ -110,13 +110,16 @@ DESKTOP_PACK = graphics_pack.cost(25, False)
 def desktop_preset(total: int | Literal["low", "high"], profile=None):
     """A 1080p25 SDR desktop show of *total* inputs ("low" is 96, "high" 192): the four keys, the
     graphics pack's graphics and, for the rest, decoded videos, raw NV12 and browser pages as 120, 32
-    and 36 of the former 192-input show."""
+    and 36 of the former 192-input show; with source thumbnails and as many extra AUX outputs as fit."""
     total = {"low": 96, "high": 192}[total] if isinstance(total, str) else total
     decoded, pages, raw = allocate(total - len(DSK_PAGES) - DESKTOP_PACK.sources, [120, 36, 32])
     return {**DEFAULT_SETTINGS, "orientation": "landscape", "fps": 25, "bit_depth": 8, "chroma": "420",
             "scene_count": min(256, (profile or {"max_scenes": 256}).get("max_scenes", 192)) - DESKTOP_PACK.scenes,
             "source_count": decoded + pages + raw, "weights": [decoded, 0, 0, 0, pages, raw, 0, 0, 0, 0],
-            "dsk": list(DSK_PAGES), "clean_feed": True, "graphics_pack": "on"}
+            "dsk": list(DSK_PAGES), "clean_feed": True, "graphics_pack": "on",
+            # Source thumbnails and every extra AUX output the encoders have room for: applying a show
+            # lowers extra_aux to that room (setup_runtime.extra_aux_limit), as the page does.
+            "source_thumbnails": True, "extra_aux": 30}
 
 
 def desktop_fits(profile, preset):
