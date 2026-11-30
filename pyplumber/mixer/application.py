@@ -1399,6 +1399,10 @@ def _build_from_config(options: MixerOptions, cfg: "mixer_config.MixerConfig", a
     from .live_scenes import LiveScenes, register_live_scene_commands
     live = LiveScenes(avp, mixer, cfg, items=items, aux=list(aux or ()), keyer=keyer, on_commit=committed)
     register_live_scene_commands(avp, live)
+    from .input_slots import InputSlots, register_input_commands
+    register_input_commands(avp, InputSlots(
+        avp, cfg, program=[mixer._n("comp_a"), mixer._n("comp_b")], program_inputs=compositor_inputs,
+        aux=[bus.node_name for bus in aux or ()], flatten_nodes=lambda: _flatten_nodes(mixer), external=list(external)))
     # The debug overlay of scene items with "debug": true, switched while the show runs:
     # mixer.debug_overlay {"enabled": bool, "output": "program" | <aux bus id>} (every output when
     # none is named); without "enabled" it only reports. Off, a compositor reads one flag a frame.

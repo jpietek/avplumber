@@ -468,6 +468,29 @@ creates and destroys nothing, and a show that shrinks keeps what it ran; decoder
 when sources of another format leave more than `park_limit` behind, or for the pool budget.
 See `dec_video` in [NODES.md](NODES.md).
 
+`mixer.input {"source", "op", "url"?, "keep_decoder"?}` does this for a source the show declares
+(`pyplumber/mixer/input_slots.py`); `mixer.input_status` lists every source with its `state`
+(`on` or `stopped`), the `url` it reads and the `ops` it takes.
+
+- `stop`: its group stops, then the scene slots, every AUX bus and every flattened scene drawing
+  now are told `release_input`. The keyer has no such input: it never waits for a key's source,
+  and a stopped one holds its last picture.
+- `start`: the group starts again, the way it was stopped.
+- `swap`: the input node reads `url` instead, from the start (the group restarts; a stopped
+  source keeps it for its next start). `url` must be the absolute path of an existing file of
+  the source's own format: for `video`, the codec, size and decoded pixel format of the file it
+  plays (ffprobe; a still for a still); for `nv12`, `p010` and `v210`, whole pictures of its
+  declared size. The control port sets any node parameter already (`node.param.set`); this
+  command adds no other reach.
+- `keep_decoder: true` stops and starts the input node(s) only, not the group: the decoder stays
+  open, so a file of the same format creates and destroys nothing.
+
+Browser pages and flattened scenes take none of these: a page is painted by the capture service,
+and a restarted import shows a static page only once it reloads there; a flattened scene is
+switched with `mixer.flatten`. NDI and MXL feeds, CUDA IPC sources, key and fill pairs (two files)
+and image sequences stop and start but do not swap. Routed sources (`mixer.routed_source`, the
+CLI's `--input` shows) are no slots: the command exists in shows built from a config.
+
 The `nvidia_l4_cuarray` profile selects `source_fan_out: "event_loop"`,
 `decoded_frames_ahead: 1`, and 16 ms Program/AUX input polling. Fan-out then runs
 on the source's pacing loop instead of a dedicated thread. Its nonblocking node
