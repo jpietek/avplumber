@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import copy
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Optional
 
 # Where an added item goes, as fractions of the canvas (x, y, w, h); its picture fits the box
 # (the item's default fit, contain). The two pip places are the ones Setup offered first.
@@ -186,7 +186,3 @@ def unique_id(base: str, taken: Iterable[Optional[str]]) -> str:
 def edited(doc: Dict[str, Any], scene_id: str, op: Dict[str, Any]) -> Dict[str, Any]:
     """A copy of *doc* with one operator change of *scene_id* (apply_op's *op*) applied."""
     return apply(copy.deepcopy(doc), apply_op({}, scene_id, op, doc))
-
-
-def added_ids(edits: Dict[str, Any], scene_id: str) -> List[str]:
-    return [entry["id"] for entry in normalized(edits.get(scene_id, {}), scene_id).get("added", [])]

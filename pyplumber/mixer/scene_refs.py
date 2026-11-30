@@ -130,11 +130,6 @@ def check(uses_: Mapping[str, Sequence[str]], flattened: Iterable[str], *, max_d
     return levels
 
 
-def parents_of(cfg, scene_id: str) -> List[str]:
-    """The scenes whose items name *scene_id*, inline or flattened, in show order."""
-    return [s.id for s in cfg.scenes if any(item.source == scene_id for item in s.items)]
-
-
 # --- geometry ------------------------------------------------------------------------------------
 
 def chroma_align(working_format: str) -> Tuple[int, int]:
