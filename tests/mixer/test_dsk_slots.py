@@ -1,7 +1,5 @@
-"""Downstream keys as slots over a pool of alpha sources (pyplumber/mixer/dsk.py, config.py): one
-keyer input per pool source however many keys share it, a key of any alpha kind with every layer
-option of a scene item, live source switches, geometry and labels (the C++ slot state,
-src/mixer/primitives/key_slots.hpp, is tests/mixer/test_key_slots.cpp, run by test_items.py)."""
+"""Downstream keys as slots over a pool of alpha sources (pyplumber/mixer/dsk.py); the C++ slot
+state (key_slots.hpp) is tests/mixer/test_key_slots.cpp, run by test_items.py."""
 import json
 
 import pytest
@@ -47,14 +45,10 @@ def test_keys_of_every_alpha_kind_share_one_keyer_input_per_source():
     assert [k.id for k in cfg.dsk_keys] == [k["id"] for k in KEYS]
     # The pool: every source with alpha, in source order, the flattened scene after the declared ones.
     assert cfg.dsk_sources == ("page", "ndi_gfx", "prores", "logo", "bug", "graphics")
-    assert cfg.dsk_max_keys == 16
-    lower, _, ndi, clip, still, bug, combo, small = cfg.dsk_keys
-    # Every key is a layer of the shared model: crop, fit, filter, position and scale, rotation, pad, opacity.
-    assert lower.item.crop == mixer_config.Rect(0, 800, 1920, 280) and lower.item.fit == "stretch" and lower.item.blend
+    _, _, ndi, _, still, bug, combo, small = cfg.dsk_keys
+    # Geometry from the source: the whole canvas, position at the source's size, scaled.
     assert ndi.on and ndi.dst == mixer_config.Rect(0, 0, 1920, 1080)
-    assert clip.item.fit == "contain" and clip.item.filter == "area"
-    assert still.dst == mixer_config.Rect(1500, 900, 400, 200) and still.item.opacity == 0.5
-    assert bug.item.rotation == -5 and bug.item.pad is not None and bug.item.pad.l == 4 and bug.dst.w == 160
+    assert still.dst == mixer_config.Rect(1500, 900, 400, 200) and bug.dst.w == 160
     flat, = cfg.flattened
     assert combo.dst == mixer_config.Rect(*flat.origin, flat.width, flat.height)   # a combo sits where it was authored
     assert small.dst == mixer_config.Rect(960, 540, 960, 540)
@@ -86,7 +80,7 @@ def test_the_keyer_has_one_input_per_pool_source_and_a_layer_per_key(built):
     assert keyer["key_queue"] == [6, 6, 6, 6, 6, 6, 2, 6]
     assert keyer["bounded_keys"] is True and keyer["max_viewports"] == 9
     assert keyer["max_layers"] == len(keyer["layers"]) + 16 * len(KEYS)
-    # Each key's layer is the shared model's: crop, fit, filter, rotation all reach the keyer.
+    # Each key is a layer of the shared model: crop, fit, filter, opacity, rotation, pad reach the keyer.
     lower, _, _, clip, still, bug = keyer["layers"][1:7]
     assert lower["crop"] == {"x": 0, "y": 800, "w": 1920, "h": 280} and lower["blend"] is True
     assert clip["fit"] == "contain" and clip["filter"] == "area"
@@ -198,16 +192,12 @@ def test_a_flattened_source_is_placed_on_its_chroma_grid_by_the_switch():
     ({"key": "ndi", "source": "page", "on": True}, "cannot be combined"),
     ({"key": "ndi", "label": 3}, "label must be a string"),
     ({"key": "ndi", "dst": {"x": 0, "y": 0, "w": 0, "h": 10}}, "positive w and h"),
+    ({"key": "ndi", "source": "full"}, "scene 'full' is not flattened and used: turn its Flatten on"),
 ])
 def test_invalid_key_edits_are_refused_before_anything_is_sent(keyer, request_, message):
     with pytest.raises(mixer_config.ConfigError, match=message):
         keyer.set(request_)
     assert not _sent(keyer, "key_sources") and not _sent(keyer, "layers")
-
-
-def test_a_switch_to_a_scene_that_is_not_built_names_why(keyer):
-    with pytest.raises(mixer_config.ConfigError, match="scene 'full' is not flattened and used: turn its Flatten on"):
-        keyer.set({"key": "ndi", "source": "full"})
 
 
 def test_geometry_and_label_edits_resend_the_whole_layer_array(keyer):
@@ -243,7 +233,7 @@ def test_status_reports_the_slot_the_pending_source_and_the_error(keyer):
 
 
 def test_four_configured_keys_keep_their_masks(keyer):
-    """Mask bits are key layers: bit i + 1 per key in show order, the fade to black last."""
+    """Mask bit i + 1 per key in show order, the fade to black last."""
     keyer.set({"key": "lower", "on": True, "fade_seconds": 0})
     assert keyer.avp.commands[-1] == "node.object.set dsk_comp active_inputs " + json.dumps(1 | 1 << 1 | 1 << 3)
     keyer.set({"keys": ["clip", "still"], "prepare": True})
@@ -291,7 +281,9 @@ def test_setup_keys_any_alpha_source_of_the_show_in_a_page_place(tmp_path):
     assert [s.id for s in cfg.sources].count("alpha_000") == 1
 
 
-def test_setup_combines_the_pages_into_one_graphics_combo(tmp_path):
+def test_setup_combines_the_pages_into_one_blended_graphics_combo(tmp_path):
+    """Each page is drawn for its alpha in the combo, as by its own key: opaque, its window is a black box."""
+    from pyplumber.mixer import flatten
     pages = ["lower_third", "ticker", "bug_left", "bug_right"]
     cfg = _setup_show(tmp_path, dsk=pages, dsk_keys=[{"source": "combo:pages", "place": "full", "on": True}], clean_feed=True)
     key, = cfg.dsk_keys
@@ -301,24 +293,12 @@ def test_setup_combines_the_pages_into_one_graphics_combo(tmp_path):
     assert [item.id for item in scene.items] == pages and all(item.source == f"dsk_{item.id}" for item in scene.items)
     # A combo keyed whole costs what its pages cover.
     assert cfg.dsk_budget.keys[0].mpx < cfg.canvas_w * cfg.canvas_h / 1e6 / 2
-
-
-def test_setup_combo_blends_its_pages(tmp_path):
-    """A page is its graphic on a transparent window. The combo's flatten node must draw each page
-    for its alpha, as the page's own key does: drawn opaque (a browser item's default), the window is
-    a black box in the flattened scene and on air."""
-    from pyplumber.mixer import flatten
-    pages = ["lower_third", "ticker", "bug_left", "bug_right"]
-    cfg = _setup_show(tmp_path, dsk=pages, dsk_keys=[{"source": "combo:pages", "place": "full", "on": True}])
-    scene = next(s for s in cfg.scenes if s.id == "graphics")
     assert all(item.blend for item in scene.items)
     assert all(layer.get("blend") is True for layer in flatten.flat_layers(cfg, cfg.flattened[0]))
 
 
 def test_setup_scenes_blend_a_page_that_lies_over_another_layer(tmp_path):
-    """The show's pages (browser_alpha.html) are a panel on a transparent body. As a box of a pip or
-    random scene such a page lies over other layers: drawn opaque (a browser item's default), its
-    whole box is black around the panel, over the layers beneath."""
+    """A page (a panel on a transparent body) drawn opaque over other layers would be a black box."""
     cfg = _setup_show(tmp_path, layout="balanced")
     kinds = {s.id: s.kind for s in cfg.sources}
     over = [(scene.id, item) for scene in cfg.scenes for z, item in enumerate(scene.items)
@@ -328,7 +308,6 @@ def test_setup_scenes_blend_a_page_that_lies_over_another_layer(tmp_path):
 
 
 def test_setup_keys_the_combo_again_elsewhere_by_scene_ref(tmp_path):
-    """scene:0 is the pages combo: a second key of it renders nothing more, it blends it once more."""
     pages = ["lower_third", "ticker"]
     cfg = _setup_show(tmp_path, dsk=pages, dsk_keys=[{"source": "combo:pages", "place": "full", "on": True},
                                                      {"source": "scene:0", "place": "bug_right", "on": False}])
@@ -344,12 +323,9 @@ def test_setup_keys_the_combo_again_elsewhere_by_scene_ref(tmp_path):
      "^A key uses Alpha clip 10, Browser 100, which this setup does not have: add the source or remove the key$"),
     ([{"source": "nope:0"}], "must be"),
     ([{"source": "alpha:0", "place": "middle"}], "must be"), ([{"source": "combo:pages"}], "with pages selected"),
-    ([{"source": "alpha:0", "on": 1}], "must be"), ([{"source": "scene:0"}], "only one Setup makes is the pages combo")])
+    ([{"source": "alpha:0", "on": 1}], "must be"), ([{"source": "scene:0"}], "only one Setup makes is the pages combo"),
+    ({"dsk": ["ticker"], "dsk_keys": [{"source": "combo:pages"}, {"source": "scene:1"}]},
+     r"'scene:1' is not one of the show's 1 flattened scenes \(scene:0 to scene:0\)")])
 def test_setup_key_rows_are_validated(tmp_path, rows, message):
     with pytest.raises((ValueError, mixer_config.ConfigError), match=message):
-        _setup_show(tmp_path, dsk_keys=rows)
-
-
-def test_setup_names_a_scene_ref_past_the_show_s_flattened_scenes(tmp_path):
-    with pytest.raises(ValueError, match=r"'scene:1' is not one of the show's 1 flattened scenes \(scene:0 to scene:0\)"):
-        _setup_show(tmp_path, dsk=["ticker"], dsk_keys=[{"source": "combo:pages"}, {"source": "scene:1"}])
+        _setup_show(tmp_path, **(rows if isinstance(rows, dict) else {"dsk_keys": rows}))

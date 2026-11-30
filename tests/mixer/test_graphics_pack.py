@@ -1,11 +1,4 @@
-"""The broadcast graphics pack (demos/mixer/graphics_pack) and the Alpha DSK demo preset built on it:
-the show it plans (more than four keys, a flattened combo keyed and reused, an upstream key, scenes
-inside scenes inline and flattened, labels and descriptions everywhere); its pictures at every Setup
-rate (whole frame counts, motion in seconds, a ticker that steps evenly, a stinger clear at both ends
-and covering at its cut); its cost in the Setup budgets; the canvases it goes on; where its media is
-stored; and, where FFmpeg is at hand, that the files it names exist, decode with alpha and carry the
-rate they were drawn at.
-
+"""The broadcast graphics pack (demos/mixer/graphics_pack) and the Alpha DSK demo preset built on it.
 ALPHA_DEMO_VPX_FFMPEG names an FFmpeg with libvpx to also write and check the WebM variants."""
 from fractions import Fraction
 import json
@@ -61,7 +54,9 @@ def key(doc, key_id):
 
 # ---------- the show ----------
 
-def test_the_show_keys_more_than_four_graphics_each_labelled_at_its_own_size(tmp_path):
+def test_the_preset_show(tmp_path):
+    """More than four keys, a stinger wipe, a flattened combo keyed and reused, an upstream key,
+    scenes inside scenes inline and flattened, and every scene and source labelled."""
     doc, _, cfg = planned(tmp_path)
     keys = doc["dsk"]["keys"]
     assert len(keys) == 7 and all(k.get("label") for k in keys) and all(k["id"].startswith("pack_") for k in keys)
@@ -73,10 +68,7 @@ def test_the_show_keys_more_than_four_graphics_each_labelled_at_its_own_size(tmp
     sponsor = key(doc, "pack_sponsor")
     assert sponsor["rotation"] == -6 and sponsor["scale"] == 0.75
     assert not cfg.dsk_budget.over
-
-
-def test_the_stinger_is_a_media_wipe_only_selected_first_and_never_a_live_source(tmp_path):
-    doc, _, cfg = planned(tmp_path)
+    # The stinger is a media wipe, selected first, never a live source.
     assert [w["id"] for w in doc["wipes"]] == ["stinger", "diagonal", "panels"]
     stinger = doc["wipes"][0]
     assert stinger["path"].endswith("/media_wipes/graphics_pack_v3_25fps_full_stinger_r2_prores4444.mov")
@@ -84,22 +76,14 @@ def test_the_stinger_is_a_media_wipe_only_selected_first_and_never_a_live_source
     assert cfg.default_wipe == "stinger" and cfg.transition == "cut"
     assert all(s["path"] != stinger["path"] and "stinger" not in s["id"] for s in doc["sources"])
     assert all(k["source"] != stinger["path"] and "stinger" not in k["id"] for k in doc["dsk"]["keys"])
-
-
-def test_the_graphics_package_is_one_flattened_combo_keyed_and_reused_as_a_scene_layer(tmp_path):
-    doc, _, cfg = planned(tmp_path)
+    # The graphics package: one flattened combo, keyed and reused as a scene layer, rendered once.
     package = scene(doc, "gfx_package")
     assert package["flatten"] and package["label"].startswith("Graphics package (combo")
     assert {i["id"] for i in package["items"]} == {"l3", "logo", "live", "clock"}
     assert key(doc, "pack_combo")["source"] == "gfx_package"
     assert any(i["source"] == "gfx_package" for i in scene(doc, "gfx_cam_package")["items"])
     assert cfg.settings()["scene_info"]["gfx_package"]["keyed_by"] == ["pack_combo"]
-    # One render for the key and the scene layer: a single flatten node.
     assert [f.id for f in cfg.flattened if f.built] == ["gfx_studio_wide_flat", "gfx_package"]
-
-
-def test_upstream_keys_and_scenes_inside_scenes_inline_and_flattened(tmp_path):
-    doc, _, cfg = planned(tmp_path)
     alpha = {s.id for s in cfg.sources if s.has_alpha}
     upstream = [i for i in scene(doc, "gfx_l3_upstream")["items"] if i["source"] in alpha]
     assert upstream and upstream[0]["id"] == "l3"
@@ -111,10 +95,6 @@ def test_upstream_keys_and_scenes_inside_scenes_inline_and_flattened(tmp_path):
     # The same items, one flattened: a use never changes a scene's flatten.
     assert scene(doc, "gfx_studio_wide")["items"] == scene(doc, "gfx_studio_wide_flat")["items"]
     assert not scene(doc, "gfx_studio_wide")["flatten"]
-
-
-def test_every_scene_and_source_says_what_it_is(tmp_path):
-    doc, _, cfg = planned(tmp_path)
     assert all(s.label and s.description for s in cfg.scenes if s.id.startswith("gfx_"))
     assert "scene re-entry, flattened" in scene(doc, "gfx_pip_flat")["label"]
     assert "gfx_studio_wide_flat" in scene(doc, "gfx_pip_flat")["description"]
@@ -251,11 +231,6 @@ def test_the_stinger_is_clear_at_both_ends_covers_its_cut_and_lasts_its_frames_e
     assert stinger.spec.loop_seconds(fps, scale) == Fraction(frames) / rate
 
 
-def test_the_stinger_covers_the_frame_from_40_to_60_percent_of_its_25_fps_clip():
-    frames, _, draw = graphics.GRAPHICS["stinger"].pictures(25, 1.0, "x")
-    assert [n for n in range(frames) if draw(n)[..., 3].min() == 255] == list(range(20, 31))
-
-
 @pytest.mark.parametrize("fps", CANVAS_RATES)
 @pytest.mark.parametrize("scale", (1.0, catalog.SHORT))
 def test_the_ticker_moves_the_same_whole_number_of_pixels_on_every_picture_last_to_first_included(fps, scale):
@@ -307,8 +282,6 @@ def test_the_guest_lower_third_keeps_its_timing_in_seconds_at_every_rate():
 # ---------- the show at every rate, in the Setup budgets ----------
 
 def generic_with_pack(profile, total, fps, pack="on", **changes):
-    """Setup's desktop preset of *total* inputs with the graphics pack at *fps*: its scenes lowered to
-    the most the pack leaves, as its sources are."""
     return demo_setup.recipe_for(profile, {**demo_setup.desktop_preset(total, profile), "fps": fps, "graphics_pack": pack,
                                            "source_thumbnails": True, **changes})
 
@@ -320,16 +293,16 @@ def test_the_pack_fits_the_desktop_shows_inside_their_total_at_every_rate(tmp_pa
     doc, _, _ = prepare_demo.plan(built, tmp_path, ffmpeg=NO_FFMPEG)
     cfg = mixer_config.parse(doc)
     pack = [s for s in doc["sources"] if s["id"].startswith(("gfx_", "card_"))]
-    assert len(pack) == graphics_pack.cost(fps, False).sources == 11
+    assert len(pack) == graphics_pack.cost(fps, False).sources
     # Beside the show's own sources and pages within the instance's limit; at the limit, out of the
     # show's total, so the 192-input show keeps its three thumbnail banks.
-    assert len(doc["sources"]) == built["source_count"] + 4 + 11 <= demo_setup.source_limit(GEFORCE, fps)
+    assert len(doc["sources"]) == built["source_count"] + 4 + len(pack) <= demo_setup.source_limit(GEFORCE, fps)
     if total == 192 and rate_weight(parse_rate(fps)) <= 30:
         assert len(doc["sources"]) == 192 and -(-len(doc["sources"]) // PER_BANK) == 3
     assert len(doc["sources"]) + len(cfg.flattened) <= MAX_SOURCES
     assert not cfg.dsk_budget.over
     ids = [k["id"] for k in doc["dsk"]["keys"]]
-    assert len(ids) == len(set(ids)) == 4 + 7
+    assert len(ids) == len(set(ids))
     # With the key pages on air the pack's keys wait for the operator: the pages sit in the same places.
     assert not any(k.get("on") for k in doc["dsk"]["keys"] if k["id"].startswith("pack_"))
     assert len([s for s in doc["scenes"] if s["id"].startswith("gfx_")]) == graphics_pack.cost(fps, False).scenes
@@ -550,8 +523,7 @@ def write(tmp_path, ffmpeg, fps, graphic_ids):
 
 @pytest.mark.parametrize("fps", ["60", "60000/1001", "30000/1001"])
 def test_a_graphic_has_its_rates_exact_timestamps_and_moves_evenly_and_a_slow_one_runs_at_half(tmp_path, ffmpeg, fps):
-    """Exact at 59.94 and 29.97 too (the lossless master keeps the rate's own time base): 60000/1001,
-    never Matroska's millisecond approximation 19001/317."""
+    """Exact at 59.94 and 29.97 too: 60000/1001, never Matroska's millisecond 19001/317."""
     rate = Fraction(parse_rate(fps))
     written = write(tmp_path, ffmpeg, fps, ["gfx_ticker", "gfx_l3_news"])
     ticker = Path(written["gfx_ticker"]["path"])

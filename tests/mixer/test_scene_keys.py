@@ -1,9 +1,4 @@
-"""Upstream keys: a scene item that blends a source with alpha, drawn by the slot compositors with its
-scene, so it cuts, fades, wipes and moves with it.
-
-The blend default and the error for blend without alpha (pyplumber/mixer/layer_model.py), the
-show's keys in the settings (config.scene_keys), mixer.item by bus and mixer.scene_keys_status
-(items.py), the web bridge's passthrough, and Setup's keyed scenes (demos/mixer)."""
+"""Upstream keys: scene items that blend a source with alpha (layer_model.py, items.py, Setup's keyed scenes)."""
 from __future__ import annotations
 
 import copy
@@ -38,33 +33,20 @@ def layers(cfg, scene="a"):
 
 # ---------- the blend default (D-BLEND) and blend without alpha (D-BLENDERR) ----------
 
-def test_a_source_declared_with_alpha_or_a_page_blends_by_default():
-    cfg = show({"id": "a", "items": [{"source": "cam", "dst": FULL}, {"source": "lt", "position": [40, 900]},
-                                     {"source": "gfx", "dst": FULL}, {"source": "page", "dst": FULL}]})
-    drawn = layers(cfg)
-    assert [drawn[name].get("blend", False) for name in ("cam", "lt", "gfx", "page")] == [False, True, True, True]
-    # An item may still draw a page or an alpha source opaque, its fill over black.
-    cfg = show({"id": "a", "items": [{"source": "page", "dst": FULL, "blend": False}, {"source": "lt", "position": [0, 0], "blend": False}]})
-    assert "blend" not in layers(cfg)["page"] and "blend" not in layers(cfg)["lt"]
-
-
-@pytest.mark.parametrize("item", [{"source": "cam", "dst": FULL, "blend": True}])
-def test_blend_on_a_source_without_alpha_is_an_error(item):
-    with pytest.raises(config.ConfigError, match=r"scenes\[0\].items\[0\]: blend needs a source with alpha, and 'cam' has none"):
-        show({"id": "a", "items": [item]})
-
-
-def test_items_without_the_new_fields_keep_their_layer_json():
-    """Shows written before upstream keys: the same layers, except an item of a source declared with
-    alpha or of a page, which now blends (it was drawn as its colour over black before)."""
+def test_a_source_with_alpha_or_a_page_blends_by_default_and_the_rest_keep_their_layer_json():
     cfg = show({"id": "a", "items": [{"source": "cam", "dst": FULL}, {"source": "page", "dst": FULL},
-                                     {"source": "lt", "dst": {"x": 0, "y": 900, "w": 600, "h": 120}}]})
+                                     {"source": "lt", "dst": {"x": 0, "y": 900, "w": 600, "h": 120}}, {"source": "gfx", "dst": FULL}]})
     drawn = layers(cfg)
     assert drawn["cam"] == {"dst_x": 0, "dst_y": 0, "dst_w": 1920, "dst_h": 1080, "z": 0, "fit": "contain"}
     assert drawn["page"] == {"dst_x": 0, "dst_y": 0, "dst_w": 1920, "dst_h": 1080, "z": 1, "blend": True, "fit": "contain"}
     assert drawn["lt"] == {"dst_x": 0, "dst_y": 900, "dst_w": 600, "dst_h": 120, "z": 2, "blend": True, "fit": "contain"}
-    assert "scene_keys" in cfg.settings()   # the alpha clip is a key now
+    assert drawn["gfx"]["blend"] is True
     assert "scene_keys" not in show({"id": "a", "items": [{"source": "cam", "dst": FULL}]}).settings()
+    # An item may still draw a page or an alpha source opaque, its fill over black.
+    cfg = show({"id": "a", "items": [{"source": "page", "dst": FULL, "blend": False}, {"source": "lt", "position": [0, 0], "blend": False}]})
+    assert "blend" not in layers(cfg)["page"] and "blend" not in layers(cfg)["lt"]
+    with pytest.raises(config.ConfigError, match=r"scenes\[0\].items\[0\]: blend needs a source with alpha, and 'cam' has none"):
+        show({"id": "a", "items": [{"source": "cam", "dst": FULL, "blend": True}]})
 
 
 # ---------- settings.scene_keys ----------
@@ -140,21 +122,16 @@ def test_a_bus_names_the_scene_on_it_and_the_state_stays_with_that_scene():
                                       "level": 0.5}]   # the level the compositors report, mid fade
 
 
-@pytest.mark.parametrize("request_, message", [
-    ({"bus": "aux", "item": "lt", "on": True}, "bus is pgm or pvw"),
-    ({"bus": "pgm", "scene": "x", "item": "lt", "on": True}, "bus is pgm or pvw, in place of scene"),
-    ({"bus": "pvw", "item": "bug", "on": True}, "scene 'y' has no item with id 'bug'"),
+@pytest.mark.parametrize("request_, pvw, message", [
+    ({"bus": "aux", "item": "lt", "on": True}, "y", "bus is pgm or pvw"),
+    ({"bus": "pgm", "scene": "x", "item": "lt", "on": True}, "y", "bus is pgm or pvw, in place of scene"),
+    ({"bus": "pvw", "item": "bug", "on": True}, "y", "scene 'y' has no item with id 'bug'"),
+    ({"bus": "pvw", "item": "lt", "on": True}, "", "no scene is on PVW"),
 ])
-def test_bus_requests_that_cannot_be_resolved_are_refused(request_, message):
-    items, _ = items_of(show(*TWO))
+def test_bus_requests_that_cannot_be_resolved_are_refused(request_, pvw, message):
+    items, engine = items_of(show(*TWO), pvw=pvw)
     with pytest.raises(config.ConfigError, match=message):
         items.set(request_)
-
-
-def test_a_bus_without_a_scene_is_refused():
-    items, engine = items_of(show(*TWO), pvw="")
-    with pytest.raises(config.ConfigError, match="no scene is on PVW"):
-        items.set({"bus": "pvw", "item": "lt", "on": True})
     assert not engine.sent
 
 
@@ -259,8 +236,7 @@ def test_setup_turns_keyed_scenes_into_the_recipes_layout_and_scenes(tmp_path):
 
 
 def test_every_key_of_a_generated_show_can_be_switched(tmp_path):
-    """An alpha clip in a grid cell or a PiP box blends by default, so the page lists it as a key of
-    its scene: it has an id for mixer.item, or its switch would be locked for no reason the operator sees."""
+    """Every key a generated scene lists has an id for mixer.item, or its switch would be locked."""
     show_doc, _, _ = prepare_demo.plan(recipe_for(T4, {**balanced(), "scene_count": 40}), tmp_path)
     keys = config.parse(show_doc).settings()["scene_keys"]
     assert any(not s.startswith("alpha_overlay_") for s in keys)

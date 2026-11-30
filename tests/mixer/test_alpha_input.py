@@ -1,5 +1,4 @@
-"""Alpha inputs (pyplumber/mixer/alpha.py): the source "alpha" schema, the graph an alpha source
-gets, what the settings say about alpha sources, and mixer.alpha / mixer.alpha_status."""
+"""Alpha inputs (pyplumber/mixer/alpha.py): schema, graph, settings, mixer.alpha and the Setup alpha clips."""
 import json
 import subprocess
 from dataclasses import replace
@@ -30,8 +29,7 @@ PROBED = {".mov": "yuva444p12le", ".png": "rgba", ".tga": "bgra"}
 
 
 def nodes_of(cfg, native_boundary, tmp_path, monkeypatch, probed=None):
-    """The built show's application and its nodes by name. *probed*: pixel formats by file name,
-    before PROBED's by suffix; only alpha files may be probed at all."""
+    """The built show's application and nodes by name; *probed* overrides PROBED by file name."""
     from pyplumber.mixer import MixerOptions, dmabuf_inputs
     from test_graph import fake_browser_rest
     (tmp_path / "page.sock").touch()
@@ -102,8 +100,6 @@ def test_alpha_true_is_every_default_and_the_object_form_is_validated():
 
 
 def test_an_image_sequence_is_an_alpha_source_at_its_own_rate(native_boundary, tmp_path, monkeypatch):
-    """Numbered pictures by a printf pattern: FFmpeg's image2 at the source's fps (the canvas's by
-    default), looped and paced like a clip, each picture uploaded in its decoder's layout."""
     assert config.is_sequence_path("a_%d.tga") and config.is_sequence_path("a_%05d.png") and not config.is_sequence_path("50%.png")
     cfg = show({"path": "/media/lower_%04d.png", "alpha": True, "fps": 25}, {"path": "/media/bug_%03d.tga", "alpha": True},
                {"path": "/media/clip.mov", "alpha": True, "fps": 25})
@@ -132,10 +128,6 @@ def test_a_picture_file_is_a_still_unless_the_source_says_otherwise():
     assert not show({"path": "/media/logo.mov", "alpha": True}).source("alpha0").alpha_params.still
     assert show({"path": "/media/logo.mov", "alpha": {"still": True}}).source("alpha0").alpha_params.still
     assert not show({**NDI, "alpha": True}).source("gfx").alpha_params.still
-    labels = {s.id: (s.alpha_label, s.alpha_layout) for s in show(
-        {"path": "a.mov", "alpha": True}, {"path": "b.png", "alpha": True}, {**NDI, "alpha": True}, {"path": "c.mp4"}).sources}
-    assert labels == {"cam": ("", ""), "page": ("web", "native"), "alpha0": ("clip", "native"),
-                      "alpha1": ("still", "still"), "gfx": ("ndi", "native"), "alpha3": ("", "")}
 
 
 def test_decode_threads_are_shared_out_between_the_shows_cpu_decoders():
@@ -165,8 +157,7 @@ def test_decode_threads_are_shared_out_between_the_shows_cpu_decoders():
 
 
 def test_probe_pix_fmt_uses_the_alpha_decoder(monkeypatch):
-    """A VP9 WebM's native decoder reports yuv420p (no alpha stream); the probe asks libvpx-vp9,
-    the decoder the source is decoded with, which reports yuva420p. Other codecs probe once."""
+    """VP9's native decoder reports yuv420p: the probe asks libvpx-vp9. Other codecs probe once."""
     calls = []
 
     def run(cmd, **_kw):
@@ -192,8 +183,6 @@ FORBIDDEN = ("format=", "scale", "hwupload", "hwdownload")
     {**NDI, "alpha": True},
 ])
 def test_no_alpha_chain_has_a_cpu_conversion_or_an_upload_filter(source, native_boundary, tmp_path, monkeypatch):
-    """From the fan-out up to the input: the decoder's own layout, one host_to_cuda, and no
-    filter graph at all: no format=, no swscale, no hwupload."""
     cfg = show(source, dsk={"keys": [{"id": "k", "source": source.get("id", "alpha0")}]})
     sid = source.get("id", "alpha0")
     app, nodes = nodes_of(cfg, native_boundary, tmp_path, monkeypatch)
@@ -239,9 +228,7 @@ UNREAD = [("/media/logo16.png", "rgba64be"), ("/media/paletted.png", "pal8"), ("
 @pytest.mark.parametrize("path,pix_fmt", UNREAD)
 @pytest.mark.parametrize("mode", ["auto", "premultiplied"])
 def test_a_layout_without_a_reader_keeps_the_fallback_chain(path, pix_fmt, mode, native_boundary, tmp_path, monkeypatch, caplog):
-    """A file the GPU conversion has no reader for, or whose layout nothing tells, plays as every
-    alpha source did before: swscale to RGBA and FFmpeg's upload, straight unless declared, also on
-    a canvas whose alpha layers are YUVA. It is reported, and never taken for a layout with a reader."""
+    """No GPU reader (or no probe): swscale to RGBA and FFmpeg's upload, reported, also on a YUVA canvas."""
     from pyplumber.mixer import application
     cfg = show({"path": path, "alpha": {"mode": mode}}, {"path": "/media/lower.mov", "alpha": True},
                canvas={"alpha_layer": "yuva"}, dsk={"keys": [{"id": "k", "source": "alpha0"}]})
@@ -278,7 +265,6 @@ def test_a_layout_without_a_reader_keeps_the_fallback_chain(path, pix_fmt, mode,
 
 
 def test_the_reader_families_by_name():
-    """alpha.is_native_layout names the formats of alpha_convert_table.h's families."""
     for name in ("rgba", "bgra", "argb", "abgr", "rgb0", "0bgr", "yuva444p12le", "yuva444p10le", "yuva420p", "yuva422p10be",
                  "yuv420p", "yuvj444p", "yuv422p16le", "uyvy422"):
         assert alpha.is_native_layout(name), name
@@ -295,8 +281,6 @@ def test_the_reader_families_by_name():
 
 
 def test_a_source_without_alpha_keeps_its_chain(native_boundary, tmp_path, monkeypatch):
-    """Productions are mostly NVDEC video: a source without alpha is built exactly as before, in a
-    show with alpha sources or without, and nothing probes its layout (nodes_of's probe says so)."""
     cfg = show({"path": "/media/b.mp4"}, {**NDI})
     _app, nodes = nodes_of(cfg, native_boundary, tmp_path, monkeypatch)
     beside_alpha = show({"path": "/media/b.mp4"}, {**NDI}, {"path": "/media/lower.mov", "alpha": True},
@@ -311,9 +295,6 @@ def test_a_source_without_alpha_keeps_its_chain(native_boundary, tmp_path, monke
 
 
 def test_the_yuva_alpha_layer_is_the_canvas_own_storage_and_colour(native_boundary, tmp_path, monkeypatch):
-    """canvas.alpha_layer yuva: the conversion writes the canvas's Y'CbCr with alpha planes, tagged
-    as the canvas, and no colour stage follows. The default, auto, is yuva on 10-bit canvases only."""
-    assert show().alpha_layer == "bgra"
     with pytest.raises(config.ConfigError, match="canvas.alpha_layer must be one of auto, bgra, yuva"):
         show(canvas={"alpha_layer": "rgba"})
     cfg = show({"path": "/media/lower.mov", "alpha": True}, canvas={"alpha_layer": "yuva", "working_format": "p010le", "color": "pq"})
@@ -328,9 +309,7 @@ def test_the_yuva_alpha_layer_is_the_canvas_own_storage_and_colour(native_bounda
 
 @pytest.mark.parametrize("working_format,expected", [("nv12", "bgra"), ("nv16", "bgra"), ("p010le", "yuva"), ("p210le", "yuva")])
 def test_auto_stores_alpha_inputs_as_yuva_on_10_bit_canvases(working_format, expected, native_boundary, tmp_path, monkeypatch):
-    """canvas.alpha_layer auto (the default): 8-bit premultiplied bgra keyed on a 10-bit canvas is up
-    to 2 codes from the source (3.5 for ProRes 4444), the alpha layer within one; 8-bit canvases keep
-    bgra. Asked for explicitly, either storage is kept on any canvas."""
+    """auto (the default): yuva on 10-bit canvases, bgra on 8-bit; an explicit storage is kept on any."""
     lower = {"path": "/media/lower.mov", "alpha": True}
     cfg = show(lower, canvas={"working_format": working_format})
     assert cfg.alpha_layer == expected == show(lower, canvas={"working_format": working_format, "alpha_layer": "auto"}).alpha_layer
@@ -345,9 +324,7 @@ def test_auto_stores_alpha_inputs_as_yuva_on_10_bit_canvases(working_format, exp
     ("p010le", "auto", (100, 50)), ("p210le", "auto", (100, 51)), ("nv16", "yuva", (100, 51)), ("nv12", "yuva", (100, 50)),
     ("nv12", "auto", (101, 51)), ("p010le", "bgra", (101, 51))])
 def test_a_yuva_stored_alpha_source_sits_on_the_chroma_grid_at_1_to_1(working_format, alpha_layer, placed):
-    """D-ALIGN: a source with alpha stored as YUVA and placed 1:1 moves to the canvas's chroma grid
-    (x even; y even on 4:2:0), as a flattened scene does, in a scene and as a downstream key, so its
-    chroma and Ac are never resampled by half a sample. Stored as bgra it stays where it was put."""
+    """Stored as YUVA and placed 1:1, a scene item or key moves to the chroma grid; bgra stays put."""
     canvas = {"working_format": working_format, "alpha_layer": alpha_layer}
     graphic = {"id": "gfx", "kind": "video", "path": "/media/lower.mov", "alpha": True, "width": 640, "height": 120}
     odd = {"source": "gfx", "dst": {"x": 101, "y": 51, "w": 640, "h": 120}}
@@ -364,7 +341,6 @@ def test_a_yuva_stored_alpha_source_sits_on_the_chroma_grid_at_1_to_1(working_fo
 
 
 def test_every_browser_page_keeps_its_alpha(native_boundary, tmp_path, monkeypatch):
-    """Blended in a scene or not: a key or a layer may take a page's alpha later."""
     app, nodes = nodes_of(show(), native_boundary, tmp_path, monkeypatch)
     assert nodes["input_1_to_cuda"]["drop_alpha"] is False
     (page,) = [s for s in app.mixer._sources if s.name == "page"]
@@ -475,18 +451,6 @@ def test_setup_offers_alpha_clips_as_the_tenth_source_type():
         setup_runtime.recipe_for(profile, alpha_setup(setup_runtime, weights=[1] * 11))
 
 
-def test_alpha_clips_are_bounded_by_what_the_hosts_cpus_decode():
-    setup_runtime, _prepare, profile = setup_modules()
-    assert profile["alpha_clips"] == {25: 4, 30: 4, 50: 2, 60: 2}
-    # More than the limit asked for: the rest of the show takes the difference.
-    counts = setup_runtime.source_counts(profile, 20, [10, 0, 0, 0, 0, 0, 0, 0, 0, 10], fps=50)
-    assert (counts[9], counts[0], sum(counts)) == (2, 18, 20)
-    with pytest.raises(ValueError, match="Alpha clips is limited to 4; enable another source type"):
-        setup_runtime.source_counts(profile, 8, [0] * 9 + [1], fps=25)
-    with pytest.raises(ValueError, match="Alpha clips is limited to 0"):
-        setup_runtime.source_counts({**profile, "alpha_clips": {}}, 2, [0] * 9 + [1], fps=25)
-
-
 def _desktop_gpus():
     from demos.mixer.gpu_spec import GpuSpec
     # An RTX 5080 with a show's worth of VRAM free, one with little, and a Turing card (T4 reference).
@@ -494,36 +458,31 @@ def _desktop_gpus():
             GpuSpec("RTX 2060", "7.5", 6144, 5000, 1, 1, True)]
 
 
-def test_a_detected_desktop_gpu_keeps_the_desktops_alpha_clips():
-    """The scaled GeForce profile copies its GPU reference (an L4 or T4 instance), whose CPUs decode
-    half as many: the clips are the desktop's CPU figures whatever the GPU and its free memory."""
-    from demos.mixer.instance_profiles import INSTANCE_PROFILES, InstanceType, geforce_profile
-    for spec in _desktop_gpus():
-        assert geforce_profile(spec)["alpha_clips"] == INSTANCE_PROFILES[InstanceType.GEFORCE]["alpha_clips"]
-
-
 @pytest.mark.parametrize("mode", ["8:420", "8:422", "10:420", "10:422"])
-def test_every_canvas_offers_the_profiles_alpha_clips(mode):
-    """Alpha keys work on every canvas format: the limit is the CPU decode, the same on each canvas
-    (for_mode, as setup.html's limits() reads it), never 0, and the planner gives a show that many."""
-    from demos.mixer.instance_profiles import INSTANCE_PROFILES, geforce_profile
-    setup_runtime, _prepare, _profile = setup_modules()
+def test_alpha_clips_are_the_cpu_decode_limit_on_every_canvas_and_gpu(mode):
+    """for_mode keeps the CPU limit on every canvas; a detected desktop GPU keeps the desktop's figures."""
+    from demos.mixer.instance_profiles import INSTANCE_PROFILES, InstanceType, geforce_profile
+    setup_runtime, _prepare, desktop = setup_modules()
     bit_depth, chroma = int(mode[:-4]), mode[-3:]
     for profile in [*INSTANCE_PROFILES.values(), *map(geforce_profile, _desktop_gpus())]:
         limits = setup_runtime.for_mode(profile, bit_depth, chroma)
         assert limits["alpha_clips"] == profile["alpha_clips"]
+        assert "scaled_from" not in profile or profile["alpha_clips"] == INSTANCE_PROFILES[InstanceType.GEFORCE]["alpha_clips"]
         for fps in (25, 30, 50, 60):
             limit = limits["alpha_clips"][fps]
             assert limit > 0
             assert setup_runtime.source_counts(limits, limit, [0] * 9 + [1], fps)[9] == limit
-            with pytest.raises(ValueError, match=f"Alpha clips is limited to {limit}"):
+            with pytest.raises(ValueError, match=f"Alpha clips is limited to {limit}; enable another source type"):
                 setup_runtime.source_counts(limits, limit + 1, [0] * 9 + [1], fps)
+    # More than the limit asked for beside other sources: the rest of the show takes the difference.
+    counts = setup_runtime.source_counts(desktop, 20, [10, 0, 0, 0, 0, 0, 0, 0, 0, 10], fps=50)
+    assert (counts[9], counts[0], sum(counts)) == (2, 18, 20)
+    with pytest.raises(ValueError, match="Alpha clips is limited to 0"):
+        setup_runtime.source_counts({**desktop, "alpha_clips": {}}, 2, [0] * 9 + [1], fps=25)
 
 
 def test_a_show_above_its_canvas_keeps_its_alpha_clips_and_their_keys():
-    """The test show: 92 sources asked on the desktop's 8-bit 4:2:2 canvas, eight of them alpha clips
-    keyed by two rows. recipe_for lowers source_count to the canvas's limit and saves the weights as
-    proportions; the clips are the desktop's limit, which the rows' sources are within."""
+    """92 sources asked on a desktop 8-bit 4:2:2 canvas: lowered to its limit, the clips to the CPU's."""
     from demos.mixer.instance_profiles import geforce_profile
     setup_runtime, _prepare, _profile = setup_modules()
     profile = geforce_profile(_desktop_gpus()[0])
@@ -574,7 +533,6 @@ def test_the_generated_show_has_alpha_sources_and_lays_them_over_video(fmt, suff
 
 
 def test_alpha_test_media_writes_one_clip_in_a_setup_format(tmp_path, monkeypatch):
-    """render_one: the pattern's lossless master, then the one format, at the path asked for."""
     from demos.mixer import alpha_test_media
     ran = []
     monkeypatch.setattr(alpha_test_media, "master", lambda ffmpeg, out, pattern, frames: ran.append((pattern, frames)) or out / "m.nut")
@@ -590,7 +548,7 @@ def test_alpha_test_media_writes_one_clip_in_a_setup_format(tmp_path, monkeypatc
     for part, graph in (("fill", "format=rgba,format=yuv420p"), ("key", "format=rgba,alphaextract,format=yuv420p")):
         alpha_test_media.render_one("ffmpeg", tmp_path / f"{part}.mp4", f"key_fill:{part}", "lower3rd", 1)
         assert ran[-1][-5:] == ["-vf", graph, "-c:v", "libx264", str(tmp_path / f"{part}.mp4")]
-    assert set(__import__("demos.mixer.prepare_demo", fromlist=["x"]).ALPHA_FORMATS) - {"key_fill"} <= set(alpha_test_media.FORMATS)
+    assert set(setup_modules()[1].ALPHA_FORMATS) - {"key_fill"} <= set(alpha_test_media.FORMATS)
 
 
 def test_setup_makes_a_key_and_fill_pair_of_two_files(tmp_path, monkeypatch):

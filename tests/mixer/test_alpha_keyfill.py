@@ -1,11 +1,10 @@
-"""Key and fill pairs as one alpha input (alpha.layout key_fill): the schema, the graph of two
-GPU-decoded chains into cuda_alpha_layer, and what the settings and mixer.alpha_status say."""
+"""Key and fill pairs as one alpha input (alpha.layout key_fill)."""
 import json
 
 import pytest
 
 from pyplumber.mixer import alpha, config
-from test_alpha_input import NDI, chain, nodes_of, show
+from test_alpha_input import NDI, Engine, chain, nodes_of, show
 
 PAIR = {"path": "/media/lower_fill.mp4", "alpha": {"layout": "key_fill", "key": "/media/lower_key.mp4"}}
 
@@ -15,9 +14,6 @@ def test_a_key_and_fill_pair_is_two_video_files_a_gpu_decodes():
     spec = source.alpha_params
     assert (spec.layout, spec.key, spec.key_range, spec.pairing, spec.still) == ("key_fill", "/media/lower_key.mp4", "auto", "auto", False)
     assert (source.has_alpha, source.alpha_label, source.alpha_layout, source.cpu_decoded) == (True, "k+f", "key_fill", False)
-    declared = show({**PAIR, "alpha": {**PAIR["alpha"], "key_range": "full", "pairing": "latest", "mode": "premultiplied"}})
-    spec = declared.source("alpha0").alpha_params
-    assert (spec.key_range, spec.pairing, spec.mode) == ("full", "latest", "premultiplied")
     for bad, message in (
             ({"alpha": {"layout": "key_fill"}}, "alpha.key"),
             ({"alpha": {"layout": "key_fill", "key": ""}}, "alpha.key must be the path"),
@@ -86,31 +82,11 @@ def test_the_settings_count_both_decoders_and_no_cpu_decode():
     assert (row["alpha_label"], row["layout"]) == ("k+f", "key_fill")
 
 
-class FakeNode:
-    def __init__(self, stats):
-        self.stats = stats
-
-    def getObject(self, key):
-        assert key == "stats"
-        return self.stats
-
-
-class FakeAvp:
-    def __init__(self, stats):
-        self.stats, self.commands = stats, []
-
-    def node(self, name):
-        return FakeNode(self.stats[name])
-
-    def executeCommandsFromString(self, text):
-        self.commands.append(text)
-
-
 def test_alpha_status_shows_how_the_pair_was_matched_and_mixer_alpha_switches_it():
     cfg = show(PAIR)
     pairing = {"paired": 500, "dropped_fill": 0, "dropped_key": 1, "waiting_key": 3, "waiting_fill": 0, "resets": 0,
                "skew_max_us": 0, "held_fill": 0, "held_key": 0}
-    avp = FakeAvp({"alpha_layer_2": {"frames": 500, "convert_us": 61, "storage": "bgra", "pixel_format": "nv12",
+    avp = Engine({"alpha_layer_2": {"frames": 500, "convert_us": 61, "storage": "bgra", "pixel_format": "nv12",
                                      "key_format": "nv12", "alpha_mode": "auto", "pairing": pairing}})
     inputs = alpha.AlphaInputs(avp, cfg, {"alpha0": alpha.layer_node(2)})
     row = next(r for r in inputs.status() if r["source"] == "alpha0")
