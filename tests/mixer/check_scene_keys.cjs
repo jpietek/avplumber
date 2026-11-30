@@ -6,7 +6,7 @@
 // by scene, since a key's state belongs to its scene, whichever bus shows it. AUX cells of keyed scenes carry the
 // first key's badge and the number of keys.
 const assert = require('node:assert/strict');
-const {launch, openPage, bigShow} = require('./page_fixture.cjs');
+const {withBrowser, openPage, bigShow} = require('./page_fixture.cjs');
 
 const ALPHA = [
   {id: 'lower_third', kind: 'video', alpha_label: 'clip', layout: 'native', label: 'lower_third', width: 1016, height: 172, on_demand: false},
@@ -33,9 +33,8 @@ function keyedShow() {
   return {...show, viewport: {width: 1280, height: 720}};
 }
 
-(async () => {
-  const browser = await launch();
-  try {
+withBrowser(
+  async (browser) => {
     const {page, errors, commands, sent} = await openPage(browser, keyedShow());
     await page.waitForFunction(() => state && scenes.length && state.scene_keys);
     assert.equal(await page.locator('#skeys-card').count(), 0, 'no Scene keys card');
@@ -180,7 +179,4 @@ function keyedShow() {
     assert.match(await plain.page.locator('#chips').textContent(), /Keyed 32/);
     assert.deepEqual([...errors, ...plain.errors], []);
     console.log('PASS: keyed scenes group, tile and bus key icons, their keys popover, and the AUX key marks');
-  } finally {
-    await browser.close();
-  }
-})().catch((error) => { console.error(error); process.exit(1); });
+  });

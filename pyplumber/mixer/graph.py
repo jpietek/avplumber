@@ -195,10 +195,6 @@ class MixerGraphBuilder:
         """The nodes of every flattened scene this graph renders now."""
         return [self.flatten_slot_node(k) for k, slot in enumerate(self._slots) if slot["scene"]]
 
-    def flatten_slot_nodes(self) -> List[str]:
-        """Every flatten slot's node name, drawing or not: the compositors a scene item's state goes to."""
-        return [self.flatten_slot_node(k) for k in range(len(self._slots))]
-
     def add_flatten_slot(self, names: List[str], inputs: List[str], fed) -> int:
         """Register a flatten slot: a source whose frames a flatten node draws, under *names* (its pad
         and its aliases, ``id#2``..., which share its frames), with its fan-out, whatever scene it

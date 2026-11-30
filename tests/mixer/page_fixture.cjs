@@ -6,6 +6,16 @@ const {chromium} = require('playwright');
 
 const ASSETS = path.join(__dirname, '../../pyplumber/mixer/gui/assets');
 const launch = () => chromium.launch(process.env.CHROMIUM ? {executablePath: process.env.CHROMIUM} : {});
+// A check's body: *check* gets a launched browser, closed after it; a failure is printed and exits 1.
+const withBrowser = (check) => (async () => {
+  const browser = await launch();
+  try { await check(browser); } finally { await browser.close(); }
+})().catch((error) => { console.error(error); process.exit(1); });
+
+// A Keys panel row of /api/state.dsk, off and available unless *extra* says otherwise; dskKeys, its settings.dsk_keys.
+const dskKey = (id, source, extra = {}) => ({id, source, on: false, phase: 'off', on_air: false, available: true, next_take: false,
+                                            rate: null, all_rate: 0.4, ...extra});
+const dskKeys = (dsk) => dsk.map((k) => ({id: k.id, source: k.source}));
 
 // What the mixer does with a command, as far as the next /api/state shows it.
 function applyCommand(state, command) {
@@ -113,7 +123,7 @@ function bigShow() {
       wipe_cache: {bytes: clips.reduce((total, c) => total + c.bytes, 0), budget_bytes: 6e8, clips}},
     settings: {source_count: 192, source_counts: {video: 105, browser: 40, nv12: 47}, preview_codecs: ['h264'], program_outputs,
       canvas: {width: 1920, height: 1080, fps, working_format: 'nv12'}, direct: false, fade_seconds: 0.5, fade_curve: 'linear',
-      fade_color: null, transition: 'fade', wipes, dsk_keys: dsk.map((k) => ({id: k.id, source: k.source})),
+      fade_color: null, transition: 'fade', wipes, dsk_keys: dskKeys(dsk),
       aux_buses: aux.map((a) => a.id), preview_outputs,
       decode: {count: 105, fps: 3150, mpix_s: 6531.84, by_codec: [{codec: 'hevc', sources: 105, fps: 3150}]},
       encode_by_codec: [{codec: 'h264', sessions: 17, fps: 503}]},
@@ -186,9 +196,8 @@ function alphaDemoShow({keys = 11, scenes = 12} = {}) {
   state.dsk = Array.from({length: keys}, (_, i) => {
     const [id, label, source] = ALPHA_KEYS[i % ALPHA_KEYS.length], n = Math.floor(i / ALPHA_KEYS.length);
     const on = i < 2;
-    return {id: n ? `${id}_${n + 1}` : id, label: n ? `${label} #${n + 1}` : label, source, on, phase: on ? 'on' : 'off', on_air: on,
-            available: true, next_take: false, rate: null, all_rate: 0.4,
-            ...(source === 'gfx_package' && {items: ['l3', 'logo', 'live', 'clock'].map((item) => ({id: item, source: `gfx_${item}`, on: item !== 'clock'}))})};
+    return dskKey(n ? `${id}_${n + 1}` : id, source, {label: n ? `${label} #${n + 1}` : label, on, phase: on ? 'on' : 'off', on_air: on,
+      ...(source === 'gfx_package' && {items: ['l3', 'logo', 'live', 'clock'].map((item) => ({id: item, source: `gfx_${item}`, on: item !== 'clock'}))})});
   });
   if (scenes === 12) {
     state.scenes = Object.keys(ALPHA_SCENES);
@@ -198,7 +207,7 @@ function alphaDemoShow({keys = 11, scenes = 12} = {}) {
     state.aux_buses[0].pvw_scene = 'gfx_cam_full';
   }
   Object.assign(state.settings, {alpha_sources: sources, dsk_sources: sources, dsk_max_keys: 32,
-                                 dsk_keys: state.dsk.map((k) => ({id: k.id, source: k.source}))});
+                                 dsk_keys: dskKeys(state.dsk)});
   return show;
 }
 
@@ -216,4 +225,4 @@ function packShow() {
   return show;
 }
 
-module.exports = {launch, openPage, bigShow, alphaDemoShow, packShow};
+module.exports = {launch, withBrowser, openPage, dskKey, dskKeys, bigShow, alphaDemoShow, packShow};

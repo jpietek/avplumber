@@ -4,7 +4,7 @@
 // for a key on air without a frame and SWAP while a switch waits; a combo key lists its items, each taken in and
 // out with mixer.item; 12 keys page without a horizontal scroll; the strip counts the key-only sources once.
 const assert = require('node:assert/strict');
-const {launch, openPage, bigShow} = require('./page_fixture.cjs');
+const {withBrowser, openPage, dskKey, dskKeys, bigShow} = require('./page_fixture.cjs');
 
 const ALPHA = [
   {id: 'page_lt', kind: 'browser', alpha_label: 'web', label: 'page_lt', width: 1920, height: 1080},
@@ -19,26 +19,23 @@ const POOL = ALPHA.slice(0, 6);
 
 function keyShow() {
   const show = bigShow(), {state} = show;
-  const key = (id, source, extra = {}) => ({id, source, on: false, phase: 'off', on_air: false, available: true, next_take: false,
-                                            rate: null, all_rate: 0.4, ...extra});
   state.dsk = [
-    key('lower_third', 'page_lt', {on: true, phase: 'on', on_air: true}),
-    key('bug', 'page_bug', {on: true, phase: 'fading-in', on_air: true, opacity: 0.4}),
-    key('ndi', 'gfx_ndi', {on: true, phase: 'off', available: false}),
-    key('clip', 'lower3rd', {pending_source: 'logo'}),
-    key('combo', 'graphics', {on: true, phase: 'on', on_air: true,
-                              items: [{id: 'ticker', source: 'lower3rd', on: true}, {id: 'bug_right', source: 'logo', on: false}]}),
-    ...Array.from({length: 7}, (_, i) => key(`extra_${i}`, 'logo')),
+    dskKey('lower_third', 'page_lt', {on: true, phase: 'on', on_air: true}),
+    dskKey('bug', 'page_bug', {on: true, phase: 'fading-in', on_air: true, opacity: 0.4}),
+    dskKey('ndi', 'gfx_ndi', {on: true, phase: 'off', available: false}),
+    dskKey('clip', 'lower3rd', {pending_source: 'logo'}),
+    dskKey('combo', 'graphics', {on: true, phase: 'on', on_air: true,
+                                 items: [{id: 'ticker', source: 'lower3rd', on: true}, {id: 'bug_right', source: 'logo', on: false}]}),
+    ...Array.from({length: 7}, (_, i) => dskKey(`extra_${i}`, 'logo')),
   ];
-  Object.assign(state.settings, {alpha_sources: ALPHA, dsk_sources: POOL, dsk_max_keys: 16, dsk_keys: state.dsk.map((k) => ({id: k.id, source: k.source})),
+  Object.assign(state.settings, {alpha_sources: ALPHA, dsk_sources: POOL, dsk_max_keys: 16, dsk_keys: dskKeys(state.dsk),
                                  dsk_only_sources: {browser: 2, ndi: 1, scene: 1},
                                  source_counts: {...state.settings.source_counts, ndi: 3, alpha: ALPHA.length}});
   return show;
 }
 
-(async () => {
-  const browser = await launch();
-  try {
+withBrowser(
+  async (browser) => {
     const {page, errors, commands} = await openPage(browser, keyShow());
     await page.waitForFunction(() => document.querySelectorAll('#keys .key').length === 12);
     const boxes = page.locator('#keys .key');
@@ -81,7 +78,4 @@ function keyShow() {
     assert.match(strip, / · 4 key sources · /);
     assert.deepEqual(errors, []);
     console.log('PASS: key source picker, rendered tally, NO SRC and SWAP, combo items, 12 keys paging, key-only counts');
-  } finally {
-    await browser.close();
-  }
-})().catch((error) => { console.error(error); process.exit(1); });
+  });

@@ -7,7 +7,7 @@
 // refusal is shown in the server's words, and there is no Reload. Escape and a press outside close it; a tile shows
 // its own scene in it; ? explains scene re-entry. The card fits a 1440x790 window at device scale 2.5.
 const assert = require('node:assert/strict');
-const {launch, openPage, bigShow} = require('./page_fixture.cjs');
+const {withBrowser, openPage, bigShow} = require('./page_fixture.cjs');
 
 const INFO = {
   cam_full: {label: 'Camera 1 full screen (NVDEC video)', description: 'Items: camera 1.', items: [{source: 'cam1'}]},
@@ -38,9 +38,8 @@ function options(scene) {
           slots: {total: 3, free: 2}};
 }
 
-(async () => {
-  const browser = await launch();
-  try {
+withBrowser(
+  async (browser) => {
     const show = bigShow(), posts = [];
     show.state.scenes = Object.keys(INFO);
     show.state.settings.scene_info = INFO;
@@ -219,7 +218,4 @@ function options(scene) {
     console.log('PASS: scene labels, tooltips and badge help, the Scene card at its tile, flatten live with its applying state and lock, ' +
                 'used by, contents by kind, scenes and keys added and removed live, what cannot be live disabled with the reason, ' +
                 'server refusals, no Reload, a custom box, Escape, I and a press outside, the card at 1440x790 x2.5');
-  } finally {
-    await browser.close();
-  }
-})().catch((error) => { console.error(error); process.exitCode = 1; });
+  });

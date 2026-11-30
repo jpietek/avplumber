@@ -13,7 +13,7 @@
 // beside PROGRAM, the Graphics filter among chips that fit their row, the pack's upstream-keyed scenes under Graphics,
 // its eleven keys within the Keys card's pages, each scene's label readable beside its badges and key marks.
 const assert = require('node:assert/strict');
-const {launch, openPage, alphaDemoShow, packShow} = require('./page_fixture.cjs');
+const {withBrowser, openPage, alphaDemoShow, packShow} = require('./page_fixture.cjs');
 
 const SIZES = [[1800, 1000], [1920, 1080], [1440, 900], [1440, 830], [1280, 800], [1440, 790], [1200, 1700]];
 const DECKS = [null, 780];   // the default deck width, the operator's narrower one
@@ -70,9 +70,8 @@ async function room(browser, [width, height], {upright, scenes, deck}) {
 
 const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
 
-(async () => {
-  const browser = await launch();
-  try {
+withBrowser(
+  async (browser) => {
     for (const size of [...SIZES, STACKED]) for (const deck of DECKS) for (const upright of [false, true]) for (const scenes of [12, 256]) {
       const where = `${size.join('x')} deck ${deck || 'default'} ${upright ? 'upright' : 'flat'} ${scenes} scenes`;
       const results = await room(browser, size, {upright, scenes, deck});
@@ -566,7 +565,4 @@ const near = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) <= 2);
     }
     console.log(`folded panels checked at: ${foldedChecked.join('; ')}, ${COMBOS.length} combinations each`);
     console.log('PASS: fixed keys and slots room, no page scroll, panels in place for 0-32 keys at two deck widths, keys in as many columns as fit, all slots, key pages and tally, key and item hovers, slot paging from the keyboard, the graphics pack’s show at 1440x790 with its canvas format and Graphics filter, the Scene card inside the window at every size, wipe buttons aligned and bounded, keyed shows with every panel combination: no overlap, the wipe group clear of Auto again, Cut and Auto or folded to a count that opens it, the key popover in the window, every panel folded and restored without page scroll, overlap or a smaller T-bar');
-  } finally {
-    await browser.close();
-  }
-})().catch((error) => { console.error(error); process.exit(1); });
+  });

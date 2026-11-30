@@ -4,7 +4,7 @@
 // the pager of the viewer last used, a saved bank the show no longer has opens the last bank, and a fallback output
 // picked in the menu is kept.
 const assert = require('node:assert/strict');
-const {launch, openPage, bigShow} = require('./page_fixture.cjs');
+const {withBrowser, openPage, bigShow} = require('./page_fixture.cjs');
 
 // bigShow with 96 of its sources in two banks, as the demo's 1920×1080 banks: 64 and 32 cells.
 function bankShow() {
@@ -38,9 +38,8 @@ function viewerOf(page, n) {
 // The viewers whose pager shows the [ ] keys.
 const keyHints = (page) => page.locator('#wall > .viewer').evaluateAll((all) => all.map((v) => v.querySelector('.pager .hint').checkVisibility()));
 
-(async () => {
-  const browser = await launch();
-  try {
+withBrowser(
+  async (browser) => {
     for (const desktop of [false, true]) {
       const show = bankShow(), commands = [];
       const {page, errors, commands: sentCommands} = await openPage(browser, {...show, storage: {viewers: ['program', 'thumbnails2']},
@@ -156,7 +155,4 @@ const keyHints = (page) => page.locator('#wall > .viewer').evaluateAll((all) => 
     }
     console.log('Thumbnail banks: one entry, a pager over the banks, saved banks, desktop feeds, [ ] on the viewer last used, ' +
                 'gone banks and fallback outputs passed');
-  } finally {
-    await browser.close();
-  }
-})().catch((e) => { console.error(e); process.exit(1); });
+  });
