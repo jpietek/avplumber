@@ -101,18 +101,9 @@ source the instance has room for at the rate, Setup refuses the pack and says so
   has one unit at 50 and 60 fps (T4, L4, and a desktop GPU, whose profile is scaled from one of
   them), Setup refuses the gallery at those rates and says so.
 
-The preset was measured with every key on and the format gallery on screen, on an RTX 5080 beside
-another show on the same GPU (2026-11-28):
-
-| rate | decode threads | alpha upload threads | GPU memory of the process | wipe cache |
-| --- | --- | --- | --- | --- |
-| 25 fps | 0.45 cores | 0.14 cores | 1.6 GB | 297 MiB: stinger, diagonal, panels |
-| 60 fps | 0.63 cores | 0.21 cores | 2.0 GB | 476 MiB: stinger, diagonal |
-
-At 60 fps each slow graphic uploaded 30 pictures a second and the ticker and the guest lower third
-60. No deadline was missed on the program or in a flattened scene. Drawing every graphic at 60 fps
-would decode 2.4 times the pictures of 25 fps. With the half rate, the decode threads (the
-cameras' included) took 1.4 times their 25 fps CPU time.
+With every key on and the format gallery on screen, the preset's graphics take about half a CPU
+core of decoding and a fifth of a core of uploads at 25 fps (0.6 and 0.2 at 60 fps), with no missed
+deadline on an RTX 5080: the half-rate slow graphics keep 60 fps near 1.4 times the 25 fps cost.
 
 ## What it shows
 
