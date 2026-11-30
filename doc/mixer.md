@@ -1534,8 +1534,10 @@ while they show one, carry a small key icon: the number of keys when more than o
 is on, the keys and their state on a hover. A click on it (or U for the selected scene) opens the
 scene's keys in a popover by the icon: per key a switch that fades it at the popover's rate (Shift
 cuts) and an opacity slider. A switch names the scene, not the bus, so a take between the poll and
-the click cannot switch another scene's key of the same name. Keyed scenes are a filter group of
-their own ("Keyed"); the AUX cells showing them carry the first key's badge and the number of keys.
+the click cannot switch another scene's key of the same name. The "Keyed" filter group is the
+demo's overlay family (`alpha_overlay_`) and any other scene with keys outside the demo's families; a
+grid, PiP or random scene with a key stays in its family with its key icon. The AUX cells showing a
+keyed scene carry the first key's badge and the number of keys.
 
 **Kinds.** Every alpha input arrives as one of the compositor's layer kinds: browser pages as
 premultiplied BGRA textures, NDI with alpha and the fallback chain as packed RGBA, alpha clips,
@@ -1546,8 +1548,8 @@ cut, fade, wipe and move). Setup's "Keyed scenes" (Scene mix) builds keyed scene
 background from every source with alpha, the pages or the alpha clips, with one to three keys
 named `key1`.. placed over the whole canvas or in the top corners.
 
-Not yet: swapping a key's source or moving it while the show runs (a scene redefinition, refused
-on shows with AUX buses), and applying such an edit to Program.
+Not yet: swapping an upstream key's source or moving it while the show runs; a live scene edit
+(`mixer.scene_edit`, below) removes it and adds another.
 
 ## Zero-copy contract
 

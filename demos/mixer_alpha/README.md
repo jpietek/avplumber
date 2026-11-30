@@ -177,23 +177,13 @@ time), and a key that goes on does not restart its clip.
 
 ## Driving it
 
-- **Keys panel**: each key's button takes it on and off at its rate; **ALL** takes every key.
-  The combo key shows its items (L3, logo, LIVE, clock) as toggles. Each goes in and out while
-  the combo stays on air, and the change shows in the package scene layer too (one render).
-- **Live swap**: a key's source picker lists every alpha source and the flattened scenes. Pick
-  another one and the key switches on the next frame that source has; the **pack_spare** key is
-  there for that. The clean feed (Program clean) shows the upstream keys but none of these.
-- **Scene card** (**Scene** above the tiles, or **I**): a card at the selected scene's tile with
-  its label and description, then **Flatten** (a switch: the scene rendered once into one
-  transparent picture; locked on, naming the key, while a key uses it), **Used by** (the keys and
-  scenes that use it), **Contains** (its items, each with a kind icon: camera or video, source with
-  alpha, browser page, scene inline or flattened; one with an id can be removed) and **Add scene or
-  key** (another scene, or a source with alpha: a page, a clip, a key and fill, a flattened scene, at
-  full, lower third, ticker, a corner or a custom box, under an id, on or off). Every edit applies
-  live, on Program too, with nothing on air interrupted, and Setup keeps it for a restart: try
-  flattening `gfx_studio_wide` while `gfx_pip_inline` is on Program, or adding a page as a lower
-  third and fading it in with **Scene keys**. What the running show cannot take live is in the
-  lists, disabled, with the reason (a scene that would contain itself names the path); an edit the
-  mixer refuses shows its words. **?** on the card explains scene re-entry, the tile badges (INLINE,
-  FLAT, KEY) and the icons; a tile's tooltip explains its badges too.
-  Edits are kept across an Apply; an edit of a scene the new show does not have is dropped.
+The keys, their source pickers and the Scene card work as in any show
+([guide](../mixer/docs/guide.md)). With the pack:
+
+- The **pack_combo** key lists its items (L3, logo, LIVE, clock) as toggles; each goes in and out
+  while the combo stays on air, and the change shows in the package scene layer too (one render).
+- **pack_spare** is there for a live source swap: pick another alpha source or a flattened scene.
+  The clean feed (Program clean) shows the upstream keys but none of the downstream keys.
+- On the Scene card, try flattening `gfx_studio_wide` while `gfx_pip_inline` is on Program, or
+  adding a page as a lower third and fading it in with **Scene keys**. Edits are kept across an
+  Apply; an edit of a scene the new show does not have is dropped.
