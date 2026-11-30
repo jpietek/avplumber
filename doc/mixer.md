@@ -485,22 +485,24 @@ creates and destroys nothing, and a show that shrinks keeps what it ran; decoder
 when sources of another format leave more than `park_limit` behind, or for the pool budget.
 See `dec_video` in [NODES.md](NODES.md).
 
-`mixer.input {"source", "op", "url"?, "keep_decoder"?}` does this for a source the show declares
+`mixer.input {"source", "op", "url"?}` does this for a source the show declares
 (`pyplumber/mixer/input_slots.py`); `mixer.input_status` lists every source with its `state`
 (`on` or `stopped`), the `url` it reads and the `ops` it takes.
 
 - `stop`: its group stops, then the scene slots, every AUX bus and every flattened scene drawing
   now are told `release_input`. The keyer has no such input: it never waits for a key's source,
   and a stopped one holds its last picture.
-- `start`: the group starts again, the way it was stopped.
+- `start`: the group starts again; also a source whose group did not start with the show.
 - `swap`: the input node reads `url` instead, from the start (the group restarts; a stopped
   source keeps it for its next start). `url` must be the absolute path of an existing file of
-  the source's own format: for `video`, the codec, size and decoded pixel format of the file it
-  plays (ffprobe; a still for a still); for `nv12`, `p010` and `v210`, whole pictures of its
-  declared size. The control port sets any node parameter already (`node.param.set`); this
-  command adds no other reach.
-- `keep_decoder: true` stops and starts the input node(s) only, not the group: the decoder stays
-  open, so a file of the same format creates and destroys nothing.
+  the source's own format: for `video`, the codec, size, decoded pixel format and transfer of the
+  file it plays (ffprobe; a still for a still), and an audio stream with `has_audio`; for
+  `nv12`, `p010` and `v210`, whole pictures of its declared size. The control port sets any node
+  parameter already (`node.param.set`); this command adds no other reach.
+- Each stops, starts or restarts the whole group, decoder included: stopping the input node alone
+  leaves queued packets and decoded frames still coming after the compositors let go, and an open
+  decoder would read the next file with the old one's H.264/HEVC parameter sets (MP4/MOV
+  extradata). With `decoder_park_limit` the restarted group takes its parked decoder over.
 
 Browser pages and flattened scenes take none of these: a page is painted by the capture service,
 and a restarted import shows a static page only once it reloads there; a flattened scene is
