@@ -203,6 +203,7 @@ class LiveScenes:
             if self.worker is not None and self.worker.is_alive():
                 _refuse("another scene edit is being applied; try again when it lands")
             plan = self.plan(request["scene"], op)
+            self._check_take(plan)
             if request.get("dry_run"):
                 return {"scene": plan.scene, "dry_run": True, "changes": plan.changes}
             with self.status_lock:
@@ -215,6 +216,16 @@ class LiveScenes:
             return {"edit": edit_id, "scene": plan.scene, "state": "applying"}
         finally:
             self.lock.release()
+
+    def _check_take(self, plan: Plan) -> None:
+        """Refuses an edit that redefines the scene a running take brings to Program: the take
+        loaded that scene as it was, and mixer.scene refuses it until the take lands. A take
+        starting after this check fails the edit instead (define_scene raises), undone."""
+        taking = self.items.on_air().get("taking", "")
+        if taking in plan.tables:
+            _refuse(f"scene '{taking}' is being taken"
+                    + ("" if taking == plan.scene else f" and draws '{plan.scene}'")
+                    + "; edit it again when the take lands")
 
     def _finish(self, edit_id: int, state: str, error: str = "", warnings: Tuple[str, ...] = ()) -> None:
         with self.status_lock:
@@ -260,7 +271,10 @@ class LiveScenes:
             try:
                 if defined:
                     for name in defined:
-                        self.mixer.define_scene(name, old_tables[name])
+                        try:   # refused when a take of it began meanwhile; the other steps go on
+                            self.mixer.define_scene(name, old_tables[name])
+                        except Exception:
+                            log.exception("scene edit %d: scene '%s' keeps the edit", edit_id, name)
                     self._recompose(defined, wait=False)
                 for name in layered:
                     self.mixer.set_flattened_layers(name, old_flat[name], f"undo{edit_id}")

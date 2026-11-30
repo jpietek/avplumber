@@ -59,7 +59,7 @@ void MixerOrchestrator::defineScene(const std::string& name, const SceneDefiniti
         // A loaded slot keeps its composition: the edit takes effect when the scene is next
         // taken. The program's routing follows the definition on air meanwhile; the PVW slot
         // reloads. A running take has loaded its destination, and completes on that.
-        if (state_->transition_mode != MixerState::TransitionMode::Idle && name == state_->transition_scene_name)
+        if (name == state_->sceneBeingTaken())
             throw Error("mixer.scene: " + name + " is being taken; define it again after the transition");
         if (name == state_->pgm_scene_name && !state_->pgm_definition) state_->pgm_definition = existing->second;
         if (name == state_->pvw_slot_scene) {
@@ -71,6 +71,7 @@ void MixerOrchestrator::defineScene(const std::string& name, const SceneDefiniti
             (!canPrewarmScene(def) || (state_->computeActiveInputsMask(def) & ~state_->prewarm_source_mask).any()))
         state_->prewarm_cut_scenes.erase(name); // Edited source identity takes the ordinary cold path.
     state_->scenes[name] = def;
+    ++state_->scene_generations[name];
     // The AFV source arrays are held against the two scene names: an edited definition under an
     // unchanged name is the one way their contents can go stale (see resolveFadeFromTo).
     state_->afv_sets_valid = false;

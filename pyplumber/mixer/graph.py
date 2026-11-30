@@ -392,7 +392,10 @@ class MixerGraphBuilder:
 
         Before build, this registers the scene for the initial mixer setup.
         After build, it also emits ``mixer.scene`` so runtime policies can
-        reuse generic scene names with different source-slot assignments.
+        reuse generic scene names with different source-slot assignments;
+        that needs the mixer started, and a definition the engine refuses
+        (the scene a take brings to Program, say) raises RuntimeError and
+        keeps the previous one.
         """
         protocol_name(name, "scene name")
         if any("graph" in spec for spec in sources.values()):
@@ -406,10 +409,22 @@ class MixerGraphBuilder:
         if route_unknown:
             raise ValueError(f"Scene '{name}' routes unknown source(s): {route_unknown}")
         scene = MixerScene(name=name, sources=sources, controls=controls or [], routes=routes)
-        self._scenes[name] = scene
         if self._built:
-            self.avp.executeCommandsFromString(self._scene_command(name, scene))
+            self._send_scene(name, scene)
+        self._scenes[name] = scene
         return self
+
+    def _send_scene(self, name: str, scene: MixerScene) -> None:
+        """``mixer.scene`` to the running mixer. executeCommandsFromString only logs a refused
+        command: the engine took it when its count of the scene's definitions moved on."""
+        selector = self.avp.node(self._n("out_sel"))
+        before = selector.getObject("scenes")["definitions"].get(name, 0)
+        self.avp.executeCommandsFromString(self._scene_command(name, scene))
+        after = selector.getObject("scenes")
+        if after["definitions"].get(name, 0) == before:
+            raise RuntimeError(f"scene '{name}' is being taken; define it again when the take lands"
+                               if after.get("taking") == name else
+                               f"the mixer refused scene '{name}'; its log names why")
 
     def set_initial_scene(self, scene_name: str, slot: str = "A") -> "MixerGraphBuilder":
         """Declare which scene starts on PGM.
